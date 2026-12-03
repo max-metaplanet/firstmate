@@ -219,4 +219,57 @@ fi
 if grep -q 'codex login' "$TMP_ROOT/apikey-switch"; then
   fail "rotation demanded login for an api-key seat: $(cat "$TMP_ROOT/apikey-switch")"
 fi
+mkdir -p "$TMP_ROOT/user/.codex"
+cp "$TMP_ROOT/seats/codex-apikey/auth.json" "$TMP_ROOT/user/.codex/auth.json"
+for selector in unset empty explicit; do
+  (
+    export HOME="$TMP_ROOT/user"
+    case "$selector" in
+      unset) unset CODEX_HOME ;;
+      empty) export CODEX_HOME='' ;;
+      explicit) export CODEX_HOME="$TMP_ROOT/seats/codex-apikey" ;;
+    esac
+    export FM_SEAT_BOARD_CACHE_DIR="$TMP_ROOT/board-$selector"
+    bash "$ROOT/bin/fm-seat-board.sh" json > "$TMP_ROOT/board.json"
+    jq -e 'any(.seats[]; .provider == "codex" and .name == "default"
+      and .attention == null and .renewal.state == "skipped"
+      and .renewal.loginCommand == null)' "$TMP_ROOT/board.json" >/dev/null \
+      || fail "$selector default API-key seat offered login on JSON board"
+    bash "$ROOT/bin/fm-seat-board.sh" render > "$TMP_ROOT/board.html"
+    python3 - "$TMP_ROOT/board.html" <<'PY'
+from html.parser import HTMLParser
+import sys
+
+class Seats(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.current = None
+        self.codex = []
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "section" and dict(attrs).get("data-provider") == "codex":
+            self.current = []
+
+    def handle_data(self, data):
+        if self.current is not None:
+            self.current.append(data)
+
+    def handle_endtag(self, tag):
+        if tag == "section" and self.current is not None:
+            self.codex.append(" ".join(self.current))
+            self.current = None
+
+page = Seats()
+with open(sys.argv[1]) as html:
+    page.feed(html.read())
+assert page.codex and page.codex[0].lstrip().startswith("default")
+assert "renewal: skipped" in page.codex[0]
+assert "codex login" not in page.codex[0]
+assert "not logged in" not in page.codex[0]
+PY
+    bash "$ROOT/bin/fm-seat-renew.sh" --profiles > "$TMP_ROOT/default-profiles"
+    jq -se 'any(.[]; .provider == "codex" and .name == "default") | not' "$TMP_ROOT/default-profiles" >/dev/null \
+      || fail "$selector default API-key seat was scheduled for renewal"
+  )
+done
 pass 'renewal rechecks, excludes managed owners, verifies vendor refresh, latches invalid credentials and registers watcher checks'

@@ -173,9 +173,9 @@ PYCODEXHOME
 # not treat a missing OAuth token as an invalid login. Any other mode, a missing
 # file, or an unreadable file is not this case.
 fm_seat_codex_api_key() {
-  local dir=${1-}
+  local dir=${1:-${CODEX_HOME:-${HOME:-}/.codex}}
   [ "${FM_SEAT_PROVIDER:-claude}" = codex ] || return 1
-  [ -n "$dir" ] && [ -f "$dir/auth.json" ] || return 1
+  [ -f "$dir/auth.json" ] || return 1
   jq -e '.auth_mode == "apikey"' "$dir/auth.json" >/dev/null 2>&1
 }
 
@@ -619,7 +619,7 @@ fm_seat_logged_in() {
   # An API-key Codex home has no OAuth session to probe. fm_seat_codex_api_key
   # owns that distinction; quota-axi would report the absent OAuth token as
   # credentials_invalid and every caller would demand codex login.
-  if [ "${FM_SEAT_PROVIDER:-claude}" = codex ] && fm_seat_codex_api_key "${dir:-${HOME:-}/.codex}"; then
+  if [ "${FM_SEAT_PROVIDER:-claude}" = codex ] && fm_seat_codex_api_key "$dir"; then
     return 0
   fi
   command -v quota-axi >/dev/null 2>&1 || return 2
