@@ -1,0 +1,201 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-03T10:31:01Z",
+  "cacheSeconds": 60,
+  "activeSeat": "default",
+  "liveSeat": "default",
+  "floor": null,
+  "pipeline": {
+    "seat": "default",
+    "profile": "",
+    "override": false,
+    "profileRecorded": false,
+    "blockedReason": null,
+    "liveAgents": []
+  },
+  "providers": {
+    "claude": {
+      "activeSeat": "default",
+      "liveSeat": "default",
+      "floor": null,
+      "spareLeader": "spare leader: off"
+    },
+    "codex": {
+      "activeSeat": "codex-cliproxy",
+      "liveSeat": "codex-cliproxy",
+      "floor": null,
+      "spareLeader": "spare leader: off"
+    },
+    "grok": null
+  },
+  "seats": [
+    {
+      "provider": "claude",
+      "renewal": {
+        "state": "invalid",
+        "reason": "Credentials are missing or invalid; sign in personally. Automatic renewal never attempts login.",
+        "loginCommand": "env -u CLAUDE_SECURESTORAGE_CONFIG_DIR -u CLAUDE_CONFIG_DIR claude",
+        "command": "FM_HOME=~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/fm ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/bin/fm-seat-renew.sh --provider claude default",
+        "supported": true,
+        "lastAttempt": null,
+        "lastRenewal": null,
+        "outcome": null
+      },
+      "name": "default",
+      "configDir": "",
+      "active": true,
+      "autoExcluded": false,
+      "exclusion": {
+        "manual": false,
+        "resting": null
+      },
+      "cacheFile": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/board/default.json",
+      "hasData": true,
+      "ageSeconds": 3,
+      "account": null,
+      "attention": "credentials_missing",
+      "windows": [],
+      "extraUsage": null
+    },
+    {
+      "provider": "codex",
+      "renewal": {
+        "state": "skipped",
+        "reason": "This seat authenticates with an API key; renewal does not apply and login is not attempted.",
+        "loginCommand": null,
+        "command": "FM_HOME=~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/fm ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/bin/fm-seat-renew.sh --provider codex default",
+        "supported": true,
+        "lastAttempt": null,
+        "lastRenewal": null,
+        "outcome": "skipped"
+      },
+      "name": "default",
+      "configDir": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-cliproxy",
+      "active": false,
+      "autoExcluded": false,
+      "exclusion": {
+        "manual": false,
+        "resting": null
+      },
+      "cacheFile": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/board/codex-_home_max_guest__no-mistakes_worktrees_c0c4fcacb05a_01M8XPYF2TRHTYA72Q3SDHP6E4__seat-validation-fw7svyz2_seats_codex-cliproxy.json",
+      "hasData": true,
+      "ageSeconds": 2,
+      "account": null,
+      "attention": null,
+      "windows": [],
+      "extraUsage": null
+    },
+    {
+      "provider": "codex",
+      "renewal": {
+        "state": "skipped",
+        "reason": "This seat authenticates with an API key; renewal does not apply and login is not attempted.",
+        "loginCommand": null,
+        "command": "FM_HOME=~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/fm ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/bin/fm-seat-renew.sh --provider codex codex-cliproxy",
+        "supported": true,
+        "lastAttempt": null,
+        "lastRenewal": null,
+        "outcome": "skipped"
+      },
+      "name": "codex-cliproxy",
+      "configDir": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-cliproxy",
+      "active": true,
+      "autoExcluded": false,
+      "exclusion": {
+        "manual": false,
+        "resting": null
+      },
+      "cacheFile": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/board/codex-_home_max_guest__no-mistakes_worktrees_c0c4fcacb05a_01M8XPYF2TRHTYA72Q3SDHP6E4__seat-validation-fw7svyz2_seats_codex-cliproxy.json",
+      "hasData": true,
+      "ageSeconds": 2,
+      "account": null,
+      "attention": null,
+      "windows": [],
+      "extraUsage": null
+    },
+    {
+      "provider": "codex",
+      "renewal": {
+        "state": "unknown",
+        "reason": "Credential usability is unknown; no renewal or login is attempted.",
+        "loginCommand": null,
+        "command": "FM_HOME=~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/fm ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/bin/fm-seat-renew.sh --provider codex codex-malformed",
+        "supported": true,
+        "lastAttempt": null,
+        "lastRenewal": null,
+        "outcome": null
+      },
+      "name": "codex-malformed",
+      "configDir": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-malformed",
+      "active": false,
+      "autoExcluded": false,
+      "exclusion": {
+        "manual": false,
+        "resting": null
+      },
+      "cacheFile": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/board/codex-_home_max_guest__no-mistakes_worktrees_c0c4fcacb05a_01M8XPYF2TRHTYA72Q3SDHP6E4__seat-validation-fw7svyz2_seats_codex-malformed.json",
+      "hasData": true,
+      "ageSeconds": 2,
+      "account": null,
+      "attention": "Codex credential file malformed",
+      "windows": [],
+      "extraUsage": null
+    },
+    {
+      "provider": "codex",
+      "renewal": {
+        "state": "invalid",
+        "reason": "Credentials are missing or invalid; sign in personally. Automatic renewal never attempts login.",
+        "loginCommand": "CODEX_HOME=~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-oauth codex login",
+        "command": "FM_HOME=~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/fm ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/bin/fm-seat-renew.sh --provider codex codex-oauth",
+        "supported": true,
+        "lastAttempt": null,
+        "lastRenewal": null,
+        "outcome": null
+      },
+      "name": "codex-oauth",
+      "configDir": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-oauth",
+      "active": false,
+      "autoExcluded": false,
+      "exclusion": {
+        "manual": false,
+        "resting": null
+      },
+      "cacheFile": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/board/codex-_home_max_guest__no-mistakes_worktrees_c0c4fcacb05a_01M8XPYF2TRHTYA72Q3SDHP6E4__seat-validation-fw7svyz2_seats_codex-oauth.json",
+      "hasData": true,
+      "ageSeconds": 2,
+      "account": null,
+      "attention": "Codex credential invalid",
+      "windows": [],
+      "extraUsage": null
+    },
+    {
+      "provider": "codex",
+      "renewal": {
+        "state": "invalid",
+        "reason": "Credentials are missing or invalid; sign in personally. Automatic renewal never attempts login.",
+        "loginCommand": "CODEX_HOME=~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-wrong-mode codex login",
+        "command": "FM_HOME=~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/fm ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/bin/fm-seat-renew.sh --provider codex codex-wrong-mode",
+        "supported": true,
+        "lastAttempt": null,
+        "lastRenewal": null,
+        "outcome": null
+      },
+      "name": "codex-wrong-mode",
+      "configDir": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-wrong-mode",
+      "active": false,
+      "autoExcluded": false,
+      "exclusion": {
+        "manual": false,
+        "resting": null
+      },
+      "cacheFile": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/board/codex-_home_max_guest__no-mistakes_worktrees_c0c4fcacb05a_01M8XPYF2TRHTYA72Q3SDHP6E4__seat-validation-fw7svyz2_seats_codex-wrong-mode.json",
+      "hasData": true,
+      "ageSeconds": 2,
+      "account": null,
+      "attention": "Codex credential invalid",
+      "windows": [],
+      "extraUsage": null
+    }
+  ]
+}

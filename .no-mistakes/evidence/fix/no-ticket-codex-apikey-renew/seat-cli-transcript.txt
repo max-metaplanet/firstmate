@@ -1,0 +1,74 @@
+SCENARIO profiles with CODEX_HOME unset
+$ bash bin/fm-seat-renew.sh --profiles
+{"provider":"claude","name":"default","profile":""}
+{"provider":"codex","name":"codex-malformed","profile":"~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-malformed"}
+{"provider":"codex","name":"codex-oauth","profile":"~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-oauth"}
+{"provider":"codex","name":"codex-wrong-mode","profile":"~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-wrong-mode"}
+exit=0
+SCENARIO profiles with CODEX_HOME empty
+$ bash bin/fm-seat-renew.sh --profiles
+{"provider":"claude","name":"default","profile":""}
+{"provider":"codex","name":"codex-malformed","profile":"~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-malformed"}
+{"provider":"codex","name":"codex-oauth","profile":"~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-oauth"}
+{"provider":"codex","name":"codex-wrong-mode","profile":"~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-wrong-mode"}
+exit=0
+SCENARIO profiles with CODEX_HOME explicit
+$ bash bin/fm-seat-renew.sh --profiles
+{"provider":"claude","name":"default","profile":""}
+{"provider":"codex","name":"codex-malformed","profile":"~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-malformed"}
+{"provider":"codex","name":"codex-oauth","profile":"~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-oauth"}
+{"provider":"codex","name":"codex-wrong-mode","profile":"~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-wrong-mode"}
+exit=0
+SCENARIO API-key renewal after a previous false invalid latch
+$ bash bin/fm-seat-renew.sh --provider codex --check codex-cliproxy
+{"state":"skipped","reason":"This seat authenticates with an API key; renewal does not apply and login is not attempted.","loginCommand":null,"command":"FM_HOME=~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/fm ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/bin/fm-seat-renew.sh --provider codex codex-cliproxy","supported":true,"lastAttempt":null,"lastRenewal":null,"outcome":"skipped"}
+exit=0
+$ bash bin/fm-seat-renew.sh --provider codex codex-cliproxy
+{"state": "skipped", "reason": "This seat authenticates with an API key; renewal does not apply and login is not attempted.", "command": "FM_HOME=~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/fm ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/bin/fm-seat-renew.sh --provider codex codex-cliproxy", "supported": true, "lastAttempt": null, "lastRenewal": null, "outcome": "skipped"}
+exit=0
+$ python3 bin/fm-seat-lock.py state --provider codex --profile ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-cliproxy
+{"outcome":"skipped","invalidLatched":false,"invalidNotified":false,"loginCommand":"codex login","lastChecked":1796293857}
+exit=0
+No wake emitted; API-key auth.json unchanged.
+SCENARIO OAuth invalid credentials retain personal login guidance
+$ bash bin/fm-seat-renew.sh --provider codex --check codex-oauth
+{"state":"invalid","reason":"Credentials are missing or invalid; sign in personally. Automatic renewal never attempts login.","loginCommand":"CODEX_HOME=~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/seats/codex-oauth codex login","command":"FM_HOME=~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/fm ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/bin/fm-seat-renew.sh --provider codex codex-oauth","supported":true,"lastAttempt":null,"lastRenewal":null,"outcome":null}
+exit=0
+SCENARIO explicit API-key seat switch
+$ bash bin/fm-seat.sh --provider codex switch codex-cliproxy
+switched: default -> codex-cliproxy
+applies to NEW codex workers only; running workers keep their own seat
+config-push: no live secondmate homes found
+exit=0
+SCENARIO board JSON and rendered HTML do not offer API-key login
+$ bash bin/fm-seat-board.sh json
+output saved as board-unset.json
+exit=0
+$ bash bin/fm-seat-board.sh json
+output saved as board-empty.json
+exit=0
+$ bash bin/fm-seat-board.sh json
+output saved as board-explicit.json
+exit=0
+$ bash bin/fm-seat-board.sh render
+output saved as seat-board.html
+exit=0
+ALL TARGETED LIVE CHECKS PASSED
+Rendered Codex section verified: default 
+ provider: codex 
+ renewal: skipped 
+ last outcome: skipped 
+ This seat authenticates with an API key; renewal does not apply and login is not attempted. 
+ FM_HOME=~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/fm ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/bin/fm-seat-renew.sh --provider codex default 
+ never an automatic rotation target (the ambient login) 
+ 
+ window left resets
+Rendered Codex section verified: codex-cliproxy  active for new workers 
+ provider: codex 
+ renewal: skipped 
+ last outcome: skipped 
+ This seat authenticates with an API key; renewal does not apply and login is not attempted. 
+ FM_HOME=~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/.seat-validation-fw7svyz2/fm ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XPYF2TRHTYA72Q3SDHP6E4/bin/fm-seat-renew.sh --provider codex codex-cliproxy 
+ in rotation 
+ 
+ window left resets
