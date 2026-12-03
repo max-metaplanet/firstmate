@@ -12,10 +12,12 @@ import fcntl
 import hashlib
 import json
 import os
+import random
 import runpy
 from pathlib import Path
 import signal
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
@@ -158,6 +160,55 @@ def wait_for_expiry_cleanup(record):
 
 def creates(state):
     return sum(json.loads(line)[0] == 'new' for line in (state / 'calls.jsonl').read_text().splitlines())
+
+no_git = base / 'remote-without-git'
+no_git.mkdir()
+for tool in ('bash', 'sh', 'tar', 'gzip', 'stat', 'sha256sum', 'mkdir', 'timeout', 'cat',
+             'env', 'rm', 'touch', 'printf'):
+    (no_git / tool).symlink_to(shutil.which(tool))
+for remote_git in (False, True):
+    for history_mode in ('synthetic', 'depth', 'manifest'):
+        for wrapper in (False, True):
+            p, state, env = case('git-availability-' + str(remote_git) + '-' + history_mode + '-' + str(wrapper),
+                                 {} if remote_git else {'remote_path': str(no_git)}, clean_history=True)
+            work = p / 'work'
+            git(work, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+            options = ()
+            if history_mode == 'depth':
+                options = ('--history-depth', '1')
+            elif history_mode == 'manifest':
+                head = git(work, 'rev-parse', 'HEAD').stdout.decode().strip()
+                head_ref = git(work, 'symbolic-ref', 'HEAD').stdout.decode().strip()
+                history = p / 'history.json'
+                history.write_text(json.dumps(dict(schema='fm-boat-history.v1', source=str(work),
+                    head=head, head_ref=head_ref, depth=1, objects=[], templates=[],
+                    refs={'refs/remotes/origin/main': {'ref': head_ref, 'oid': head}})))
+                options = ('--history-input', str(history))
+            repository_expected = remote_git or history_mode != 'synthetic'
+            command = ('test ' + ('-d' if repository_expected else '! -e') +
+                       ' .git && touch command-ran')
+            if remote_git:
+                command += ' && git rev-parse --verify HEAD && git rev-parse --verify origin/main'
+            if wrapper:
+                for name in ('FM_BOAT_TEST_HISTORY_DEPTH', 'FM_BOAT_TEST_HISTORY_INPUT', 'FM_BOAT_TYPE'):
+                    env.pop(name, None)
+                if options:
+                    env['FM_BOAT_TEST_HISTORY_' + ('DEPTH' if history_mode == 'depth' else 'INPUT')] = options[1]
+                env['FM_BOAT_TEST_LOCAL_FALLBACK'] = '0'
+                r = subprocess.run(['bash', str(repo / 'bin/fm-boat-test-wrapper.sh'), command],
+                                   cwd=work, env=env, capture_output=True, timeout=30)
+                evidence_path, = (p / '.fm-test-scratch').glob('fm-boat-test.*/boat-*/result.json')
+                evidence = json.loads(evidence_path.read_text())
+            else:
+                r = launch(p, env, command, options)
+                evidence = result(p)
+            assert r.returncode == 0, (remote_git, history_mode, wrapper, r.stderr, evidence)
+            assert (state / 'bx_fixture0/fm-job/source/command-ran').exists()
+            assert evidence['history'] == ('synthetic' if history_mode == 'synthetic' else 'screened'), evidence
+            empty(state)
+print('ok - direct and wrapper commands run with or without remote git in synthetic, depth and manifest modes')
+if sys.argv[2:] == ['--git-availability']:
+    sys.exit(0)
 
 def multi(name, first=None, second=None, caps='live_cap=6 pending_cap=6 daily_cap=170'):
     p, state, env = case(name, first)
@@ -2123,6 +2174,77 @@ with tarfile.open(p / 'output/upload/source.tar.gz') as archive:
     assert any(n.startswith('.git/objects/pack/') for n in archive.getnames())
 empty(state)
 print('ok - real Git preserves both tips, bounded ancestry and tracked edits without unrelated refs/config/reflogs')
+
+# Oracle: the Test wrapper's former remote bootstrap, verbatim. The adapter's
+# synthetic repository replaced it and must produce the same commits, refs,
+# index and status for the same screened archive.
+ORACLE_SYNTHETIC = '''set -euo pipefail
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export GIT_AUTHOR_NAME=Boat-test GIT_COMMITTER_NAME=Boat-test
+export GIT_AUTHOR_EMAIL=boat-test@example.invalid GIT_COMMITTER_EMAIL=boat-test@example.invalid
+export GIT_AUTHOR_DATE=2000-01-01T00:00:00Z GIT_COMMITTER_DATE=2000-01-01T00:00:00Z
+git init --quiet
+empty=$(git mktree </dev/null)
+base=$(printf 'Empty conservative test base\\n' | git commit-tree "$empty")
+git add --all --force -- .
+tree=$(git write-tree)
+head=$(printf 'Adapter-filtered test source\\n' | git commit-tree "$tree" -p "$base")
+git update-ref refs/heads/fm-boat-test "$head"
+git symbolic-ref HEAD refs/heads/fm-boat-test
+git update-ref refs/remotes/origin/main "$base"
+'''
+GIT_VIEW = ('export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null; '
+            'git rev-parse HEAD origin/main HEAD^{tree} origin/main^{tree} && git symbolic-ref HEAD && '
+            "git for-each-ref --format='%(refname) %(objectname)' && git ls-files -s && "
+            'git log --all --format=%H%x09%P%x09%an%x09%ae%x09%aI%x09%cI%x09%s && '
+            'echo "remotes=[$(git remote)]" && echo "status=[$(git status --porcelain --untracked-files=all)]"')
+seed = 3203
+rng = random.Random(seed)
+for index in range(6):
+    p, state, env = case('synthetic-oracle-' + str(index), clean_history=True)
+    work = p / 'work'
+    names = []
+    for n in range(rng.randint(3, 9)):
+        parts = [rng.choice(['src', 'a b', 'deep/er', 'ünï', 'x']) for _ in range(rng.randint(0, 2))]
+        names.append('/'.join(parts + ['f' + str(n) + rng.choice(['.ts', '.sh', '', '.txt'])]))
+    for name in names:
+        path = work / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(bytes(rng.randrange(256) for _ in range(rng.randint(0, 64))))
+        if rng.random() < .4:
+            path.chmod(0o755)
+    (work / '.gitignore').write_text(names[0].rsplit('/', 1)[-1] + '\n')
+    git(work, 'add', '--force', '--', '.gitignore', *names)
+    if rng.random() < .5:
+        (work / 'link').symlink_to(names[1])
+        git(work, 'add', '--', 'link')
+    git(work, 'commit', '-qm', 'oracle host commit ' + str(index))
+    (work / names[2]).write_bytes(b'working edit ' + str(index).encode() + b'\n')
+    staged = work / ('staged-' + str(index) + '.ts')
+    staged.write_text('staged\n')
+    git(work, 'add', '--', staged.name)
+    if rng.random() < .5:
+        (work / names[-1]).unlink()
+    r = launch(p, env, GIT_VIEW)
+    assert r.returncode == 0, (seed, index, names, r.stdout, r.stderr, result(p))
+    assert result(p)['history'] == 'synthetic', result(p)
+    oracle = p / 'oracle'
+    oracle.mkdir()
+    expected = subprocess.run(
+        ['bash', '-c', 'tar xzf "$1" -C "$2" && cd "$2" && bash -c "$3" && bash -c "$4"', 'oracle',
+         str(p / 'output/upload/source.tar.gz'), str(oracle), ORACLE_SYNTHETIC, GIT_VIEW],
+        capture_output=True, env={**{k: v for k, v in os.environ.items() if not k.startswith('GIT_')},
+                                  'HOME': str(p / 'user')})
+    assert expected.returncode == 0, expected.stderr
+    assert r.stdout == expected.stdout, (seed, index, names, r.stdout, expected.stdout)
+    view = r.stdout.decode()
+    assert 'oracle host commit' not in view and 'Fixture' not in view, view
+    assert view.count('Boat-test\tboat-test@example.invalid\t2000-01-01T00:00:00Z') == 2, view
+    assert 'remotes=[]' in view and 'status=[]' in view, view
+    empty(state)
+print('ok - synthetic repository matches the former wrapper bootstrap on generated sources (seed ' +
+      str(seed) + ') with no host identity, remotes or dirty status')
+
 
 
 def manifest(p, work, *, depth=2, objects=None, templates=None, source=None):

@@ -251,6 +251,29 @@ def owned_processes(boat, job, action, args=None, output=None):
                         capture_path=output / 'command.log' if output else None)
 
 
+# Without selected history, give the command the same Git view a checkout has:
+# a disposable repository of exactly the extracted screened archive, whose empty
+# base stands in for origin/main. Host Git metadata never travels.
+SYNTHETIC_GIT = f'''set -eu
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export GIT_AUTHOR_NAME=Boat-test GIT_COMMITTER_NAME=Boat-test
+export GIT_AUTHOR_EMAIL=boat-test@example.invalid GIT_COMMITTER_EMAIL=boat-test@example.invalid
+export GIT_AUTHOR_DATE=2000-01-01T00:00:00Z GIT_COMMITTER_DATE=2000-01-01T00:00:00Z
+cd {REMOTE_ROOT}/source
+command -v git >/dev/null 2>&1 || exit 0
+rm -rf .git
+git -c init.defaultBranch=fm-boat-test init --quiet
+empty=$(git mktree </dev/null)
+base=$(printf 'Empty conservative test base\\n' | git commit-tree "$empty")
+git add --all --force -- .
+tree=$(git write-tree)
+head=$(printf 'Adapter-filtered test source\\n' | git commit-tree "$tree" -p "$base")
+git update-ref refs/heads/fm-boat-test "$head"
+git symbolic-ref HEAD refs/heads/fm-boat-test
+git update-ref refs/remotes/origin/main "$base"
+'''
+
+
 def prepare_source(boat, job, args, upload, digest, push_timeout, reused):
     vm = job['vm_id']
     if job.get('owner') and job.get('provider') == 'boat':
@@ -278,6 +301,11 @@ def prepare_source(boat, job, args, upload, digest, push_timeout, reused):
         if upload_timeout is not None:
             raise upload_timeout from exc
         raise
+    if args.history_depth is None and not args.history_input:
+        try:
+            boat.command(vm, ['bash', '-c', SYNTHETIC_GIT], timeout=90)
+        except Failure as exc:
+            raise Failure('synthetic Git repository setup failed before execution') from exc
     if args.swap_gib and not reused:
         boat.command(vm, ['bash', '-c',
                      f'sudo -n fallocate -l {args.swap_gib}G /swapfile-fm-offload && '

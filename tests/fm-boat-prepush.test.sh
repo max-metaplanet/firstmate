@@ -438,6 +438,21 @@ if args[:1] == ["check-result"]:
     sys.exit(subprocess.call([sys.executable, ADAPTER_IMPLEMENTATION, *args]))
 output = Path(args[args.index('--output') + 1])
 output.mkdir(parents=True)
+if '--history-depth' not in args and '--history-input' not in args:
+    # The adapter's documented synthetic repository: empty origin/main base
+    # and one child commit of the whole source (fm-boat-run.sh --help).
+    subprocess.run(['bash', '-c', '''set -eu
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export GIT_AUTHOR_NAME=Boat-test GIT_COMMITTER_NAME=Boat-test
+export GIT_AUTHOR_EMAIL=boat-test@example.invalid GIT_COMMITTER_EMAIL=boat-test@example.invalid
+git init --quiet
+base=$(printf 'base\\n' | git commit-tree "$(git mktree </dev/null)")
+git add --all --force -- .
+head=$(printf 'source\\n' | git commit-tree "$(git write-tree)" -p "$base")
+git update-ref refs/heads/fm-boat-test "$head"
+git symbolic-ref HEAD refs/heads/fm-boat-test
+git update-ref refs/remotes/origin/main "$base"
+'''], check=True)
 result = subprocess.run(args[args.index('--') + 1:])
 (output / 'result.json').write_text(json.dumps({
     'kind': 'completed', 'adapter_exit': result.returncode,
@@ -451,15 +466,6 @@ subprocess.run(['bash', str(wrapper_tools / 'fm-boat-test-wrapper.sh'), 'true'],
                cwd=service_source, env={key: value for key, value in os.environ.items()
                                        if key != 'FM_BOAT_TEST_HISTORY_DEPTH'},
                capture_output=True, text=True, check=True)
-synthetic_base = subprocess.check_output(['git', '-C', str(service_source), 'rev-parse',
-                                         'refs/remotes/origin/main'], text=True).strip()
-assert subprocess.check_output(['git', '-C', str(service_source), 'ls-tree',
-                                synthetic_base], text=True) == ''
-assert subprocess.check_output(['git', '-C', str(service_source), 'rev-parse',
-                                'HEAD^'], text=True).strip() == synthetic_base
-assert 'candidate.sql' in subprocess.check_output([
-    'git', '-C', str(service_source), 'diff', '--name-only',
-    'refs/remotes/origin/main...HEAD'], text=True).splitlines()
 previous_path = os.environ['PATH']
 os.environ['PATH'] = str(service_bin) + os.pathsep + previous_path
 try:

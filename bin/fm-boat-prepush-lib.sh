@@ -25,7 +25,7 @@
 #                  bin/fm-boat-run.sh --timeout documents.
 #   history-depth  whole Git fetch depth, 1..1000, omitted by default. Omitted
 #                  means the synthetic two-commit history
-#                  bin/fm-boat-test-wrapper.sh builds.
+#                  bin/fm-boat-run.sh builds.
 # Blank lines are ignored. A line is a comment when it is `#` or when it starts
 # with `#` followed by whitespace; a name glued to a leading `#`, such as
 # `#repo`, is a project rather than a comment, so write every note as `# note`.

@@ -464,7 +464,7 @@ def run_database(suite: str, source: Path, prepush: Path) -> int:
     an isolated two-commit view whose base is the uploaded tree minus the changed
     paths. Unchanged migrations disappear from its diff; changed migrations are
     additions, keeping unfingerprinted SQL in fatal tier A. Other lanes retain
-    the wrapper's history, including its explicit missing-history boundary.
+    the adapter's history, including its explicit missing-history boundary.
     """
     images = json.loads((source / '.github/ci-images.json').read_text(encoding='utf-8'))
     approved = {}

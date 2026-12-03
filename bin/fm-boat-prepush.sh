@@ -64,7 +64,7 @@
 # keep its bounds. The manifest head and origin/main must match this check's
 # resolved head and base. A history input manifest pins complete screened snapshots
 # for history-dependent tests; fm-boat-run.sh --help owns its schema and refusals.
-# Without --history-depth the remote Git history is the wrapper's synthetic
+# Without --history-depth the remote Git history is the adapter's synthetic
 # two-commit base, so a lane whose fixtures query real historical commits cannot
 # find them. The changed-file list is therefore computed from real local Git and
 # handed to the remote planner as data, so the SELECTION never depends on
