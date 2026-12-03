@@ -322,6 +322,12 @@
 #     preserved process is still there, naming each one; the operator stops
 #     it and reruns teardown.
 #     Idempotent: nothing left to find is a silent no-op.
+# A chrome-devtools-axi bridge is detached from the worker, so that scan does
+# not own it. bin/fm-chrome-bridge-lib.sh stops the task's own bridge once
+# cleanup is authorized, and the same stop runs for each child of a retired
+# secondmate. A missing tool is success. A stop that fails keeps the records
+# so a rerun can retry. A second stop, after the bridge is already gone, is
+# success.
 #   Fix 3 - sweep abandoned remote job workers. A remote job worker started
 #     from a worktree's own bin/ outlives that worktree's removal without
 #     being reachable by Fix 2, because its working directory is wherever it
@@ -401,6 +407,7 @@ for _teardown_source in \
   fm-composer-lib.sh \
   fm-cursor-lib.sh \
   fm-nm-run-lib.sh \
+  fm-chrome-bridge-lib.sh \
   fm-wake-lib.sh \
   fm-path-lib.sh \
   fm-lease-lib.sh
@@ -434,6 +441,8 @@ unset _teardown_source
 . "$SCRIPT_DIR/fm-pending-reply-lib.sh"
 # shellcheck source=bin/fm-nm-run-lib.sh
 . "$SCRIPT_DIR/fm-nm-run-lib.sh"
+# shellcheck source=bin/fm-chrome-bridge-lib.sh
+. "$SCRIPT_DIR/fm-chrome-bridge-lib.sh"
 if [ "$#" -lt 1 ] || ! fm_task_id_path_safe "$1"; then
   echo "error: invalid teardown request" >&2
   exit 2
@@ -3478,6 +3487,10 @@ cleanup_firstmate_home_children() {
   for child_meta in "$sub_state"/*.meta; do
     [ -e "$child_meta" ] || continue
     child_id=$(basename "$child_meta" .meta)
+    if ! fm_chrome_bridge_stop "$home" "$child_id"; then
+      echo "error: could not stop the browser bridge for child $child_id; stopping forced cleanup" >&2
+      return 1
+    fi
     child_wt=$(meta_value "$child_meta" worktree)
     child_proj=$(meta_value "$child_meta" project)
     child_kind=$(meta_value "$child_meta" kind)
@@ -3839,6 +3852,12 @@ fi
 # kind=secondmate: a secondmate home's own runtime lifecycle is owned by the
 # dedicated process-event and firstmate-home removal machinery further below,
 # not by task-worktree cleanup.
+# The browser bridge is not a worktree process. Stop it before any later
+# refusal can skip the rest of cleanup, for every kind including a secondmate.
+if ! fm_chrome_bridge_stop "$FM_HOME" "$ID"; then
+  echo "error: could not stop the browser bridge for $ID; retaining every durable task record so a rerun can retry" >&2
+  exit 1
+fi
 # A backend that cannot name its endpoint leader (fm_backend_leader_pid) can
 # prove none of its own pane's processes to be the task's, so its endpoint is
 # closed here instead of after the return: the worker's own processes are then

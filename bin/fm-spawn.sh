@@ -7327,6 +7327,18 @@ fi
 # launch and the launch-env-allowlist `env -i` wrapper.
 LAUNCH="export FM_TASK_INBOX=$(shell_quote "$STATE_REAL/$ID.inbox"); $LAUNCH"
 LAUNCH="export COMPACT_ADVISER_DISABLE=1; $LAUNCH"
+# The worker's browser bridge is detached, so cleanup can stop it only when
+# every invocation uses this task's session. The shim is first on PATH and
+# forces that session over a per-command override. bin/fm-chrome-bridge-lib.sh
+# owns the name and the shim.
+# shellcheck source=bin/fm-chrome-bridge-lib.sh
+. "$SCRIPT_DIR/fm-chrome-bridge-lib.sh"
+CHROME_BRIDGE_SHIM_DIR="$LAUNCH_DIR/chrome-bridge-shim"
+CHROME_BRIDGE_SESSION=$(fm_chrome_bridge_session_name "$FM_HOME" "$ID") || {
+  echo "error: could not name the browser bridge session for $ID" >&2
+  exit 1
+}
+LAUNCH="export PATH=$(shell_quote "$CHROME_BRIDGE_SHIM_DIR"):\$PATH; $LAUNCH"
 # Core reads VITEST_MAX_WORKERS for ordinary Vitest runs and
 # PIPELINE_TEST_MAX_WORKERS for its pipeline's explicit --maxWorkers flag.
 # One fork leaves room for other fleet workers; the same assignments reach
@@ -7505,6 +7517,10 @@ if ! (umask 077 && mkdir "$LAUNCH_DIR") 2>/dev/null; then
     echo "error: task launch directory $LAUNCH_DIR already exists and is not a private directory owned by this user; refusing to stage the launch command there; inspect and remove it, then retry" >&2
     exit 1
   fi
+fi
+if ! fm_chrome_bridge_install_shim "$CHROME_BRIDGE_SHIM_DIR" "$CHROME_BRIDGE_SESSION"; then
+  echo "error: could not install the browser bridge shim for $ID" >&2
+  exit 1
 fi
 LAUNCH_FILE="$LAUNCH_DIR/launch.$SPAWN_GEN.sh"
 LAUNCH_STAGE="$LAUNCH_DIR/.launch.$SPAWN_GEN.tmp"
