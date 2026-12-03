@@ -158,6 +158,10 @@ SH
 #!/bin/sh
 chrome-devtools-axi
 CHROME_DEVTOOLS_AXI_SESSION=not-this-task CHROME_DEVTOOLS_AXI_PORT=9224 chrome-devtools-axi
+real=$(command -v "$0")
+PATH=${real%/*}
+export PATH
+chrome-devtools-axi
 SH
   chmod +x "$FAKEBIN_DIR/$harness"
   launch=$(cat "$LAUNCH_LOG")
@@ -166,8 +170,9 @@ SH
     CHROME_DEVTOOLS_AXI_SESSION=not-this-task CHROME_DEVTOOLS_AXI_PORT=9224 \
     /bin/sh -c "$launch") || fail "the emitted launch failed to run the browser bridge"
   assert_equals "$expected unset
+$expected unset
 $expected unset" "$seen" \
-    "the launched worker must force this task's browser session over the pane and over a per-command override"
+    "the launched worker must isolate browser sessions with overrides and a rebuilt PATH"
 }
 
 pane_export_lines() { grep -c '^export COMPACT_ADVISER_DISABLE=1$' "$1" || true; }

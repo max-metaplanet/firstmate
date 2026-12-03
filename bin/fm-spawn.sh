@@ -7339,6 +7339,7 @@ CHROME_BRIDGE_SESSION=$(fm_chrome_bridge_session_name "$FM_HOME" "$ID") || {
   exit 1
 }
 LAUNCH="export PATH=$(shell_quote "$CHROME_BRIDGE_SHIM_DIR"):\$PATH; $LAUNCH"
+LAUNCH="export CHROME_DEVTOOLS_AXI_SESSION=$(shell_quote "$CHROME_BRIDGE_SESSION"); unset CHROME_DEVTOOLS_AXI_PORT; $LAUNCH"
 # Core reads VITEST_MAX_WORKERS for ordinary Vitest runs and
 # PIPELINE_TEST_MAX_WORKERS for its pipeline's explicit --maxWorkers flag.
 # One fork leaves room for other fleet workers; the same assignments reach

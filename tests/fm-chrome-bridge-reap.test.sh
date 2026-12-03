@@ -78,10 +78,21 @@ make_case() {
   mkdir -p "$case_dir/state" "$case_dir/config" "$case_dir/data" "$case_dir/home/state" "$fakebin"
   cat > "$fakebin/treehouse" <<'SH'
 #!/usr/bin/env bash
+if [ "${1:-}" = return ] && [ "${FM_REAP_RETURN_RC:-0}" != 0 ]; then
+  [ -f "${FM_REAP_CLOSE_MARKER:?}" ] || exit 99
+  : > "${FM_REAP_MARKER_OBSERVED:?}"
+  exit "$FM_REAP_RETURN_RC"
+fi
 exit 0
 SH
   cat > "$fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
+if [ -n "${FM_REAP_FAIL_ENDPOINT:-}" ]; then
+  case "${1:-}" in
+    kill-window) exit 1 ;;
+    list-windows) printf '%s\n' "$FM_REAP_FAIL_ENDPOINT"; exit 0 ;;
+  esac
+fi
 if [ "${1:-}" = kill-window ] && [ -n "${FM_REAP_REPLACEMENT_PIDFILE:-}" ]; then
   kill -TERM "$(cat "$FM_REAP_PIDFILE")" 2>/dev/null || true
   cp "$FM_REAP_REPLACEMENT_PIDFILE" "$FM_REAP_PIDFILE"
@@ -336,30 +347,78 @@ test_endpoint_cannot_replace_a_stopped_bridge() {
   pass "cleanup stops the replacement bridge after closing the worker endpoint"
 }
 
-test_failed_stop_cancels_backlog_replay() {
-  local case_dir session rc
-  case_dir=$(make_case reap-backlog-fail)
-  prepare_scout "$case_dir"
-  printf '%s\n' '# Backlog' '' '## In flight' '' '## Queued' '' '## Done' \
-    > "$case_dir/data/backlog.md"
-  tasks-axi add task-x1 "browser cleanup" --kind scout --file "$case_dir/data/backlog.md" >/dev/null
-  tasks-axi start task-x1 --file "$case_dir/data/backlog.md" >/dev/null
-  session=$(fm_chrome_bridge_session_name "$case_dir/home" task-x1) || fail "session naming failed"
-  export FM_REAP_LOG="$case_dir/stop.log" FM_REAP_KILL_SESSION="" \
-    FM_REAP_NEIGHBOR_SESSION="" FM_REAP_STOP_RC=1
+test_failed_cleanup_cancels_backlog_replay() {
+  local case_dir session rc failure
+  for failure in stop return; do
+    case_dir=$(make_case "reap-backlog-fail-$failure")
+    prepare_scout "$case_dir"
+    printf '%s\n' '# Backlog' '' '## In flight' '' '## Queued' '' '## Done' \
+      > "$case_dir/data/backlog.md"
+    tasks-axi add task-x1 "browser cleanup" --kind scout --file "$case_dir/data/backlog.md" >/dev/null
+    tasks-axi start task-x1 --file "$case_dir/data/backlog.md" >/dev/null
+    session=$(fm_chrome_bridge_session_name "$case_dir/home" task-x1) || fail "session naming failed"
+    export FM_REAP_LOG="$case_dir/stop.log" FM_REAP_KILL_SESSION="" \
+      FM_REAP_NEIGHBOR_SESSION="" FM_REAP_STOP_RC=0 FM_REAP_RETURN_RC=0 \
+      FM_REAP_CLOSE_MARKER="$case_dir/state/task-x1.backlog-close" \
+      FM_REAP_MARKER_OBSERVED="$case_dir/marker-observed"
+    case "$failure" in
+      stop) FM_REAP_STOP_RC=1 ;;
+      return) FM_REAP_RETURN_RC=1 ;;
+    esac
+    : > "$FM_REAP_LOG"
+    set +e
+    run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+    rc=$?
+    set -e
+    [ "$rc" -ne 0 ] || fail "$failure failure was reported as successful"
+    if [ "$failure" = stop ]; then
+      assert_equals "$session unset" "$(cat "$FM_REAP_LOG")" "backlog cleanup must reach the bridge stop"
+    else
+      [ -f "$FM_REAP_MARKER_OBSERVED" ] || fail "worktree return did not observe the pending close"
+      [ ! -s "$FM_REAP_LOG" ] || fail "bridge stopped before worker cleanup succeeded"
+    fi
+    [ -f "$case_dir/state/task-x1.meta" ] || fail "$failure failure lost its task identity"
+    [ ! -e "$FM_REAP_CLOSE_MARKER" ] || fail "$failure failure left a replayable close"
+    FM_REAP_STOP_RC=0 FM_REAP_RETURN_RC=0 run_teardown "$case_dir" > "$case_dir/retry.stdout" 2> "$case_dir/retry.stderr" \
+      || fail "retry failed: $(cat "$case_dir/retry.stderr")"
+    [ ! -e "$case_dir/state/task-x1.meta" ] || fail "successful retry retained its task record"
+    unset FM_REAP_RETURN_RC FM_REAP_CLOSE_MARKER FM_REAP_MARKER_OBSERVED
+  done
+  pass "failed stop and failed worktree return cancel pending backlog closes until cleanup succeeds"
+}
+
+test_failed_child_cleanup_cancels_backlog_replay() {
+  local case_dir home rc
+  case_dir=$(make_case reap-child-fail)
+  home="$case_dir/secondmate-home"
+  mkdir -p "$home/state" "$home/data" "$home/config" "$home/projects"
+  printf '%s\n' task-x1 > "$home/.fm-secondmate-home"
+  fm_write_meta "$case_dir/state/task-x1.meta" \
+    "window=firstmate:fm-task-x1" "endpoint_task_id=task-x1" \
+    "worktree=$case_dir/wt" "project=$case_dir/project" "kind=secondmate" \
+    "home=$home" "spawn_gen=teardown-test-task-x1"
+  git -C "$case_dir/project" worktree add -q -b fm/child-a "$case_dir/child-wt" main
+  fm_write_meta "$home/state/child-a.meta" \
+    "window=firstmate:fm-child-a" "endpoint_task_id=child-a" "kind=ship" \
+    "worktree=$case_dir/child-wt" "project=$case_dir/project" \
+    "mode=local-only" "spawn_gen=child-generation"
+  (
+    . "$ROOT/bin/fm-tasks-axi-lib.sh"
+    . "$ROOT/bin/fm-backlog-transition-lib.sh"
+    fm_backlog_close_marker_write "$home/state" child-a "$home/data" child-generation --note "local main"
+  ) || fail "could not seed the child's pending close"
+  export FM_REAP_LOG="$case_dir/stop.log" FM_REAP_FAIL_ENDPOINT=fm-child-a
   : > "$FM_REAP_LOG"
   set +e
-  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  run_teardown "$case_dir" --force > "$case_dir/stdout" 2> "$case_dir/stderr"
   rc=$?
   set -e
-  [ "$rc" -ne 0 ] || fail "failed stop was reported as successful"
-  assert_equals "$session unset" "$(cat "$FM_REAP_LOG")" "backlog cleanup must reach the bridge stop"
-  [ -f "$case_dir/state/task-x1.meta" ] || fail "failed stop lost its task identity"
-  [ ! -e "$case_dir/state/task-x1.backlog-close" ] || fail "failed stop left a replayable close"
-  FM_REAP_STOP_RC=0 run_teardown "$case_dir" > "$case_dir/retry.stdout" 2> "$case_dir/retry.stderr" \
-    || fail "retry failed: $(cat "$case_dir/retry.stderr")"
-  [ ! -e "$case_dir/state/task-x1.meta" ] || fail "successful retry retained its task record"
-  pass "failed stop cancels pending backlog close and a retry completes cleanup"
+  unset FM_REAP_FAIL_ENDPOINT
+  [ "$rc" -ne 0 ] || fail "child endpoint failure was reported as successful"
+  [ -f "$home/state/child-a.meta" ] || fail "child failure lost the task identity: $(cat "$case_dir/stderr")"
+  [ ! -e "$home/state/child-a.backlog-close" ] || fail "child failure left a replayable close: $(cat "$case_dir/stderr")"
+  [ ! -s "$FM_REAP_LOG" ] || fail "child bridge stopped before worker cleanup succeeded"
+  pass "child endpoint failure cancels its pending close before bridge cleanup"
 }
 
 test_session_name_is_stable_and_not_the_shared_default
@@ -367,4 +426,5 @@ test_shim_forces_the_session_over_a_command_prefix
 test_teardown_stops_only_this_task_bridge
 test_failed_stop_keeps_the_bridge_and_the_task_record
 test_endpoint_cannot_replace_a_stopped_bridge
-test_failed_stop_cancels_backlog_replay
+test_failed_cleanup_cancels_backlog_replay
+test_failed_child_cleanup_cancels_backlog_replay
