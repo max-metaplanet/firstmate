@@ -171,8 +171,10 @@ assert_orphan_shape() {
   local pid=$1 label=$2 ppid parent_ppid sid own_sid cwd
   ppid=$(ps -o ppid= -p "$pid" | tr -d ' ')
   parent_ppid=$(ps -o ppid= -p "$ppid" | tr -d ' ')
-  sid=$(ps -o sid= -p "$pid" | tr -d ' ')
-  own_sid=$(ps -o sid= -p $$ | tr -d ' ')
+  sid=$(python3 -c 'import os, sys; print(os.getsid(int(sys.argv[1])))' "$pid") \
+    || fail "could not read the session for $label"
+  own_sid=$(python3 -c 'import os, sys; print(os.getsid(int(sys.argv[1])))' "$$") \
+    || fail "could not read the test session"
   if [ -L "/proc/$pid/cwd" ]; then
     cwd=$(readlink "/proc/$pid/cwd")
   else
