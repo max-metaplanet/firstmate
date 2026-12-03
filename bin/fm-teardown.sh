@@ -3598,7 +3598,7 @@ cleanup_firstmate_home_children() {
     fi
     for child_browser_guard in "${!TEARDOWN_PENDING_BROWSER_MARKERS[@]}"; do
       if [ "${TEARDOWN_PENDING_BROWSER_MARKERS[$child_browser_guard]}" = "$child_marker" ]; then
-        TEARDOWN_PENDING_BROWSER_MARKERS[$child_browser_guard]=
+        TEARDOWN_PENDING_BROWSER_MARKERS[child_browser_guard]=
       fi
     done
     remove_grok_turnend_auth "$sub_state" "$child_id" || return 1
@@ -4080,7 +4080,7 @@ if ! fm_chrome_bridge_stop "$FM_HOME" "$ID"; then
   echo "error: could not stop the browser bridge for $ID; retaining every durable task record so a rerun can retry" >&2
   exit 1
 fi
-TEARDOWN_PENDING_BROWSER_MARKERS[$TEARDOWN_BROWSER_GUARD]=
+TEARDOWN_PENDING_BROWSER_MARKERS[TEARDOWN_BROWSER_GUARD]=
 if [ "$KIND" != secondmate ]; then
   if ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
       "$SCRIPT_DIR/fm-inactive-reconcile.sh" report "$ID"; then
