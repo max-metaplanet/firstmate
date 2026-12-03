@@ -173,7 +173,11 @@ assert_orphan_shape() {
   parent_ppid=$(ps -o ppid= -p "$ppid" | tr -d ' ')
   sid=$(ps -o sid= -p "$pid" | tr -d ' ')
   own_sid=$(ps -o sid= -p $$ | tr -d ' ')
-  cwd=$(readlink -f "/proc/$pid/cwd")
+  if [ -L "/proc/$pid/cwd" ]; then
+    cwd=$(readlink "/proc/$pid/cwd")
+  else
+    cwd=$(lsof -a -p "$pid" -d cwd -Fn | sed -n 's/^n//p')
+  fi
   [ "$ppid" != "$$" ] || fail "$label is still a child of this test"
   [ "$sid" != "$own_sid" ] || fail "$label stayed in this test's session"
   [ "$cwd" = / ] || fail "$label cwd is $cwd, so a worktree scan could see it"
