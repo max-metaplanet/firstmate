@@ -76,6 +76,11 @@ def renew(args):
                     state["invalidNotified"] = wake(args.provider, args.name, result)
             elif result.get("state") == "healthy":
                 state.update(outcome="healthy", invalidLatched=False, invalidNotified=False)
+            elif result.get("state") == "skipped":
+                # An API-key seat is not an OAuth login. Drop a latch that an
+                # earlier OAuth misread left behind, and do not ask for one.
+                state.update(outcome="skipped", invalidLatched=False, invalidNotified=False)
+                result.pop("loginCommand", None)
             elif state.get("invalidLatched"):
                 state["outcome"] = "invalid"
                 result["reason"] = "Renewal stopped after invalid credentials; a healthy read after login clears the stop."
@@ -122,7 +127,7 @@ def renew(args):
         result = {"state": "unknown", "outcome": "failed", "reason": "Renewal guard failed closed."}
     if not args.scheduled:
         print(json.dumps(result))
-    return 0 if result.get("state") == "healthy" else 1
+    return 0 if result.get("state") in ("healthy", "skipped") else 1
 
 
 def auto():

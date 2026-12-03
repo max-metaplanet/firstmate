@@ -12,6 +12,8 @@
 # --profiles and --probe are read-only internal interfaces for the job runner.
 # --profiles includes each in-use provider's default seat; ordinary Claude keeps
 # an empty profile, its unset Keychain selector, never an explicit ~/.claude.
+# A Codex home whose auth.json auth_mode is apikey is omitted. It is not an
+# OAuth seat, and renewal must not demand codex login for it.
 set -u
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
@@ -75,6 +77,9 @@ case "$name" in
         profile=$(fm_seat_config_dir "$seat") || continue
         [ "$FM_SEAT_PROVIDER" = claude ] || profile=${profile:-$HOME/.codex}
         [ -z "$profile" ] || [ -d "$profile" ] || continue
+        if [ "$FM_SEAT_PROVIDER" = codex ] && fm_seat_codex_api_key "$profile"; then
+          continue
+        fi
         jq -cn --arg provider "$FM_SEAT_PROVIDER" --arg name "$seat" --arg profile "$profile" \
           '{provider:$provider,name:$name,profile:$profile}'
       done < <(printf '%s\n' "$FM_SEAT_DEFAULT_NAME"; fm_seat_list)
@@ -92,7 +97,11 @@ fi
 if [ "$check" -eq 1 ] || [ "$probe" -eq 1 ]; then
   # Never reuse a panel/rotation snapshot for renewal eligibility.
   unset FM_SEAT_READ_MEMO_DIR FM_SEAT_READ_DEADLINE
-  json=$(fm_seat_quota_json "$profile") || json='{}'
+  if [ "$FM_SEAT_PROVIDER" = codex ] && fm_seat_codex_api_key "$profile"; then
+    json='{}'
+  else
+    json=$(fm_seat_quota_json "$profile") || json='{}'
+  fi
   if [ "$probe" -eq 1 ]; then export FM_SEAT_RENEW_NO_HISTORY=1; fi
   fm_seat_renewal_from "$json" "$profile" "$name"
 else

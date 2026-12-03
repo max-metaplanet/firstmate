@@ -302,7 +302,9 @@ seat_section_html() {
   if [ "${FM_SEAT_PROVIDER:-claude}" = grok ]; then
     [ "$src" = unavailable ] || [ "$auth" != usable ] || src=oauth
   fi
-  if [ "$src" != oauth ]; then
+  # API-key Codex homes have no OAuth quota row. fm_seat_codex_api_key owns
+  # that fact; the missing OAuth token is not a logged-out seat.
+  if [ "$src" != oauth ] && ! fm_seat_codex_api_key "$dir"; then
     attention=$state_err
     [ -n "$attention" ] || attention='not logged in'
     printf '<p class="attention">%s</p>\n' "$(html_escape "$attention")"
@@ -369,13 +371,15 @@ floor_json() {
 # date them, and a seat with no report prints hasData false with null figures
 # rather than zeros a reader could mistake for an empty quota.
 seat_json() {
-  local name=$1 active=$2 cached_only=$3 dir json cache_file age flags manual resting renewal
+  local name=$1 active=$2 cached_only=$3 dir json cache_file age flags manual resting renewal api_key
   dir=$(fm_seat_config_dir "$name")
   cache_file=$(seat_cache_file "$dir")
   json=$(seat_quota_cached "$dir" "$cached_only")
   age=$(file_age_seconds "$cache_file") || age=null
   renewal=$(fm_seat_renewal_from "$json" "$dir" "$name")
   manual=$(fm_seat_auto_excluded "$name" && printf true || printf false)
+  api_key=false
+  if fm_seat_codex_api_key "$dir"; then api_key=true; fi
   resting=$(seat_resting_json "$name")
   # One flag for "an automatic switch may not land here", whatever is holding
   # the seat back, because that is the question every reader of it asks; the
@@ -404,7 +408,7 @@ seat_json() {
     --argjson active "$([ "$name" = "$active" ] && printf true || printf false)" \
     --argjson excluded "$flags" \
     --argjson manual "$manual" --argjson resting "$resting" \
-    --argjson age "$age" \
+    --argjson age "$age" --argjson apiKey "$api_key" \
     '
     ([.providers[]? | select(.provider == $provider)] | first) as $p |
     {
@@ -413,7 +417,8 @@ seat_json() {
       cacheFile: $cache, hasData: true, ageSeconds: $age,
       account: ($p.account.email // null),
       attention: (
-        if $p == null then "no " + $provider + " row in the quota report"
+        if $apiKey then null
+        elif $p == null then "no " + $provider + " row in the quota report"
         elif ($p.source // "") == "oauth" then null
         elif $provider == "grok" and ($p.source // "") != "unavailable"
           and (($p.state.authStatus // "") == "usable") then null

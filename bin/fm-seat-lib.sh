@@ -167,6 +167,18 @@ except (OSError, ValueError) as error:
 PYCODEXHOME
 }
 
+# fm_seat_codex_api_key <profile-dir>
+# True when this Codex home's auth.json says auth_mode is apikey. That home is
+# already authenticated with an API key, so renewal, quota, and rotation must
+# not treat a missing OAuth token as an invalid login. Any other mode, a missing
+# file, or an unreadable file is not this case.
+fm_seat_codex_api_key() {
+  local dir=${1:-${CODEX_HOME:-${HOME:-}/.codex}}
+  [ "${FM_SEAT_PROVIDER:-claude}" = codex ] || return 1
+  [ -f "$dir/auth.json" ] || return 1
+  jq -e '.auth_mode == "apikey"' "$dir/auth.json" >/dev/null 2>&1
+}
+
 # fm_seat_credential_identity <profile-dir>
 # Compare credential stores without opening credentials. Codex follows both
 # directory and auth.json symlinks, so an alias cannot masquerade as fresh quota.
@@ -604,6 +616,12 @@ fm_seat_provider_in_use() {
 # projects renewal state; fm-seat-renew.py owns the locked owner preflight.
 fm_seat_logged_in() {
   local dir=${1-} out
+  # An API-key Codex home has no OAuth session to probe. fm_seat_codex_api_key
+  # owns that distinction; quota-axi would report the absent OAuth token as
+  # credentials_invalid and every caller would demand codex login.
+  if [ "${FM_SEAT_PROVIDER:-claude}" = codex ] && fm_seat_codex_api_key "$dir"; then
+    return 0
+  fi
   command -v quota-axi >/dev/null 2>&1 || return 2
   command -v jq >/dev/null 2>&1 || return 2
   # quota-axi exits non-zero when the provider is unavailable but still prints
