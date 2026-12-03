@@ -499,7 +499,7 @@ SH
 test_failed_spawn_returns_lease_only_before_launch() {
   local rec id out status case_dir phase real_axi
   real_axi=$(command -v tasks-axi) || fail "lease rollback test requires tasks-axi"
-  for phase in before after; do
+  for phase in before after lease-failed; do
     id="settle-lease-$phase-z13"
     rec=$(make_settle_case "settle-lease-$phase" "$id" 0)
     read_settle_record "$rec"
@@ -520,7 +520,11 @@ case "${1:-}" in
     wait
     ;;
   status) printf '[{"name":"1","path":"%s"}]\n' "$FM_FAKE_PANE_PATH" ;;
-  lease) touch "$FM_FAKE_GET_LOG.leased" ;;
+  lease)
+    touch "$FM_FAKE_GET_LOG.lease-attempted"
+    [ "${FM_FAKE_LEASE_FAIL:-0}" != 1 ] || exit 1
+    touch "$FM_FAKE_GET_LOG.leased"
+    ;;
   return)
     touch "$FM_FAKE_GET_LOG.returned"
     rm -f "$FM_FAKE_GET_LOG.leased" "$FM_FAKE_WORKER_OUTPUT"
@@ -544,6 +548,7 @@ SH
     fi
     out=$(FM_FAKE_EXEC_GET=1 FM_FAKE_GET_LOG="$COUNTFILE.get" \
       FM_FAKE_WORKER_OUTPUT="$WT_DIR/worker-output" FM_FAKE_REAL_TASKS_AXI="$real_axi" \
+      FM_FAKE_LEASE_FAIL="$([ "$phase" = lease-failed ] && printf 1 || printf 0)" \
       FM_FAKE_REENTER_FAIL="$([ "$phase" = before ] && printf 1 || printf 0)" \
       run_settle_spawn "$id")
     status=$?
@@ -554,15 +559,22 @@ SH
       [ -e "$COUNTFILE.get.returned" ] || fail "pre-launch rollback did not return its lease"$'\n'"$out"
       [ ! -e "$COUNTFILE.get.leased" ] || fail "pre-launch rollback retained its lease"
       [ ! -e "$WT_DIR/worker-output" ] || fail "pre-launch refusal delivered the worker"
-    else
+    elif [ "$phase" = after ]; then
       assert_contains "$out" "could not be moved to In flight" "failure did not reach backlog commit"
       [ "$(wc -l < "$COUNTFILE.get.commit-attempts")" -eq 2 ] || fail "did not exercise both commit attempts"
       [ -e "$COUNTFILE.get.leased" ] || fail "post-launch rollback released the worker's lease"
       [ ! -e "$COUNTFILE.get.returned" ] || fail "post-launch rollback returned the worker's worktree"
       [ "$(cat "$WT_DIR/worker-output")" = 'worker work' ] || fail "post-launch rollback destroyed worker output"
+    else
+      assert_contains "$out" "could not durably lease" "spawn did not report lease failure"
+      assert_contains "$out" "pending acquisition stopped" "failed lease did not confirm get cancellation"
+      [ -e "$COUNTFILE.get.lease-attempted" ] || fail "failed-lease case never attempted a lease"
+      [ ! -e "$COUNTFILE.get.leased" ] || fail "failed lease was recorded as successful"
+      [ ! -e "$COUNTFILE.get.returned" ] || fail "failed lease returned an unleased worktree"
+      [ ! -e "$WT_DIR/worker-output" ] || fail "failed lease delivered the worker"
     fi
   done
-  pass "failed spawns return early leases only before worker launch"
+  pass "failed leases reap get and failed spawns return leases only before launch"
 }
 
 test_failed_spawn_returns_lease_only_before_launch

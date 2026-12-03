@@ -1649,9 +1649,8 @@ spawn_reap_treehouse_get_for_launch() {
     if fm_treehouse_task_lease_restore "$STATE/$ID.meta" "$FM_HOME" "$SPAWN_TREEHOUSE_PROJECT_LOCK"; then
       SPAWN_TREEHOUSE_EARLY_LEASE=1
     else
-      echo "warning: could not durably lease $WT for $ID; leaving its treehouse get in place" >&2
-      SPAWN_TREEHOUSE_ACQUIRE=
-      return 0
+      echo "error: could not durably lease $WT for $ID; refusing launch" >&2
+      return 1
     fi
   fi
   if ! spawn_cancel_treehouse_acquisition; then
