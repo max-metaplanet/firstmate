@@ -1,0 +1,77 @@
+$ fm-boat-run.sh run screened-source 
+exit=69
+boat-offload: Boat key unavailable
+
+
+{
+  "kind": "unavailable",
+  "remote_exit": null,
+  "cleanup": "deleted",
+  "swap_gib": 0,
+  "provider": "boat",
+  "requested_type": "default",
+  "actual_size": "default",
+  "history": "synthetic",
+  "source_head": "ecf03dac407dbda64bfb7cdbba82d760df8622b2",
+  "source_sha256": "afe99b9fce8f092641fea3945a931d6317f3db4b200fec51352b06179ddb0d95",
+  "upload_bytes": 335,
+  "push_timeout_seconds": 300,
+  "boat_unavailable": "Boat key unavailable",
+  "execution_error": "Boat key unavailable",
+  "error": "Boat key unavailable",
+  "adapter_exit": 69
+}
+
+Screened archive members
+.github/tools/jev/vendor/library.txt
+.npmrc
+tracked.txt
+
+$ fm-boat-run.sh run credential-screen 
+exit=69
+boat-offload: excluded allowlisted file with credential-looking content: .npmrc
+boat-offload: Boat key unavailable
+
+
+{
+  "kind": "unavailable",
+  "remote_exit": null,
+  "cleanup": "deleted",
+  "swap_gib": 0,
+  "provider": "boat",
+  "requested_type": "default",
+  "actual_size": "default",
+  "history": "synthetic",
+  "source_head": "ecf03dac407dbda64bfb7cdbba82d760df8622b2",
+  "source_sha256": "25741b51e7d562d233a536ccd3af921b046f4f38ca6b39c2762492daebb964fb",
+  "upload_bytes": 280,
+  "push_timeout_seconds": 300,
+  "boat_unavailable": "Boat key unavailable",
+  "execution_error": "Boat key unavailable",
+  "error": "Boat key unavailable",
+  "adapter_exit": 69
+}
+
+Credential-bearing .npmrc and .env absent from generated archive. Members
+.github/tools/jev/vendor/library.txt
+tracked.txt
+
+$ fm-boat-run.sh run history-refusal --history-depth 1
+exit=2
+boat-offload: excluded allowlisted file with credential-looking content: .npmrc
+boat-offload: history closure incomplete: 1 excluded object(s); see history-exclusions.json; first path: .env
+
+
+{
+  "kind": "invalid",
+  "remote_exit": null,
+  "cleanup": "not-created",
+  "swap_gib": 0,
+  "provider": "boat",
+  "requested_type": "default",
+  "actual_size": "default",
+  "error": "history closure incomplete: 1 excluded object(s); see history-exclusions.json; first path: .env",
+  "adapter_exit": 2
+}
+
+PASS: selected secret-bearing history refused before allocation or command execution.

@@ -1,0 +1,23 @@
+$ fm-boat-run.sh run screened-source 
+exit=2
+boat-offload: --output must be a new writable directory
+
+
+{
+  "kind": "unavailable",
+  "remote_exit": null,
+  "cleanup": "deleted",
+  "swap_gib": 0,
+  "provider": "boat",
+  "requested_type": "default",
+  "actual_size": "default",
+  "history": "synthetic",
+  "source_head": "2b4fb84297ccbd3324b7dac7c88d9b41a7d4d8a5",
+  "source_sha256": "627df1915a747cff9265e1292a5025ae824115d36ea29ba539b704ce690777ed",
+  "upload_bytes": 333,
+  "push_timeout_seconds": 300,
+  "boat_unavailable": "Boat key unavailable",
+  "execution_error": "Boat key unavailable",
+  "error": "Boat key unavailable",
+  "adapter_exit": 69
+}

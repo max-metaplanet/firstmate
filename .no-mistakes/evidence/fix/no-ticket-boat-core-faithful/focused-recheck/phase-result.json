@@ -1,0 +1,47 @@
+{
+  "verdict": "inconclusive",
+  "source_changes": false,
+  "focused_check": {
+    "command": "bash tests/fm-boat-run.test.sh --git-availability",
+    "exit": 0,
+    "cases": 12,
+    "provider": "fixture"
+  },
+  "real_cli_check": {
+    "exit": 0,
+    "transcript": "~/.no-mistakes/evidence/01M8XMA86083XN910GEMZGEDKC/focused-recheck/boat-live-cli.txt",
+    "observed": "Boat key unavailable with isolated local configuration; source screening and unsafe history refusal pass"
+  },
+  "synthetic_git": {
+    "result": "accepted operator evidence",
+    "source": "docs/verification/boat-core-faithful.md",
+    "adapter_commit": "142b35c2b5bfe58bc941362f3635f61487ba48f8",
+    "direct": {
+      "real_failures": 26,
+      "false_failures": 0,
+      "wall_seconds": 247
+    },
+    "wrapper": {
+      "real_failures": 26,
+      "false_failures": 0,
+      "wall_seconds": 245
+    }
+  },
+  "live_without_git": {
+    "result": "untested",
+    "reason": "No existing telos64 sandboxes. Creating and preparing a remote image requires writes outside the explicitly permitted worktree boundary."
+  },
+  "remote_read_only_check": {
+    "command": "ssh -o BatchMode=yes -o StrictHostKeyChecking=yes -o ConnectTimeout=10 telos64 BOAT_NO_UPDATE=1 boat --json list",
+    "exit": 0,
+    "result": {
+      "pageInfo": {
+        "hasMore": false,
+        "limit": 200,
+        "nextCursor": null
+      },
+      "sandboxes": []
+    }
+  },
+  "transcript_note": "The initial attempt to reuse the previous evidence script failed because its output directories already existed. The fresh focused-recheck invocation exited 0."
+}

@@ -1,0 +1,130 @@
+$ fm-boat-run.sh run screened-source 
+exit=69
+boat-offload: Boat key unavailable
+
+
+{
+  "kind": "unavailable",
+  "remote_exit": null,
+  "cleanup": "deleted",
+  "swap_gib": 0,
+  "provider": "boat",
+  "requested_type": "default",
+  "actual_size": "default",
+  "history": "synthetic",
+  "source_head": "f0e01391a576c8e3b3e1b4b493120af4d82932a8",
+  "source_sha256": "c12fd08b023be38f205918d390efe4e447dbd06688fc680936f2ac330be193aa",
+  "upload_bytes": 335,
+  "push_timeout_seconds": 300,
+  "boat_unavailable": "Boat key unavailable",
+  "execution_error": "Boat key unavailable",
+  "error": "Boat key unavailable",
+  "adapter_exit": 69
+}
+
+Screened archive members
+.github/tools/jev/vendor/library.txt
+.npmrc
+tracked.txt
+
+$ fm-boat-run.sh run credential-screen 
+exit=69
+boat-offload: excluded allowlisted file with credential-looking content: .npmrc
+boat-offload: Boat key unavailable
+
+
+{
+  "kind": "unavailable",
+  "remote_exit": null,
+  "cleanup": "deleted",
+  "swap_gib": 0,
+  "provider": "boat",
+  "requested_type": "default",
+  "actual_size": "default",
+  "history": "synthetic",
+  "source_head": "f0e01391a576c8e3b3e1b4b493120af4d82932a8",
+  "source_sha256": "a01d5e0428146f8771eb17f847e6e5c16c6298895e685058cf4f04280d1f15a2",
+  "upload_bytes": 280,
+  "push_timeout_seconds": 300,
+  "boat_unavailable": "Boat key unavailable",
+  "execution_error": "Boat key unavailable",
+  "error": "Boat key unavailable",
+  "adapter_exit": 69
+}
+
+Credential-bearing .npmrc and .env absent from generated archive. Members
+.github/tools/jev/vendor/library.txt
+tracked.txt
+
+$ fm-boat-run.sh run history-refusal --history-depth 1
+exit=2
+boat-offload: excluded allowlisted file with credential-looking content: .npmrc
+boat-offload: history closure incomplete: 1 excluded object(s); see history-exclusions.json; first path: .env
+
+
+{
+  "kind": "invalid",
+  "remote_exit": null,
+  "cleanup": "not-created",
+  "swap_gib": 0,
+  "provider": "boat",
+  "requested_type": "default",
+  "actual_size": "default",
+  "error": "history closure incomplete: 1 excluded object(s); see history-exclusions.json; first path: .env",
+  "adapter_exit": 2
+}
+
+PASS: selected secret-bearing history refused before allocation or command execution.
+
+$ fm-boat-run.sh run no-git-attempt 
+exit=69
+boat-offload: excluded allowlisted file with credential-looking content: .npmrc
+boat-offload: Boat key unavailable
+
+
+{
+  "kind": "unavailable",
+  "remote_exit": null,
+  "cleanup": "deleted",
+  "swap_gib": 0,
+  "provider": "boat",
+  "requested_type": "default",
+  "actual_size": "default",
+  "history": "synthetic",
+  "source_head": "f0e01391a576c8e3b3e1b4b493120af4d82932a8",
+  "source_sha256": "a01d5e0428146f8771eb17f847e6e5c16c6298895e685058cf4f04280d1f15a2",
+  "upload_bytes": 280,
+  "push_timeout_seconds": 300,
+  "boat_unavailable": "Boat key unavailable",
+  "execution_error": "Boat key unavailable",
+  "error": "Boat key unavailable",
+  "adapter_exit": 69
+}
+
+Wrapper, local fallback disabled
+exit=69
+boat-test-wrapper: result.json: ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XMA86083XN910GEMZGEDKC/.nm-boat-phase-check/.fm-test-scratch/fm-boat-test.lIUhAo/boat-1/result.json
+boat-offload: excluded allowlisted file with credential-looking content: .npmrc
+boat-offload: Boat key unavailable
+boat-test-wrapper: Boat unavailable after 1 attempts; Test failed; result.json: ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XMA86083XN910GEMZGEDKC/.nm-boat-phase-check/.fm-test-scratch/fm-boat-test.lIUhAo/boat-1/result.json
+
+
+{
+  "kind": "unavailable",
+  "remote_exit": null,
+  "cleanup": "deleted",
+  "swap_gib": 0,
+  "provider": "boat",
+  "requested_type": "default",
+  "actual_size": "default",
+  "history": "synthetic",
+  "source_head": "f0e01391a576c8e3b3e1b4b493120af4d82932a8",
+  "source_sha256": "a01d5e0428146f8771eb17f847e6e5c16c6298895e685058cf4f04280d1f15a2",
+  "upload_bytes": 280,
+  "push_timeout_seconds": 300,
+  "boat_unavailable": "Boat key unavailable",
+  "execution_error": "Boat key unavailable",
+  "error": "Boat key unavailable",
+  "adapter_exit": 69
+}
+

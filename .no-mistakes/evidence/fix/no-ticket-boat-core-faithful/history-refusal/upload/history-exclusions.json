@@ -1,0 +1,11 @@
+{
+  "schema": "fm-boat-exclusions.v1",
+  "objects": [
+    {
+      "oid": "59b40c964f4d20396e4a285e3fc7c256bb90cb9a",
+      "path": ".env",
+      "commit": "2b4fb84297ccbd3324b7dac7c88d9b41a7d4d8a5",
+      "rule": "excluded-path"
+    }
+  ]
+}
