@@ -1,0 +1,23 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/timeout/home
+error: treehouse get did not enter an isolated worktree within 2s (last seen '~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/timeout/project': it is the spawning project itself; spawning project '~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/timeout/project'); cancelling pending acquisition; inspect window fm-lab:fm-live-timeout-z22
+treehouse get cancelled; pending acquisition stopped or prevented from starting
+
+Direct observations
+{
+  "scenario": "timeout",
+  "spawn_exit": 1,
+  "processes_after_spawn": [
+    {
+      "pid": 4144925,
+      "process": "absent"
+    },
+    {
+      "pid": 4144922,
+      "process": "absent"
+    }
+  ],
+  "leased": false,
+  "return_called": false,
+  "worker_output_preserved": false,
+  "pane": "bash ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y bash\nfm-live-timeout-z22 ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/timeout/project bash\n"
+}

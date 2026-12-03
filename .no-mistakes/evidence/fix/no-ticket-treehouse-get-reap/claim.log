@@ -1,0 +1,23 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/claim/home
+error: could not claim Treehouse pool slot ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/claim/pool/.treehouse/project-120983/1/project for task live-claim-z22; refusing to launch a worker whose slot cannot later be proved to be its own; inspect window fm-lab:fm-live-claim-z22
+treehouse get cancelled; pending acquisition stopped or prevented from starting
+
+Direct observations
+{
+  "scenario": "claim",
+  "spawn_exit": 1,
+  "processes_after_spawn": [
+    {
+      "pid": 4135027,
+      "process": "absent"
+    },
+    {
+      "pid": 4135024,
+      "process": "absent"
+    }
+  ],
+  "leased": false,
+  "return_called": false,
+  "worker_output_preserved": false,
+  "pane": "bash ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y bash\nfm-live-claim-z22 ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/claim/project bash\n"
+}

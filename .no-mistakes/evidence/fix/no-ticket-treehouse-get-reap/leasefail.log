@@ -1,0 +1,28 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/leasefail/home
+A new version of treehouse is available: v3.1.3 → v3.1.8
+Run "treehouse update" to update
+
+injected durable lease refusal
+TREEHOUSE_LEASE: could not durably lease ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/leasefail/pool/.treehouse/project-4232b0/1/project for live-leasefail-z22 (~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/leasefail/home/state/live-leasefail-z22.meta)
+error: could not durably lease ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/leasefail/pool/.treehouse/project-4232b0/1/project for live-leasefail-z22; refusing launch
+treehouse get cancelled; pending acquisition stopped or prevented from starting
+
+Direct observations
+{
+  "scenario": "leasefail",
+  "spawn_exit": 1,
+  "processes_after_spawn": [
+    {
+      "pid": 4136314,
+      "process": "absent"
+    },
+    {
+      "pid": 4136273,
+      "process": "absent"
+    }
+  ],
+  "leased": false,
+  "return_called": false,
+  "worker_output_preserved": false,
+  "pane": "bash ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y bash\nfm-live-leasefail-z22 ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/leasefail/project bash\n"
+}

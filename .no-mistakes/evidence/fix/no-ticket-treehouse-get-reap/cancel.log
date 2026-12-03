@@ -1,0 +1,22 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/cancel/home
+treehouse get cancelled; pending acquisition stopped or prevented from starting
+
+Direct observations
+{
+  "scenario": "cancel",
+  "spawn_exit": 143,
+  "processes_after_spawn": [
+    {
+      "pid": 4134534,
+      "process": "absent"
+    },
+    {
+      "pid": 4134531,
+      "process": "absent"
+    }
+  ],
+  "leased": false,
+  "return_called": false,
+  "worker_output_preserved": false,
+  "pane": "bash ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y bash\nfm-live-cancel-z22 ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/cancel/project bash\n"
+}

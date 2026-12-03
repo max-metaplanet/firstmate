@@ -1,0 +1,30 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/after/home
+A new version of treehouse is available: v3.1.3 → v3.1.8
+Run "treehouse update" to update
+
+A new version of treehouse is available: v3.1.3 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Leased worktree 1 at ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/after/pool/.treehouse/project-4851be/1/project. Run 'treehouse return ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/after/pool/.treehouse/project-4851be/1/project' to release it.
+error: task live-after-z22's backlog item could not be moved to In flight (injected backlog commit refusal); its record was removed so no worker is left that the backlog does not own - close out endpoint fm-lab:fm-live-after-z22 and local copy ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/after/pool/.treehouse/project-4851be/1/project by hand, then re-run the spawn
+warning: leaving task live-after-z22's slot claim on ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/after/pool/.treehouse/project-4851be/1/project in place; the Treehouse project lock is no longer held, so the next spawn's claim replaces it
+
+Direct observations
+{
+  "scenario": "after",
+  "spawn_exit": 1,
+  "processes_after_spawn": [
+    {
+      "pid": 4141103,
+      "process": "absent"
+    },
+    {
+      "pid": 4141100,
+      "process": "absent"
+    }
+  ],
+  "leased": true,
+  "return_called": false,
+  "worker_output_preserved": true,
+  "pane": "bash ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y bash\nfm-live-after-z22 ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/after/pool/.treehouse/project-4851be/1/project python3\n"
+}

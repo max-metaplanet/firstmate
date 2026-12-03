@@ -1,0 +1,128 @@
+[
+  {
+    "scenario": "success",
+    "spawn_exit": 0,
+    "processes_after_spawn": [
+      {
+        "pid": 4133247,
+        "process": "absent"
+      },
+      {
+        "pid": 4133244,
+        "process": "absent"
+      }
+    ],
+    "leased": true,
+    "return_called": false,
+    "worker_output_preserved": false,
+    "pane": "bash ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y bash\nfm-live-success-z22 ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/success/pool/.treehouse/project-13318f/1/project python3\n"
+  },
+  {
+    "scenario": "cancel",
+    "spawn_exit": 143,
+    "processes_after_spawn": [
+      {
+        "pid": 4134534,
+        "process": "absent"
+      },
+      {
+        "pid": 4134531,
+        "process": "absent"
+      }
+    ],
+    "leased": false,
+    "return_called": false,
+    "worker_output_preserved": false,
+    "pane": "bash ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y bash\nfm-live-cancel-z22 ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/cancel/project bash\n"
+  },
+  {
+    "scenario": "claim",
+    "spawn_exit": 1,
+    "processes_after_spawn": [
+      {
+        "pid": 4135027,
+        "process": "absent"
+      },
+      {
+        "pid": 4135024,
+        "process": "absent"
+      }
+    ],
+    "leased": false,
+    "return_called": false,
+    "worker_output_preserved": false,
+    "pane": "bash ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y bash\nfm-live-claim-z22 ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/claim/project bash\n"
+  },
+  {
+    "scenario": "leasefail",
+    "spawn_exit": 1,
+    "processes_after_spawn": [
+      {
+        "pid": 4136314,
+        "process": "absent"
+      },
+      {
+        "pid": 4136273,
+        "process": "absent"
+      }
+    ],
+    "leased": false,
+    "return_called": false,
+    "worker_output_preserved": false,
+    "pane": "bash ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y bash\nfm-live-leasefail-z22 ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/leasefail/project bash\n"
+  },
+  {
+    "scenario": "before",
+    "spawn_exit": 1,
+    "processes_after_spawn": [
+      {
+        "pid": 4140122,
+        "process": "absent"
+      },
+      {
+        "pid": 4140119,
+        "process": "absent"
+      }
+    ],
+    "leased": false,
+    "return_called": true,
+    "worker_output_preserved": false,
+    "pane": "bash ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y bash\nfm-live-before-z22 ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/before/project bash\n"
+  },
+  {
+    "scenario": "after",
+    "spawn_exit": 1,
+    "processes_after_spawn": [
+      {
+        "pid": 4141103,
+        "process": "absent"
+      },
+      {
+        "pid": 4141100,
+        "process": "absent"
+      }
+    ],
+    "leased": true,
+    "return_called": false,
+    "worker_output_preserved": true,
+    "pane": "bash ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y bash\nfm-live-after-z22 ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/after/pool/.treehouse/project-4851be/1/project python3\n"
+  },
+  {
+    "scenario": "timeout",
+    "spawn_exit": 1,
+    "processes_after_spawn": [
+      {
+        "pid": 4144925,
+        "process": "absent"
+      },
+      {
+        "pid": 4144922,
+        "process": "absent"
+      }
+    ],
+    "leased": false,
+    "return_called": false,
+    "worker_output_preserved": false,
+    "pane": "bash ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y bash\nfm-live-timeout-z22 ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/timeout/project bash\n"
+  }
+]

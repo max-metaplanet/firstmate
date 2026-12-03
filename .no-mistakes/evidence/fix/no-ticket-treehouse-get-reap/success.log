@@ -1,0 +1,29 @@
+fm-gate-refuse: gate agent lifecycle permitted only against lab home ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/success/home
+A new version of treehouse is available: v3.1.3 → v3.1.8
+Run "treehouse update" to update
+
+A new version of treehouse is available: v3.1.3 → v3.1.8
+Run "treehouse update" to update
+
+🌳 Leased worktree 1 at ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/success/pool/.treehouse/project-13318f/1/project. Run 'treehouse return ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/success/pool/.treehouse/project-13318f/1/project' to release it.
+spawned live-success-z22 harness=codex kind=ship mode=no-mistakes yolo=off window=fm-lab:fm-live-success-z22 worktree=~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/success/pool/.treehouse/project-13318f/1/project
+
+Direct observations
+{
+  "scenario": "success",
+  "spawn_exit": 0,
+  "processes_after_spawn": [
+    {
+      "pid": 4133247,
+      "process": "absent"
+    },
+    {
+      "pid": 4133244,
+      "process": "absent"
+    }
+  ],
+  "leased": true,
+  "return_called": false,
+  "worker_output_preserved": false,
+  "pane": "bash ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y bash\nfm-live-success-z22 ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVQ2KXA4057AW1YEJVFS2Y/.v/success/pool/.treehouse/project-13318f/1/project python3\n"
+}
