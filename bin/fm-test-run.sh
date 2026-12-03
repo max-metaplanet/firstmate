@@ -483,7 +483,8 @@ family_for_basename() {
     fm-check-unregister.test.sh|fm-pipeline-spend.test.sh|fm-pr-check-security.test.sh|\
     fm-pr-ci-validated.test.sh|fm-pr-refresh.test.sh|\
     fm-pr-merge.test.sh|fm-pr-checks.test.sh|fm-pr-reviewers.test.sh|fm-pr-state.test.sh|\
-    fm-review-diff.test.sh|fm-teardown.test.sh|fm-teardown-before-merge.test.sh|fm-x-mode.test.sh)
+    fm-review-diff.test.sh|fm-teardown.test.sh|fm-teardown-before-merge.test.sh|fm-x-mode.test.sh|\
+    fm-chrome-bridge-reap.test.sh)
       printf '%s\n' pr-forge
       ;;
     fm-afk-contract.test.sh|fm-afk-inject-e2e.test.sh|fm-afk-return.test.sh|\
@@ -816,6 +817,7 @@ tests/fm-calm-claude-mod.test.sh 3863
 tests/fm-calm-pi-extension.test.sh 57735
 tests/fm-calm-pi-queue-retention-live-e2e.test.sh 1489
 tests/fm-check-unregister.test.sh 905
+tests/fm-chrome-bridge-reap.test.sh 8000
 tests/fm-ci-change-scope.test.sh 398681
 tests/fm-ci-workflow.test.sh 14920
 tests/fm-classify-corr-token.test.sh 26765
@@ -2011,6 +2013,10 @@ families_for_changed_path() {
       printf '%s\n' pr-forge
       printf '%s\n' pure-contract-unit
       printf '%s\n' session-bootstrap
+      ;;
+    bin/fm-chrome-bridge-lib.sh)
+      printf '%s\n' "__script__:fm-chrome-bridge-reap.test.sh"
+      printf '%s\n' "__script__:fm-spawn-compact-adviser-disable.test.sh"
       ;;
     bin/fm-pr-*|bin/fm-merge-local.sh|bin/fm-teardown.sh|bin/fm-review-diff.sh|\
     bin/fm-x-*|bin/fm-check*|bin/fm-pipeline-spend.sh)

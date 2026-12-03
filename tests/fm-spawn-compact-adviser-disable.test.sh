@@ -137,6 +137,39 @@ assert_worker_origin_env() {
   done
 }
 
+# The launch command itself must force this task's browser session. A pane value
+# and a per-command prefix both lose, and the shared port is dropped so two
+# tasks cannot bind one bridge. This executes the emitted launch; it does not
+# read the spawn source.
+assert_launched_bridge_session() {
+  local harness=$1 task expected seen launch
+  # shellcheck source=bin/fm-chrome-bridge-lib.sh
+  . "$ROOT/bin/fm-chrome-bridge-lib.sh"
+  task=$(basename "$(find "$HOME_DIR/state" -maxdepth 1 -name '*.meta' -print | head -1)" .meta)
+  expected=$(fm_chrome_bridge_session_name "$HOME_DIR" "$task") \
+    || fail "could not name the bridge session for $task"
+  cat > "$FAKEBIN_DIR/chrome-devtools-axi" <<'SH'
+#!/bin/sh
+port=${CHROME_DEVTOOLS_AXI_PORT-unset}
+printf '%s %s\n' "${CHROME_DEVTOOLS_AXI_SESSION-unset}" "$port"
+SH
+  chmod +x "$FAKEBIN_DIR/chrome-devtools-axi"
+  cat > "$FAKEBIN_DIR/$harness" <<'SH'
+#!/bin/sh
+chrome-devtools-axi
+CHROME_DEVTOOLS_AXI_SESSION=not-this-task CHROME_DEVTOOLS_AXI_PORT=9224 chrome-devtools-axi
+SH
+  chmod +x "$FAKEBIN_DIR/$harness"
+  launch=$(cat "$LAUNCH_LOG")
+  seen=$(env -i HOME="$TMP_ROOT/pane-home" PATH="$FAKEBIN_DIR:$PATH" TERM=xterm \
+    TMUX=synthetic-pane \
+    CHROME_DEVTOOLS_AXI_SESSION=not-this-task CHROME_DEVTOOLS_AXI_PORT=9224 \
+    /bin/sh -c "$launch") || fail "the emitted launch failed to run the browser bridge"
+  assert_equals "$expected unset
+$expected unset" "$seen" \
+    "the launched worker must force this task's browser session over the pane and over a per-command override"
+}
+
 pane_export_lines() { grep -c '^export COMPACT_ADVISER_DISABLE=1$' "$1" || true; }
 
 assert_pane_export_precedes_launch() {  # <pane-log> <label>
@@ -170,6 +203,7 @@ test_ship_allowlist_absent() {
   assert_prepush_env codex 0
   assert_test_worker_env codex 1
   assert_worker_origin_env codex
+  assert_launched_bridge_session codex
   pass "ship launch with no allowlist starts its agent with the compact-adviser switch on"
 }
 
@@ -196,6 +230,7 @@ test_ship_allowlist_enabled() {
   assert_prepush_env codex 0
   assert_test_worker_env codex 1
   assert_worker_origin_env codex
+  assert_launched_bridge_session codex
   pass "ship launch under an enabled allowlist keeps the compact-adviser switch through the cleared environment"
 }
 
@@ -231,6 +266,7 @@ test_launch_command_carries_the_switch_without_the_pane_export() {
         /bin/sh -c "$launch") || fail "allowlist=$setting: $variable launch probe failed"
       assert_equals 1 "$seen" "allowlist=$setting: launch alone must set $variable=1"
     done
+    assert_launched_bridge_session codex
   done
   pass "the launch command sets the switch on its own, whichever allowlist posture is in force"
 }
@@ -264,6 +300,7 @@ test_secondmate_launch() {
       assert_prepush_env codex unset
       assert_test_worker_env codex unset 9
     fi
+    assert_launched_bridge_session codex
   done
   pass "a secondmate launch carries the compact-adviser switch in both allowlist postures"
 }
