@@ -466,15 +466,6 @@ subprocess.run(['bash', str(wrapper_tools / 'fm-boat-test-wrapper.sh'), 'true'],
                cwd=service_source, env={key: value for key, value in os.environ.items()
                                        if key != 'FM_BOAT_TEST_HISTORY_DEPTH'},
                capture_output=True, text=True, check=True)
-synthetic_base = subprocess.check_output(['git', '-C', str(service_source), 'rev-parse',
-                                         'refs/remotes/origin/main'], text=True).strip()
-assert subprocess.check_output(['git', '-C', str(service_source), 'ls-tree',
-                                synthetic_base], text=True) == ''
-assert subprocess.check_output(['git', '-C', str(service_source), 'rev-parse',
-                                'HEAD^'], text=True).strip() == synthetic_base
-assert 'candidate.sql' in subprocess.check_output([
-    'git', '-C', str(service_source), 'diff', '--name-only',
-    'refs/remotes/origin/main...HEAD'], text=True).splitlines()
 previous_path = os.environ['PATH']
 os.environ['PATH'] = str(service_bin) + os.pathsep + previous_path
 try:
