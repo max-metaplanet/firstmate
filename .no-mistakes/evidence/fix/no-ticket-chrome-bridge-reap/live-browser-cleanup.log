@@ -1,0 +1,49 @@
+Task session: fm-91d06baed61aeb59b3262c9c958fd7d5
+Neighbor session: fm-d9f40cf1a51b2588f6ab36880462b30c
+page:
+  title: Task browser
+  url: "data:text/html,<title>Task browser</title><h1>Task browser</h1>"
+  refs: 2
+snapshot:
+uid=g5:1_0 RootWebArea "Task browser" url="data:text/html,<title>Task browser</title><h1>Task browser</h1>"
+  uid=g5:1_1 heading "Task browser" level="1"
+help[1]:
+  Use `chrome-devtools-axi eval <expr>` for JS expressions. For multi-statement code, pass a function: `eval "() => { ...; return result }"`
+page:
+  title: Neighbor browser
+  url: "data:text/html,<title>Neighbor browser</title><h1>Neighbor browser</h1>"
+  refs: 2
+snapshot:
+uid=g5:1_0 RootWebArea "Neighbor browser" url="data:text/html,<title>Neighbor browser</title><h1>Neighbor browser</h1>"
+  uid=g5:1_1 heading "Neighbor browser" level="1"
+help[1]:
+  Use `chrome-devtools-axi eval <expr>` for JS expressions. For multi-statement code, pass a function: `eval "() => { ...; return result }"`
+result: "\"Task browser\""
+help[1]:
+  Run `chrome-devtools-axi snapshot` to see current page state
+result: "\"Neighbor browser\""
+help[1]:
+  Run `chrome-devtools-axi snapshot` to see current page state
+fm-91d06baed61aeb59b3262c9c958fd7d5 bridge 171418 session 171418 cwd ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVXVCEQR2W9K3FN8ENJA6B processes 15
+fm-d9f40cf1a51b2588f6ab36880462b30c bridge 171680 session 171680 cwd ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVXVCEQR2W9K3FN8ENJA6B processes 15
+fm-gate-refuse: gate agent lifecycle permitted only against lab home ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVXVCEQR2W9K3FN8ENJA6B/.live-browser/lab
+REFUSED: task task-x1 has a missing, empty, or ambiguous worktree identity; preserving task state.
+result: "\"Task browser\""
+help[1]:
+  Run `chrome-devtools-axi snapshot` to see current page state
+Early cleanup refusal retained the live browser and task record, and cleared the pending close.
+fm-gate-refuse: gate agent lifecycle permitted only against lab home ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVXVCEQR2W9K3FN8ENJA6B/.live-browser/lab
+WARNING: watcher still down (same stale episode; last beat: 1s ago, grace 300s) - full banner already printed this episode.
+status: stopped
+teardown task-x1 complete (window fm-lab-browser:fm-task-x1, worktree ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVXVCEQR2W9K3FN8ENJA6B/.live-browser/gone)
+Backlog: task-x1 just finished (this home keeps no markdown backlog at ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVXVCEQR2W9K3FN8ENJA6B/.live-browser/lab/data/backlog.md). Update ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVXVCEQR2W9K3FN8ENJA6B/.live-browser/lab/data/backlog.md - move task-x1 to Done, keep Done to the 10 most recent, then re-scan Queued and dispatch only work whose blockers are gone and date is due.
+All recorded task bridge/MCP/Chrome processes exited.
+result: "\"Neighbor browser\""
+help[1]:
+  Run `chrome-devtools-axi snapshot` to see current page state
+status: stopped (no-op)
+Retry stop succeeded; neighboring browser remained usable.
+status: stopped (no-op)
+status: stopped
+status: stopped (no-op)
+Final cleanup verified: every recorded process in both disposable browser trees has exited.

@@ -1,0 +1,156 @@
+{
+  "fm-91d06baed61aeb59b3262c9c958fd7d5": [
+    {
+      "pid": 171418,
+      "ppid": 1118,
+      "command": "node ~/.local/share/fnm/node-versions/v24.22.1/installation/lib/node_modules/chrome-devtools-axi/dist/bin/chrome-devtools-axi-bridge.js"
+    },
+    {
+      "pid": 171438,
+      "ppid": 171418,
+      "command": "npm exec chrome-devtools-mcp@latest --isolated --headless --chrome-arg=--use-mock-keychain --chrome-arg=--password-store=basic --chrome-arg=--no-sandbox"
+    },
+    {
+      "pid": 171450,
+      "ppid": 171438,
+      "command": "sh -c 'chrome-devtools-mcp' --isolated --headless --chrome-arg=--use-mock-keychain --chrome-arg=--password-store=basic --chrome-arg=--no-sandbox"
+    },
+    {
+      "pid": 171451,
+      "ppid": 171450,
+      "command": "chrome-devtools-mcp"
+    },
+    {
+      "pid": 171464,
+      "ppid": 171451,
+      "command": "/opt/google/chrome/chrome --allow-pre-commit-input --disable-background-networking --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-breakpad --disable-client-side-phishing-detection --disable-component-extensions-with-background-pages --disable-crash-reporter --disable-default-apps --disable-dev-shm-usage --disable-hang-monitor --disable-infobars --disable-ipc-flooding-protection --disable-popup-blocking --disable-prompt-on-repost --disable-renderer-backgrounding --disable-search-engine-choice-screen --disable-sync --enable-automation --export-tagged-pdf --force-color-profile=srgb --generate-pdf-document-outline --metrics-recording-only --no-first-run --password-store=basic --use-mock-keychain --disable-features=Translate,AcceptCHFrame,MediaRouter,OptimizationHints,WebUIReloadButton,WebUIOmniboxPopup,WebUIOmniboxAimPopup,ProcessPerSiteUpToMainFrameThreshold,IsolateSandboxedIframes --enable-features=PdfOopif --headless=new --hide-scrollbars --mute-audio --disable-extensions about:blank --use-mock-keychain --password-store=basic --no-sandbox --hide-crash-restore-bubble --screen-info={3840x2160} --remote-debugging-pipe --user-data-dir=/tmp/puppeteer_dev_chrome_profile-MTfhUV"
+    },
+    {
+      "pid": 171471,
+      "ppid": 171464,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=zygote --no-zygote-sandbox --no-sandbox --headless=new --crashpad-handler-pid=171466 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-MTfhUV --change-stack-guard-on-fork=enable --no-first-run --ozone-platform=headless --ozone-override-screen-size=800,600 --use-angle=swiftshader-webgl"
+    },
+    {
+      "pid": 171472,
+      "ppid": 171464,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=zygote --no-sandbox --headless=new --crashpad-handler-pid=171466 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-MTfhUV --change-stack-guard-on-fork=enable --no-first-run --ozone-platform=headless --ozone-override-screen-size=800,600 --use-angle=swiftshader-webgl"
+    },
+    {
+      "pid": 171504,
+      "ppid": 171471,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=gpu-process --gpu-recent-crash-count=0 --no-sandbox --disable-dev-shm-usage --disable-breakpad --headless=new --ozone-platform=headless --use-angle=swiftshader-webgl --crashpad-handler-pid=171466 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-MTfhUV --change-stack-guard-on-fork=enable --gpu-preferences=YAAAAAAAAAAgAAAEAAAAAAAAAAAAAGAASAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAMAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAMAAAAAQAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAA== --shared-files --field-trial-handle=3,i,1882710483549179441,17190490079053229618,262144 --enable-features=PdfOopif --disable-features=AcceptCHFrame,IsolateSandboxedIframes,MediaRouter,OptimizationHints,PaintHolding,ProcessPerSiteUpToMainFrameThreshold,Translate,WebUIOmniboxAimPopup,WebUIOmniboxPopup,WebUIReloadButton --variations-seed-version --pseudonymization-salt-handle=7,i,6788544019603166823,18108857012996481444,4 --trace-process-track-uuid=3190708988185955192"
+    },
+    {
+      "pid": 171505,
+      "ppid": 171464,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US --service-sandbox-type=none --no-sandbox --disable-dev-shm-usage --use-angle=swiftshader-webgl --mute-audio --crashpad-handler-pid=171466 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-MTfhUV --change-stack-guard-on-fork=enable --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,1882710483549179441,17190490079053229618,262144 --enable-features=PdfOopif --disable-features=AcceptCHFrame,IsolateSandboxedIframes,MediaRouter,OptimizationHints,PaintHolding,ProcessPerSiteUpToMainFrameThreshold,Translate,WebUIOmniboxAimPopup,WebUIOmniboxPopup,WebUIReloadButton --variations-seed-version --pseudonymization-salt-handle=7,i,6788544019603166823,18108857012996481444,4 --trace-process-track-uuid=3190708989122997041"
+    },
+    {
+      "pid": 171542,
+      "ppid": 171472,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=utility --utility-sub-type=storage.mojom.StorageService --lang=en-US --service-sandbox-type=utility --no-sandbox --disable-dev-shm-usage --use-angle=swiftshader-webgl --mute-audio --crashpad-handler-pid=171466 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-MTfhUV --change-stack-guard-on-fork=enable --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,1882710483549179441,17190490079053229618,262144 --enable-features=PdfOopif --disable-features=AcceptCHFrame,IsolateSandboxedIframes,MediaRouter,OptimizationHints,PaintHolding,ProcessPerSiteUpToMainFrameThreshold,Translate,WebUIOmniboxAimPopup,WebUIOmniboxPopup,WebUIReloadButton --variations-seed-version --pseudonymization-salt-handle=7,i,6788544019603166823,18108857012996481444,4 --trace-process-track-uuid=3190708990060038890"
+    },
+    {
+      "pid": 171616,
+      "ppid": 171472,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=renderer --crashpad-handler-pid=171466 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-MTfhUV --change-stack-guard-on-fork=enable --no-sandbox --disable-dev-shm-usage --disable-background-timer-throttling --disable-breakpad --enable-automation --force-color-profile=srgb --remote-debugging-pipe --allow-pre-commit-input --ozone-platform=headless --disable-gpu-compositing --lang=en-US --num-raster-threads=3 --enable-main-frame-before-activation --renderer-client-id=6 --launch-time-ticks=745216090791 --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,1882710483549179441,17190490079053229618,262144 --enable-features=PdfOopif --disable-features=AcceptCHFrame,IsolateSandboxedIframes,MediaRouter,OptimizationHints,PaintHolding,ProcessPerSiteUpToMainFrameThreshold,Translate,WebUIOmniboxAimPopup,WebUIOmniboxPopup,WebUIReloadButton --variations-seed-version --pseudonymization-salt-handle=7,i,6788544019603166823,18108857012996481444,4 --trace-process-track-uuid=3190708991934122588"
+    },
+    {
+      "pid": 171617,
+      "ppid": 171472,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=renderer --crashpad-handler-pid=171466 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-MTfhUV --change-stack-guard-on-fork=enable --no-sandbox --disable-dev-shm-usage --disable-background-timer-throttling --disable-breakpad --enable-automation --force-color-profile=srgb --remote-debugging-pipe --allow-pre-commit-input --ozone-platform=headless --disable-gpu-compositing --lang=en-US --num-raster-threads=3 --enable-main-frame-before-activation --renderer-client-id=5 --launch-time-ticks=745216091832 --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,1882710483549179441,17190490079053229618,262144 --enable-features=PdfOopif --disable-features=AcceptCHFrame,IsolateSandboxedIframes,MediaRouter,OptimizationHints,PaintHolding,ProcessPerSiteUpToMainFrameThreshold,Translate,WebUIOmniboxAimPopup,WebUIOmniboxPopup,WebUIReloadButton --variations-seed-version --pseudonymization-salt-handle=7,i,6788544019603166823,18108857012996481444,4 --trace-process-track-uuid=3190708990997080739"
+    },
+    {
+      "pid": 171642,
+      "ppid": 171451,
+      "command": "~/.local/share/fnm/node-versions/v24.22.1/installation/bin/node ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVXVCEQR2W9K3FN8ENJA6B/.live-browser/home/.npm/_npx/15c61037b1978c83/node_modules/chrome-devtools-mcp/out/Default/gen/src/telemetry/watchdog/main.js --parent-pid=171451 --app-version=1.15.0 --os-type=3 --session-id=742a51cd-7eba-4a73-9b3a-e7bcdb779ff3 --clearcut-endpoint=https://play.googleapis.com/log?format=json_proto"
+    },
+    {
+      "pid": 171649,
+      "ppid": 171472,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=renderer --crashpad-handler-pid=171466 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-MTfhUV --change-stack-guard-on-fork=enable --no-sandbox --disable-dev-shm-usage --disable-background-timer-throttling --disable-breakpad --enable-automation --force-color-profile=srgb --remote-debugging-pipe --allow-pre-commit-input --ozone-platform=headless --disable-gpu-compositing --lang=en-US --num-raster-threads=3 --enable-main-frame-before-activation --renderer-client-id=7 --launch-time-ticks=745216182261 --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,1882710483549179441,17190490079053229618,262144 --enable-features=PdfOopif --disable-features=AcceptCHFrame,IsolateSandboxedIframes,MediaRouter,OptimizationHints,PaintHolding,ProcessPerSiteUpToMainFrameThreshold,Translate,WebUIOmniboxAimPopup,WebUIOmniboxPopup,WebUIReloadButton --variations-seed-version --pseudonymization-salt-handle=7,i,6788544019603166823,18108857012996481444,4 --trace-process-track-uuid=3190708992871164437"
+    },
+    {
+      "pid": 171660,
+      "ppid": 171472,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=renderer --crashpad-handler-pid=171466 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-MTfhUV --change-stack-guard-on-fork=enable --no-sandbox --disable-dev-shm-usage --disable-background-timer-throttling --disable-breakpad --enable-automation --force-color-profile=srgb --remote-debugging-pipe --allow-pre-commit-input --ozone-platform=headless --disable-gpu-compositing --lang=en-US --js-flags=--disable-optimizing-compilers --num-raster-threads=3 --enable-main-frame-before-activation --renderer-client-id=8 --launch-time-ticks=745216217956 --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,1882710483549179441,17190490079053229618,262144 --enable-features=PdfOopif --disable-features=AcceptCHFrame,IsolateSandboxedIframes,MediaRouter,OptimizationHints,PaintHolding,ProcessPerSiteUpToMainFrameThreshold,Translate,WebUIOmniboxAimPopup,WebUIOmniboxPopup,WebUIReloadButton --variations-seed-version --pseudonymization-salt-handle=7,i,6788544019603166823,18108857012996481444,4 --trace-process-track-uuid=3190708993808206286"
+    }
+  ],
+  "fm-d9f40cf1a51b2588f6ab36880462b30c": [
+    {
+      "pid": 171680,
+      "ppid": 1118,
+      "command": "node ~/.local/share/fnm/node-versions/v24.22.1/installation/lib/node_modules/chrome-devtools-axi/dist/bin/chrome-devtools-axi-bridge.js"
+    },
+    {
+      "pid": 171700,
+      "ppid": 171680,
+      "command": "npm exec chrome-devtools-mcp@latest --isolated --headless --chrome-arg=--use-mock-keychain --chrome-arg=--password-store=basic --chrome-arg=--no-sandbox"
+    },
+    {
+      "pid": 171712,
+      "ppid": 171700,
+      "command": "sh -c 'chrome-devtools-mcp' --isolated --headless --chrome-arg=--use-mock-keychain --chrome-arg=--password-store=basic --chrome-arg=--no-sandbox"
+    },
+    {
+      "pid": 171713,
+      "ppid": 171712,
+      "command": "chrome-devtools-mcp"
+    },
+    {
+      "pid": 171726,
+      "ppid": 171713,
+      "command": "/opt/google/chrome/chrome --allow-pre-commit-input --disable-background-networking --disable-background-timer-throttling --disable-backgrounding-occluded-windows --disable-breakpad --disable-client-side-phishing-detection --disable-component-extensions-with-background-pages --disable-crash-reporter --disable-default-apps --disable-dev-shm-usage --disable-hang-monitor --disable-infobars --disable-ipc-flooding-protection --disable-popup-blocking --disable-prompt-on-repost --disable-renderer-backgrounding --disable-search-engine-choice-screen --disable-sync --enable-automation --export-tagged-pdf --force-color-profile=srgb --generate-pdf-document-outline --metrics-recording-only --no-first-run --password-store=basic --use-mock-keychain --disable-features=Translate,AcceptCHFrame,MediaRouter,OptimizationHints,WebUIReloadButton,WebUIOmniboxPopup,WebUIOmniboxAimPopup,ProcessPerSiteUpToMainFrameThreshold,IsolateSandboxedIframes --enable-features=PdfOopif --headless=new --hide-scrollbars --mute-audio --disable-extensions about:blank --use-mock-keychain --password-store=basic --no-sandbox --hide-crash-restore-bubble --screen-info={3840x2160} --remote-debugging-pipe --user-data-dir=/tmp/puppeteer_dev_chrome_profile-zvrJfv"
+    },
+    {
+      "pid": 171733,
+      "ppid": 171726,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=zygote --no-zygote-sandbox --no-sandbox --headless=new --crashpad-handler-pid=171728 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-zvrJfv --change-stack-guard-on-fork=enable --no-first-run --ozone-platform=headless --ozone-override-screen-size=800,600 --use-angle=swiftshader-webgl"
+    },
+    {
+      "pid": 171734,
+      "ppid": 171726,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=zygote --no-sandbox --headless=new --crashpad-handler-pid=171728 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-zvrJfv --change-stack-guard-on-fork=enable --no-first-run --ozone-platform=headless --ozone-override-screen-size=800,600 --use-angle=swiftshader-webgl"
+    },
+    {
+      "pid": 171755,
+      "ppid": 171733,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=gpu-process --gpu-recent-crash-count=0 --no-sandbox --disable-dev-shm-usage --disable-breakpad --headless=new --ozone-platform=headless --use-angle=swiftshader-webgl --crashpad-handler-pid=171728 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-zvrJfv --change-stack-guard-on-fork=enable --gpu-preferences=YAAAAAAAAAAgAAAEAAAAAAAAAAAAAGAASAAAAAAAAAAAAAAAAAAAAEAAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAAAAAAAAAAAMAAAAAAAAAAwAAAAAAAAAAAAAAAAAAAACAAAAAAAAAAMAAAAAQAAAAAAAAAAAAAACAAAAAAAAAAIAAAAAAAAAA== --shared-files --field-trial-handle=3,i,15565579136477378342,13102110527633391414,262144 --enable-features=PdfOopif --disable-features=AcceptCHFrame,IsolateSandboxedIframes,MediaRouter,OptimizationHints,PaintHolding,ProcessPerSiteUpToMainFrameThreshold,Translate,WebUIOmniboxAimPopup,WebUIOmniboxPopup,WebUIReloadButton --variations-seed-version --pseudonymization-salt-handle=7,i,4373267432992220139,15664044590039090159,4 --trace-process-track-uuid=3190708988185955192"
+    },
+    {
+      "pid": 171756,
+      "ppid": 171726,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=utility --utility-sub-type=network.mojom.NetworkService --lang=en-US --service-sandbox-type=none --no-sandbox --disable-dev-shm-usage --use-angle=swiftshader-webgl --mute-audio --crashpad-handler-pid=171728 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-zvrJfv --change-stack-guard-on-fork=enable --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,15565579136477378342,13102110527633391414,262144 --enable-features=PdfOopif --disable-features=AcceptCHFrame,IsolateSandboxedIframes,MediaRouter,OptimizationHints,PaintHolding,ProcessPerSiteUpToMainFrameThreshold,Translate,WebUIOmniboxAimPopup,WebUIOmniboxPopup,WebUIReloadButton --variations-seed-version --pseudonymization-salt-handle=7,i,4373267432992220139,15664044590039090159,4 --trace-process-track-uuid=3190708989122997041"
+    },
+    {
+      "pid": 171774,
+      "ppid": 171734,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=utility --utility-sub-type=storage.mojom.StorageService --lang=en-US --service-sandbox-type=utility --no-sandbox --disable-dev-shm-usage --use-angle=swiftshader-webgl --mute-audio --crashpad-handler-pid=171728 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-zvrJfv --change-stack-guard-on-fork=enable --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,15565579136477378342,13102110527633391414,262144 --enable-features=PdfOopif --disable-features=AcceptCHFrame,IsolateSandboxedIframes,MediaRouter,OptimizationHints,PaintHolding,ProcessPerSiteUpToMainFrameThreshold,Translate,WebUIOmniboxAimPopup,WebUIOmniboxPopup,WebUIReloadButton --variations-seed-version --pseudonymization-salt-handle=7,i,4373267432992220139,15664044590039090159,4 --trace-process-track-uuid=3190708990060038890"
+    },
+    {
+      "pid": 171810,
+      "ppid": 171734,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=renderer --crashpad-handler-pid=171728 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-zvrJfv --change-stack-guard-on-fork=enable --no-sandbox --disable-dev-shm-usage --disable-background-timer-throttling --disable-breakpad --enable-automation --force-color-profile=srgb --remote-debugging-pipe --allow-pre-commit-input --ozone-platform=headless --disable-gpu-compositing --lang=en-US --num-raster-threads=3 --enable-main-frame-before-activation --renderer-client-id=6 --launch-time-ticks=745217911146 --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,15565579136477378342,13102110527633391414,262144 --enable-features=PdfOopif --disable-features=AcceptCHFrame,IsolateSandboxedIframes,MediaRouter,OptimizationHints,PaintHolding,ProcessPerSiteUpToMainFrameThreshold,Translate,WebUIOmniboxAimPopup,WebUIOmniboxPopup,WebUIReloadButton --variations-seed-version --pseudonymization-salt-handle=7,i,4373267432992220139,15664044590039090159,4 --trace-process-track-uuid=3190708991934122588"
+    },
+    {
+      "pid": 171811,
+      "ppid": 171734,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=renderer --crashpad-handler-pid=171728 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-zvrJfv --change-stack-guard-on-fork=enable --no-sandbox --disable-dev-shm-usage --disable-background-timer-throttling --disable-breakpad --enable-automation --force-color-profile=srgb --remote-debugging-pipe --allow-pre-commit-input --ozone-platform=headless --disable-gpu-compositing --lang=en-US --num-raster-threads=3 --enable-main-frame-before-activation --renderer-client-id=5 --launch-time-ticks=745217912283 --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,15565579136477378342,13102110527633391414,262144 --enable-features=PdfOopif --disable-features=AcceptCHFrame,IsolateSandboxedIframes,MediaRouter,OptimizationHints,PaintHolding,ProcessPerSiteUpToMainFrameThreshold,Translate,WebUIOmniboxAimPopup,WebUIOmniboxPopup,WebUIReloadButton --variations-seed-version --pseudonymization-salt-handle=7,i,4373267432992220139,15664044590039090159,4 --trace-process-track-uuid=3190708990997080739"
+    },
+    {
+      "pid": 171836,
+      "ppid": 171713,
+      "command": "~/.local/share/fnm/node-versions/v24.22.1/installation/bin/node ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8XVXVCEQR2W9K3FN8ENJA6B/.live-browser/home/.npm/_npx/15c61037b1978c83/node_modules/chrome-devtools-mcp/out/Default/gen/src/telemetry/watchdog/main.js --parent-pid=171713 --app-version=1.15.0 --os-type=3 --session-id=6e69fd68-63b2-479d-a478-96a14baf1ae4 --clearcut-endpoint=https://play.googleapis.com/log?format=json_proto"
+    },
+    {
+      "pid": 171843,
+      "ppid": 171734,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=renderer --crashpad-handler-pid=171728 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-zvrJfv --change-stack-guard-on-fork=enable --no-sandbox --disable-dev-shm-usage --disable-background-timer-throttling --disable-breakpad --enable-automation --force-color-profile=srgb --remote-debugging-pipe --allow-pre-commit-input --ozone-platform=headless --disable-gpu-compositing --lang=en-US --num-raster-threads=3 --enable-main-frame-before-activation --renderer-client-id=7 --launch-time-ticks=745217990880 --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,15565579136477378342,13102110527633391414,262144 --enable-features=PdfOopif --disable-features=AcceptCHFrame,IsolateSandboxedIframes,MediaRouter,OptimizationHints,PaintHolding,ProcessPerSiteUpToMainFrameThreshold,Translate,WebUIOmniboxAimPopup,WebUIOmniboxPopup,WebUIReloadButton --variations-seed-version --pseudonymization-salt-handle=7,i,4373267432992220139,15664044590039090159,4 --trace-process-track-uuid=3190708992871164437"
+    },
+    {
+      "pid": 171854,
+      "ppid": 171734,
+      "command": "~/.cache/ms-playwright/chromium-1248/chrome-linux-arm64/chrome --type=renderer --crashpad-handler-pid=171728 --enable-crash-reporter=, --noerrdialogs --user-data-dir=/tmp/puppeteer_dev_chrome_profile-zvrJfv --change-stack-guard-on-fork=enable --no-sandbox --disable-dev-shm-usage --disable-background-timer-throttling --disable-breakpad --enable-automation --force-color-profile=srgb --remote-debugging-pipe --allow-pre-commit-input --ozone-platform=headless --disable-gpu-compositing --lang=en-US --js-flags=--disable-optimizing-compilers --num-raster-threads=3 --enable-main-frame-before-activation --renderer-client-id=8 --launch-time-ticks=745218024243 --shared-files=v8_context_snapshot_data:100 --field-trial-handle=3,i,15565579136477378342,13102110527633391414,262144 --enable-features=PdfOopif --disable-features=AcceptCHFrame,IsolateSandboxedIframes,MediaRouter,OptimizationHints,PaintHolding,ProcessPerSiteUpToMainFrameThreshold,Translate,WebUIOmniboxAimPopup,WebUIOmniboxPopup,WebUIReloadButton --variations-seed-version --pseudonymization-salt-handle=7,i,4373267432992220139,15664044590039090159,4 --trace-process-track-uuid=3190708993808206286"
+    }
+  ]
+}

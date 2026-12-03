@@ -1,0 +1,9 @@
+The real Treehouse CLI acquired an isolated worktree in a disposable repository and returned it successfully.
+The real Codex CLI answered READY in a marked lab home on a private fm-lab tmux socket with a 100x30 terminal.
+Claude auth status reported loggedIn=false.
+Both generated worker launches, with launch-env-allowlist absent and enabled, reached the real Codex folder-trust prompt. The prompt explicitly states that the trust decision will be saved. No trust decision was accepted.
+The existing test setup removes CODEX_HOME unless a profile is explicitly supplied. Supplying the existing authenticated profile reached the trust prompt. A workspace-local empty profile has no supplied login; OPENAI_API_KEY, OPENAI_BASE_URL, and CODEX_API_KEY were absent from the process environment.
+The workspace boundary forbids changing global or user-level tool configuration and reading/copying operator configuration. Completing these launches needs an authenticated disposable Codex profile provisioned for the test worktrees, or explicit authority for the normal-profile trust mutation.
+Stopped as instructed when the live worker drive could not proceed within that boundary. Did not simulate a live result or add a replacement harness. Did not attempt the remaining failure scenarios after this stop condition.
+Killed the private tmux server and removed all disposable worktree-local lab directories. No pre-existing browser processes were killed. No source changes.
+Earlier four browser lifecycle passes remain supported by live-browser-cleanup.log. Baseline configured Test command was reported successful; selector reports local_budget_ms=150000 and deferred suites owned by required CI. No baseline or deferred suites were rerun.

@@ -1,0 +1,9 @@
+page:
+  title: Cleanup proof
+  url: "data:text/html,<title>Cleanup proof</title><h1>Isolated browser</h1>"
+  refs: 2
+snapshot:
+uid=g1:1_0 RootWebArea "Cleanup proof" url="data:text/html,<title>Cleanup proof</title><h1>Isolated browser</h1>"
+  uid=g1:1_1 heading "Isolated browser" level="1"
+help[1]:
+  Use `chrome-devtools-axi eval <expr>` for JS expressions. For multi-statement code, pass a function: `eval "() => { ...; return result }"`
