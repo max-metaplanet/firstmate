@@ -260,6 +260,7 @@ export GIT_AUTHOR_NAME=Boat-test GIT_COMMITTER_NAME=Boat-test
 export GIT_AUTHOR_EMAIL=boat-test@example.invalid GIT_COMMITTER_EMAIL=boat-test@example.invalid
 export GIT_AUTHOR_DATE=2000-01-01T00:00:00Z GIT_COMMITTER_DATE=2000-01-01T00:00:00Z
 cd {REMOTE_ROOT}/source
+command -v git >/dev/null 2>&1 || exit 0
 rm -rf .git
 git -c init.defaultBranch=fm-boat-test init --quiet
 empty=$(git mktree </dev/null)

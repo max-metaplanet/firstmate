@@ -161,6 +161,55 @@ def wait_for_expiry_cleanup(record):
 def creates(state):
     return sum(json.loads(line)[0] == 'new' for line in (state / 'calls.jsonl').read_text().splitlines())
 
+no_git = base / 'remote-without-git'
+no_git.mkdir()
+for tool in ('bash', 'sh', 'tar', 'gzip', 'stat', 'sha256sum', 'mkdir', 'timeout', 'cat',
+             'env', 'rm', 'touch', 'printf'):
+    (no_git / tool).symlink_to(shutil.which(tool))
+for remote_git in (False, True):
+    for history_mode in ('synthetic', 'depth', 'manifest'):
+        for wrapper in (False, True):
+            p, state, env = case('git-availability-' + str(remote_git) + '-' + history_mode + '-' + str(wrapper),
+                                 {} if remote_git else {'remote_path': str(no_git)}, clean_history=True)
+            work = p / 'work'
+            git(work, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+            options = ()
+            if history_mode == 'depth':
+                options = ('--history-depth', '1')
+            elif history_mode == 'manifest':
+                head = git(work, 'rev-parse', 'HEAD').stdout.decode().strip()
+                head_ref = git(work, 'symbolic-ref', 'HEAD').stdout.decode().strip()
+                history = p / 'history.json'
+                history.write_text(json.dumps(dict(schema='fm-boat-history.v1', source=str(work),
+                    head=head, head_ref=head_ref, depth=1, objects=[], templates=[],
+                    refs={'refs/remotes/origin/main': {'ref': head_ref, 'oid': head}})))
+                options = ('--history-input', str(history))
+            repository_expected = remote_git or history_mode != 'synthetic'
+            command = ('test ' + ('-d' if repository_expected else '! -e') +
+                       ' .git && touch command-ran')
+            if remote_git:
+                command += ' && git rev-parse --verify HEAD && git rev-parse --verify origin/main'
+            if wrapper:
+                for name in ('FM_BOAT_TEST_HISTORY_DEPTH', 'FM_BOAT_TEST_HISTORY_INPUT', 'FM_BOAT_TYPE'):
+                    env.pop(name, None)
+                if options:
+                    env['FM_BOAT_TEST_HISTORY_' + ('DEPTH' if history_mode == 'depth' else 'INPUT')] = options[1]
+                env['FM_BOAT_TEST_LOCAL_FALLBACK'] = '0'
+                r = subprocess.run(['bash', str(repo / 'bin/fm-boat-test-wrapper.sh'), command],
+                                   cwd=work, env=env, capture_output=True, timeout=30)
+                evidence_path, = (p / '.fm-test-scratch').glob('fm-boat-test.*/boat-*/result.json')
+                evidence = json.loads(evidence_path.read_text())
+            else:
+                r = launch(p, env, command, options)
+                evidence = result(p)
+            assert r.returncode == 0, (remote_git, history_mode, wrapper, r.stderr, evidence)
+            assert (state / 'bx_fixture0/fm-job/source/command-ran').exists()
+            assert evidence['history'] == ('synthetic' if history_mode == 'synthetic' else 'screened'), evidence
+            empty(state)
+print('ok - direct and wrapper commands run with or without remote git in synthetic, depth and manifest modes')
+if sys.argv[2:] == ['--git-availability']:
+    sys.exit(0)
+
 def multi(name, first=None, second=None, caps='live_cap=6 pending_cap=6 daily_cap=170'):
     p, state, env = case(name, first)
     other = state / 'account-2'
@@ -2196,29 +2245,6 @@ for index in range(6):
 print('ok - synthetic repository matches the former wrapper bootstrap on generated sources (seed ' +
       str(seed) + ') with no host identity, remotes or dirty status')
 
-no_git = base / 'remote-without-git'
-no_git.mkdir()
-for tool in ('bash', 'sh', 'tar', 'gzip', 'stat', 'sha256sum', 'mkdir', 'timeout', 'cat',
-             'env', 'rm', 'touch', 'printf'):
-    (no_git / tool).symlink_to(shutil.which(tool))
-for history_mode in (False, True):
-    p, state, env = case('remote-without-git-' + str(history_mode),
-                         {'remote_path': str(no_git)}, clean_history=True)
-    git(p / 'work', 'update-ref', 'refs/remotes/origin/main', 'HEAD')
-    r = launch(p, env, 'touch command-ran',
-               ('--history-depth', '1') if history_mode else ())
-    ran = (state / 'bx_fixture0/fm-job/source/command-ran').exists()
-    evidence = result(p)
-    if history_mode:
-        assert r.returncode == 0 and ran, (r.stderr, evidence)
-        assert evidence['history'] == 'screened'
-    else:
-        assert r.returncode == 74 and not ran, (r.stderr, evidence)
-        assert evidence['kind'] == 'adapter-error' and evidence['remote_exit'] is None, evidence
-        assert evidence['error'] == 'synthetic Git repository setup failed before execution', evidence
-        assert evidence['cleanup'] == 'deleted', evidence
-    empty(state)
-print('ok - a remote image without git fails synthetic setup before execution, never as unavailable; selected history needs no remote git')
 
 
 def manifest(p, work, *, depth=2, objects=None, templates=None, source=None):

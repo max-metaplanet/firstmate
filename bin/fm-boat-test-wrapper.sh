@@ -22,8 +22,8 @@
 # PIPELINE_TEST_BASE_REF names a deliberately absent ref so core's Test script
 # takes its documented full bounded suite fallback, rather than treating old
 # contract violations as newly introduced. No local change-scoping parity is
-# claimed. A run without a remote repository fails before tests with remote
-# exit 125, never yielding an empty diff.
+# claimed. When the image has no Git, the command runs without a repository
+# and retains the absent base ref for the full-suite fallback.
 # With either history option, the adapter supplies screened real Git history;
 # PIPELINE_TEST_BASE_REF then names refs/remotes/origin/main.
 # Selected-history failures stop locally before provider calls or command
@@ -90,10 +90,6 @@ fi
 remote=$(cat <<'REMOTE'
 set -euo pipefail
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-if [ ! -d .git ]; then
-  echo 'boat-test-wrapper: adapter supplied no Git repository; Test refused' >&2
-  exit 125
-fi
 if [ "$1" = screened ]; then
   export PIPELINE_TEST_BASE_REF=refs/remotes/origin/main
   echo 'boat-test-wrapper: screened shallow Git history; using origin/main base' >&2

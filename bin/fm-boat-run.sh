@@ -169,8 +169,9 @@
 # as refs/remotes/origin/main, and one child commit holding every extracted file
 # on branch fm-boat-test, with fixed Boat-test identity and dates, no remotes and
 # a clean index. Every file therefore reads as changed against that base, which
-# is no contract baseline. It needs git on the remote image; a failure there is
-# a pre-execution setup error (exit 74), never unavailable.
+# is no contract baseline. When git is absent from the remote image, the
+# command runs without a repository. Other repository setup failures remain
+# pre-execution setup errors (exit 74), never unavailable.
 # --history-depth N (1..1000) opts into real ancestry at Git fetch depth N from
 # each of HEAD and refs/remotes/origin/main, counting each tip as depth one.
 # Both tips must exist locally.
