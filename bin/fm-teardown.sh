@@ -3487,10 +3487,6 @@ cleanup_firstmate_home_children() {
   for child_meta in "$sub_state"/*.meta; do
     [ -e "$child_meta" ] || continue
     child_id=$(basename "$child_meta" .meta)
-    if ! fm_chrome_bridge_stop "$home" "$child_id"; then
-      echo "error: could not stop the browser bridge for child $child_id; stopping forced cleanup" >&2
-      return 1
-    fi
     child_wt=$(meta_value "$child_meta" worktree)
     child_proj=$(meta_value "$child_meta" project)
     child_kind=$(meta_value "$child_meta" kind)
@@ -3581,6 +3577,14 @@ cleanup_firstmate_home_children() {
           safe_rm_rf_child_worktree "$child_wt" "$child_proj"
         fi
       fi
+    fi
+    if ! fm_chrome_bridge_stop "$home" "$child_id"; then
+      fm_backlog_close_marker_clear "$sub_state" "$child_id" || {
+        echo "error: could not clear the pending close for child $child_id ($FM_BACKLOG_TRANSITION_ERROR)" >&2
+        return 1
+      }
+      echo "error: could not stop the browser bridge for child $child_id; stopping forced cleanup" >&2
+      return 1
     fi
     remove_grok_turnend_auth "$sub_state" "$child_id" || return 1
     remove_kimi_turnend_auth "$sub_state" "$child_id" || return 1
@@ -3852,12 +3856,6 @@ fi
 # kind=secondmate: a secondmate home's own runtime lifecycle is owned by the
 # dedicated process-event and firstmate-home removal machinery further below,
 # not by task-worktree cleanup.
-# The browser bridge is not a worktree process. Stop it before any later
-# refusal can skip the rest of cleanup, for every kind including a secondmate.
-if ! fm_chrome_bridge_stop "$FM_HOME" "$ID"; then
-  echo "error: could not stop the browser bridge for $ID; retaining every durable task record so a rerun can retry" >&2
-  exit 1
-fi
 # A backend that cannot name its endpoint leader (fm_backend_leader_pid) can
 # prove none of its own pane's processes to be the task's, so its endpoint is
 # closed here instead of after the return: the worker's own processes are then
@@ -4062,6 +4060,14 @@ if [ "$BACKEND" = herdr ]; then
     echo "error: herdr pane $T for $ID is not confirmed gone after its close was refused, skipped, or failed; retaining every durable task record - rerun teardown once the close can run under the session lock" >&2
     exit 1
   fi
+fi
+if ! fm_chrome_bridge_stop "$FM_HOME" "$ID"; then
+  fm_backlog_close_marker_clear "$STATE" "$ID" || {
+    echo "error: could not clear the pending close for $ID ($FM_BACKLOG_TRANSITION_ERROR)" >&2
+    exit 1
+  }
+  echo "error: could not stop the browser bridge for $ID; retaining every durable task record so a rerun can retry" >&2
+  exit 1
 fi
 if [ "$KIND" != secondmate ]; then
   if ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \

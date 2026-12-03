@@ -82,6 +82,10 @@ exit 0
 SH
   cat > "$fakebin/tmux" <<'SH'
 #!/usr/bin/env bash
+if [ "${1:-}" = kill-window ] && [ -n "${FM_REAP_REPLACEMENT_PIDFILE:-}" ]; then
+  kill -TERM "$(cat "$FM_REAP_PIDFILE")" 2>/dev/null || true
+  cp "$FM_REAP_REPLACEMENT_PIDFILE" "$FM_REAP_PIDFILE"
+fi
 exit 0
 SH
   cat > "$fakebin/gh-axi" <<'SH'
@@ -142,7 +146,7 @@ run_teardown() {
   FM_STATE_OVERRIDE="$case_dir/state" \
   FM_DATA_OVERRIDE="$case_dir/data" \
   FM_CONFIG_OVERRIDE="$case_dir/config" \
-  PATH="$case_dir/fakebin:$PATH" \
+  PATH="${FM_REAP_SHIM_PATH:+$FM_REAP_SHIM_PATH:}$case_dir/fakebin:$PATH" \
   CHROME_DEVTOOLS_AXI_SESSION=default \
   CHROME_DEVTOOLS_AXI_PORT=9224 \
     "$TEARDOWN" task-x1 "$@"
@@ -199,23 +203,27 @@ test_session_name_is_stable_and_not_the_shared_default() {
 }
 
 test_shim_forces_the_session_over_a_command_prefix() {
-  local home session dir seen
+  local home session dir seen parent
   home="$TMP_ROOT/shim-home"
   mkdir -p "$home" "$TMP_ROOT/shim-fake"
   session=$(fm_chrome_bridge_session_name "$home" task-x1) || fail "shim session naming failed"
   dir="$TMP_ROOT/shim"
   fm_chrome_bridge_install_shim "$dir" "$session" || fail "shim install failed"
+  parent="$TMP_ROOT/parent-shim"
+  fm_chrome_bridge_install_shim "$parent" "$(fm_chrome_bridge_session_name "$home" parent)" \
+    || fail "parent shim install failed"
+  ln -s "$parent" "$TMP_ROOT/parent-alias"
   cat > "$TMP_ROOT/shim-fake/chrome-devtools-axi" <<'SH'
 #!/bin/sh
 port=${CHROME_DEVTOOLS_AXI_PORT-unset}
 printf '%s %s\n' "${CHROME_DEVTOOLS_AXI_SESSION-unset}" "$port"
 SH
   chmod +x "$TMP_ROOT/shim-fake/chrome-devtools-axi"
-  seen=$(env -i PATH="$dir:$TMP_ROOT/shim-fake" \
+  seen=$(env -i PATH="$dir:$parent:$TMP_ROOT/parent-alias:$TMP_ROOT/shim-fake" \
     CHROME_DEVTOOLS_AXI_SESSION=not-this-task CHROME_DEVTOOLS_AXI_PORT=9224 \
     "$dir/chrome-devtools-axi") || fail "shim invocation failed"
   seen="$seen
-$(env -i PATH="$dir:$TMP_ROOT/shim-fake" \
+$(env -i PATH="$dir:$parent:$TMP_ROOT/parent-alias:$TMP_ROOT/shim-fake" \
     CHROME_DEVTOOLS_AXI_SESSION=not-this-task CHROME_DEVTOOLS_AXI_PORT=9224 \
     "$dir/chrome-devtools-axi" stop)" || fail "prefixed shim invocation failed"
   # The second line is produced by a command that sets the session and the port
@@ -240,6 +248,8 @@ test_teardown_stops_only_this_task_bridge() {
   export FM_REAP_LOG="$case_dir/stop.log" FM_REAP_KILL_SESSION="$session" \
     FM_REAP_PIDFILE="$case_dir/task.pid" FM_REAP_NEIGHBOR_SESSION="$neighbor" \
     FM_REAP_NEIGHBOR_PIDFILE="$case_dir/neighbor.pid" FM_REAP_STOP_RC=0
+  fm_chrome_bridge_install_shim "$case_dir/parent-shim" "$neighbor" || fail "parent shim install failed"
+  export FM_REAP_SHIM_PATH="$case_dir/parent-shim"
   : > "$FM_REAP_LOG"
 
   set +e
@@ -266,6 +276,7 @@ test_teardown_stops_only_this_task_bridge() {
   assert_equals "$session unset
 $session unset" "$(cat "$FM_REAP_LOG")" \
     "reap-ok: the retry must stop the same session again"
+  unset FM_REAP_SHIM_PATH
   pass "cleanup stops the detached task bridge, leaves the neighbor, and a retry succeeds"
 }
 
@@ -295,7 +306,59 @@ test_failed_stop_keeps_the_bridge_and_the_task_record() {
   pass "a failed bridge stop keeps the process and the task record"
 }
 
+test_endpoint_cannot_replace_a_stopped_bridge() {
+  local case_dir session old_pid replacement_pid rc
+  case_dir=$(make_case reap-replacement)
+  prepare_scout "$case_dir"
+  session=$(fm_chrome_bridge_session_name "$case_dir/home" task-x1) || fail "session naming failed"
+  old_pid=$(start_orphan "$case_dir/task.pid")
+  replacement_pid=$(start_orphan "$case_dir/replacement.pid")
+  export FM_REAP_LOG="$case_dir/stop.log" FM_REAP_KILL_SESSION="$session" \
+    FM_REAP_PIDFILE="$case_dir/task.pid" FM_REAP_NEIGHBOR_SESSION="" \
+    FM_REAP_NEIGHBOR_PIDFILE="" FM_REAP_STOP_RC=0 \
+    FM_REAP_REPLACEMENT_PIDFILE="$case_dir/replacement.pid"
+  : > "$FM_REAP_LOG"
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  unset FM_REAP_REPLACEMENT_PIDFILE
+  expect_code 0 "$rc" "replacement: cleanup should succeed: $(cat "$case_dir/stderr")"
+  wait_until_dead "$old_pid" || fail "endpoint did not retire the old bridge"
+  wait_until_dead "$replacement_pid" || fail "bridge replaced during endpoint close survived cleanup"
+  assert_equals "$session unset" "$(cat "$FM_REAP_LOG")" "cleanup must stop the final bridge"
+  pass "cleanup stops the replacement bridge after closing the worker endpoint"
+}
+
+test_failed_stop_cancels_backlog_replay() {
+  local case_dir session rc
+  case_dir=$(make_case reap-backlog-fail)
+  prepare_scout "$case_dir"
+  printf '%s\n' '# Backlog' '' '## In flight' '' '## Queued' '' '## Done' \
+    > "$case_dir/data/backlog.md"
+  tasks-axi add task-x1 "browser cleanup" --kind scout --file "$case_dir/data/backlog.md" >/dev/null
+  tasks-axi start task-x1 --file "$case_dir/data/backlog.md" >/dev/null
+  session=$(fm_chrome_bridge_session_name "$case_dir/home" task-x1) || fail "session naming failed"
+  export FM_REAP_LOG="$case_dir/stop.log" FM_REAP_KILL_SESSION="" \
+    FM_REAP_NEIGHBOR_SESSION="" FM_REAP_STOP_RC=1
+  : > "$FM_REAP_LOG"
+  set +e
+  run_teardown "$case_dir" > "$case_dir/stdout" 2> "$case_dir/stderr"
+  rc=$?
+  set -e
+  [ "$rc" -ne 0 ] || fail "failed stop was reported as successful"
+  assert_equals "$session unset" "$(cat "$FM_REAP_LOG")" "backlog cleanup must reach the bridge stop"
+  [ -f "$case_dir/state/task-x1.meta" ] || fail "failed stop lost its task identity"
+  [ ! -e "$case_dir/state/task-x1.backlog-close" ] || fail "failed stop left a replayable close"
+  FM_REAP_STOP_RC=0 run_teardown "$case_dir" > "$case_dir/retry.stdout" 2> "$case_dir/retry.stderr" \
+    || fail "retry failed: $(cat "$case_dir/retry.stderr")"
+  [ ! -e "$case_dir/state/task-x1.meta" ] || fail "successful retry retained its task record"
+  pass "failed stop cancels pending backlog close and a retry completes cleanup"
+}
+
 test_session_name_is_stable_and_not_the_shared_default
 test_shim_forces_the_session_over_a_command_prefix
 test_teardown_stops_only_this_task_bridge
 test_failed_stop_keeps_the_bridge_and_the_task_record
+test_endpoint_cannot_replace_a_stopped_bridge
+test_failed_stop_cancels_backlog_replay

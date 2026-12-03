@@ -50,36 +50,40 @@ fm_chrome_bridge_session_valid() {
   esac
 }
 
+fm_chrome_bridge_executable() (
+  IFS=:
+  for part in $PATH; do
+    [ -n "$part" ] || continue
+    candidate=$part/chrome-devtools-axi
+    [ -f "$candidate" ] && [ -x "$candidate" ] || continue
+    signature=
+    { IFS= read -r signature; IFS= read -r signature; } < "$candidate" 2>/dev/null || true
+    [ "$signature" = 'FM_CHROME_BRIDGE_SHIM=1' ] && continue
+    printf '%s\n' "$candidate"
+    return 0
+  done
+  return 1
+)
+
 # fm_chrome_bridge_install_shim <dir> <session>
 # Writes an executable named chrome-devtools-axi into <dir>. It forces the
 # session and drops a global port so two tasks cannot bind one bridge.
 fm_chrome_bridge_install_shim() {
-  local dir=${1-} session=${2-} tool abs
+  local dir=${1-} session=${2-} tool abs resolver
   fm_chrome_bridge_session_valid "$session" || return 1
   [ -n "$dir" ] || return 1
   mkdir -p -- "$dir" || return 1
   chmod 700 -- "$dir" || return 1
   abs=$(CDPATH='' cd -- "$dir" && pwd -P) || return 1
   tool=$abs/chrome-devtools-axi
-  # The directory is baked in. Resolving it at run time needs dirname, and a
-  # PATH that cannot find dirname would exec this same file again.
+  resolver=$(declare -f fm_chrome_bridge_executable) || return 1
   cat >"$tool" <<EOF || return 1
 #!/bin/sh
+FM_CHROME_BRIDGE_SHIM=1
 export CHROME_DEVTOOLS_AXI_SESSION='$session'
 unset CHROME_DEVTOOLS_AXI_PORT
-self='$tool'
-old=\$PATH
-PATH=
-IFS=:
-for part in \$old; do
-  [ -n "\$part" ] || continue
-  [ "\$part/chrome-devtools-axi" -ef "\$self" ] && continue
-  PATH=\${PATH:+\$PATH:}\$part
-done
-unset IFS
-export PATH
-tool=\$(command -v chrome-devtools-axi) || exit 127
-[ "\$tool" -ef "\$self" ] && exit 127
+$resolver
+tool=\$(fm_chrome_bridge_executable) || exit 127
 exec "\$tool" "\$@"
 EOF
   chmod 700 -- "$tool" || return 1
@@ -89,10 +93,10 @@ EOF
 # Stops that task's bridge. Missing tool is success: there is no bridge to
 # stop. A second call after the bridge is gone is success.
 fm_chrome_bridge_stop() {
-  local session
+  local session tool
   session=$(fm_chrome_bridge_session_name "$1" "$2") || return 1
   fm_chrome_bridge_session_valid "$session" || return 1
-  command -v chrome-devtools-axi >/dev/null 2>&1 || return 0
+  tool=$(fm_chrome_bridge_executable) || return 0
   env -u CHROME_DEVTOOLS_AXI_PORT CHROME_DEVTOOLS_AXI_SESSION="$session" \
-    chrome-devtools-axi stop
+    "$tool" stop
 }
