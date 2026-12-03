@@ -96,12 +96,20 @@ case "${1:-}" in
             (/bin/sleep "${FM_FAKE_GET_QUEUE_DELAY:-0}"; /bin/bash -c "$arg") </dev/null >"$FM_FAKE_GET_LOG" 2>&1 &
             ;;
           cd\ --\ *)
+            if [ "${FM_FAKE_REENTER_FAIL:-0}" = 1 ] && [ -e "$FM_FAKE_GET_LOG.leased" ]; then
+              exit 1
+            fi
             if [ "${FM_FAKE_PANE_FOLLOWS_CD:-0}" = 1 ] && ! pane_held_by_get; then
               dest=${arg#cd -- }
               dest=${dest%% Enter}
               dest=${dest#\'}
               dest=${dest%\'}
               printf '%s\n' "$dest" > "${FM_FAKE_PANE_COUNTFILE}.cd"
+            fi
+            ;;
+          '. '*launch*.sh*)
+            if [ -n "${FM_FAKE_WORKER_OUTPUT:-}" ]; then
+              printf 'worker work\n' > "$FM_FAKE_WORKER_OUTPUT"
             fi
             ;;
         esac
@@ -488,6 +496,76 @@ SH
   pass "a queued get cannot start after timeout"
 }
 
+test_failed_spawn_returns_lease_only_before_launch() {
+  local rec id out status case_dir phase real_axi
+  real_axi=$(command -v tasks-axi) || fail "lease rollback test requires tasks-axi"
+  for phase in before after; do
+    id="settle-lease-$phase-z13"
+    rec=$(make_settle_case "settle-lease-$phase" "$id" 0)
+    read_settle_record "$rec"
+    fm_test_fake_sleep_noop "$FAKEBIN_DIR"
+    case_dir=${COUNTFILE%/*}
+    mkdir -p "$case_dir/pool/1"
+    git -C "$PROJ_DIR" worktree add --quiet --detach "$case_dir/pool/1/project" HEAD
+    WT_DIR="$case_dir/pool/1/project"
+    printf '{"worktrees":[{"name":"1","path":"%s","leased":false}]}\n' "$WT_DIR" \
+      > "$case_dir/pool/treehouse-state.json"
+    cat > "$FAKEBIN_DIR/treehouse" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --root ]; then shift 2; fi
+case "${1:-}" in
+  get)
+    printf '%s\n' "$$" > "$FM_FAKE_GET_LOG.pid"
+    /bin/bash -c 'printf "%s\n" "$$" > "$FM_FAKE_GET_LOG.child"; exec /bin/sleep 30' &
+    wait
+    ;;
+  status) printf '[{"name":"1","path":"%s"}]\n' "$FM_FAKE_PANE_PATH" ;;
+  lease) touch "$FM_FAKE_GET_LOG.leased" ;;
+  return)
+    touch "$FM_FAKE_GET_LOG.returned"
+    rm -f "$FM_FAKE_GET_LOG.leased" "$FM_FAKE_WORKER_OUTPUT"
+    ;;
+esac
+SH
+    chmod +x "$FAKEBIN_DIR/treehouse"
+    if [ "$phase" = after ]; then
+      fm_test_tasks_toml "$HOME_DIR/.tasks.toml"
+      printf '# Backlog\n\n## In flight\n\n## Queued\n\n## Done\n' > "$HOME_DIR/data/backlog.md"
+      "$real_axi" add "$id" "lease rollback" --kind ship --file "$HOME_DIR/data/backlog.md" >/dev/null
+      cat > "$FAKEBIN_DIR/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = start ]; then
+  printf 'start\n' >> "$FM_FAKE_GET_LOG.commit-attempts"
+  exit 1
+fi
+exec "$FM_FAKE_REAL_TASKS_AXI" "$@"
+SH
+      chmod +x "$FAKEBIN_DIR/tasks-axi"
+    fi
+    out=$(FM_FAKE_EXEC_GET=1 FM_FAKE_GET_LOG="$COUNTFILE.get" \
+      FM_FAKE_WORKER_OUTPUT="$WT_DIR/worker-output" FM_FAKE_REAL_TASKS_AXI="$real_axi" \
+      FM_FAKE_REENTER_FAIL="$([ "$phase" = before ] && printf 1 || printf 0)" \
+      run_settle_spawn "$id")
+    status=$?
+    [ "$status" -ne 0 ] || fail "$phase-launch failure unexpectedly succeeded"$'\n'"$out"
+    assert_acquisition_reaped "$COUNTFILE.get"
+    [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "$phase-launch rollback retained metadata"$'\n'"$out"
+    if [ "$phase" = before ]; then
+      [ -e "$COUNTFILE.get.returned" ] || fail "pre-launch rollback did not return its lease"$'\n'"$out"
+      [ ! -e "$COUNTFILE.get.leased" ] || fail "pre-launch rollback retained its lease"
+      [ ! -e "$WT_DIR/worker-output" ] || fail "pre-launch refusal delivered the worker"
+    else
+      assert_contains "$out" "could not be moved to In flight" "failure did not reach backlog commit"
+      [ "$(wc -l < "$COUNTFILE.get.commit-attempts")" -eq 2 ] || fail "did not exercise both commit attempts"
+      [ -e "$COUNTFILE.get.leased" ] || fail "post-launch rollback released the worker's lease"
+      [ ! -e "$COUNTFILE.get.returned" ] || fail "post-launch rollback returned the worker's worktree"
+      [ "$(cat "$WT_DIR/worker-output")" = 'worker work' ] || fail "post-launch rollback destroyed worker output"
+    fi
+  done
+  pass "failed spawns return early leases only before worker launch"
+}
+
+test_failed_spawn_returns_lease_only_before_launch
 test_slow_acquisition_survives_the_old_poll_limit
 test_copied_gitdir_is_refused_before_refresh
 test_timeout_stops_get_and_its_copy_process

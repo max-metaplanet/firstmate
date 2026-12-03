@@ -1901,7 +1901,7 @@ spawn_abort_cleanup() {
   # atomic replacement rather than racing it. A polytoken spawn instead retakes
   # that lock once for a later failure whose record was rolled back. The
   # release itself never removes another task's claim.
-  if [ "${SPAWN_TREEHOUSE_EARLY_LEASE:-0}" = 1 ] && [ -n "${WT:-}" ] &&
+  if [ "${SPAWN_TREEHOUSE_EARLY_LEASE:-0}" = 1 ] && [ "$SPAWN_LAUNCH_SENT" = 0 ] && [ -n "${WT:-}" ] &&
     [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
     SPAWN_TREEHOUSE_EARLY_LEASE=0
     if ! ( cd "$WT" && treehouse return --force "$WT" ); then
