@@ -171,4 +171,52 @@ bash "$ROOT/bin/fm-seat-renew.sh" arm > "$TMP_ROOT/armed"
 [ -s "$FM_HOME/state/seat-renewal.check-trust" ] || fail 'renewal check not trusted'
 bash "$ROOT/bin/fm-seat-renew.sh" disarm > /dev/null
 [ ! -e "$FM_HOME/state/seat-renewal.check.sh" ] || fail 'renewal check not disarmed'
+# An API-key Codex home is not an OAuth seat. Renewal must leave it out and must
+# not demand login when the quota report says the OAuth credential is invalid,
+# including after that false reading has already been latched.
+mkdir -p "$TMP_ROOT/seats/codex-apikey" "$TMP_ROOT/seats/codex-oauth"
+printf '%s\n' '{"auth_mode":"apikey","OPENAI_API_KEY":"sk-fm-test-not-a-real-key"}' > "$TMP_ROOT/seats/codex-apikey/auth.json"
+printf '%s\n' '{"auth_mode":"chatgpt","tokens":{"id_token":"fm-test-not-a-token"}}' > "$TMP_ROOT/seats/codex-oauth/auth.json"
+fixture codex invalid
+HOME="$TMP_ROOT/user" CODEX_HOME='' bash "$ROOT/bin/fm-seat-renew.sh" --profiles > "$TMP_ROOT/apikey-profiles"
+jq -se 'any(.[]; .provider == "codex" and .name == "codex-apikey") | not' "$TMP_ROOT/apikey-profiles" >/dev/null \
+  || fail "api-key Codex seat was scheduled for renewal: $(jq -c 'select(.provider=="codex")' "$TMP_ROOT/apikey-profiles")"
+jq -se 'any(.[]; .provider == "codex" and .name == "codex-oauth")' "$TMP_ROOT/apikey-profiles" >/dev/null \
+  || fail "oauth Codex seat was omitted from renewal: $(jq -c 'select(.provider=="codex")' "$TMP_ROOT/apikey-profiles")"
+python3 - "$ROOT/bin/fm-seat-lock.py" "$TMP_ROOT/seats/codex-apikey" <<'PY'
+import importlib.util, sys
+spec = importlib.util.spec_from_file_location("locks", sys.argv[1])
+locks = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(locks)
+with locks.seat_lock("codex", sys.argv[2], exclusive=True) as lease:
+    lease.write_state({
+        "outcome": "invalid",
+        "invalidLatched": True,
+        "invalidNotified": True,
+        "loginCommand": "codex login",
+    })
+PY
+result=$(bash "$ROOT/bin/fm-seat-renew.sh" --provider codex --check codex-apikey)
+printf '%s\n' "$result" | jq -e '.state != "invalid" and .loginCommand == null' >/dev/null \
+  || fail "api-key check demanded login: $(printf '%s\n' "$result" | jq -c '{state,loginCommand,reason}')"
+oauth=$(bash "$ROOT/bin/fm-seat-renew.sh" --provider codex --check codex-oauth)
+printf '%s\n' "$oauth" | jq -e '.state == "invalid" and .loginCommand != null' >/dev/null \
+  || fail "oauth Codex seat lost its invalid classification: $(printf '%s\n' "$oauth" | jq -c '{state,loginCommand}')"
+rm -f "$TMP_ROOT/vendor-called"
+: > "$FM_HOME/state/.wake-queue"
+if bash "$ROOT/bin/fm-seat-renew.sh" --provider codex codex-apikey > "$TMP_ROOT/apikey-renew.json"; then
+  :
+fi
+jq -e '.state != "invalid" and .loginCommand == null' "$TMP_ROOT/apikey-renew.json" >/dev/null \
+  || fail "api-key renewal demanded login: $(jq -c '{state,loginCommand,reason,outcome}' "$TMP_ROOT/apikey-renew.json")"
+if grep -q 'codex-apikey credentials-invalid' "$FM_HOME/state/.wake-queue"; then
+  fail 'api-key seat raised credentials-invalid'
+fi
+[ ! -e "$TMP_ROOT/vendor-called" ] || fail 'api-key seat launched the vendor'
+if bash "$ROOT/bin/fm-seat.sh" --provider codex switch codex-apikey > "$TMP_ROOT/apikey-switch" 2>&1; then
+  :
+fi
+if grep -q 'codex login' "$TMP_ROOT/apikey-switch"; then
+  fail "rotation demanded login for an api-key seat: $(cat "$TMP_ROOT/apikey-switch")"
+fi
 pass 'renewal rechecks, excludes managed owners, verifies vendor refresh, latches invalid credentials and registers watcher checks'
