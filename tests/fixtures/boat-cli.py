@@ -126,7 +126,8 @@ if command == 'exec':
     if fixture.get('transport_failed') and '--stream' in args:
         sys.exit(1)
     # The credential stays in the fake CLI process, never the simulated VM.
-    env = {'PATH': os.environ['PATH'], 'HOME': str(root / 'remote-home')}
+    # remote_path simulates a VM image's tool set, such as one without git.
+    env = {'PATH': fixture.get('remote_path', os.environ['PATH']), 'HOME': str(root / 'remote-home')}
     # Simulated remote processes do not keep the CLI's local stdout pipe open
     # after a transport interrupt. Deleting the fake VM terminates their group.
     argv = [a.replace('timeout -k', 'timeout --foreground -k') for a in argv]

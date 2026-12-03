@@ -438,6 +438,21 @@ if args[:1] == ["check-result"]:
     sys.exit(subprocess.call([sys.executable, ADAPTER_IMPLEMENTATION, *args]))
 output = Path(args[args.index('--output') + 1])
 output.mkdir(parents=True)
+if '--history-depth' not in args and '--history-input' not in args:
+    # The adapter's documented synthetic repository: empty origin/main base
+    # and one child commit of the whole source (fm-boat-run.sh --help).
+    subprocess.run(['bash', '-c', '''set -eu
+export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+export GIT_AUTHOR_NAME=Boat-test GIT_COMMITTER_NAME=Boat-test
+export GIT_AUTHOR_EMAIL=boat-test@example.invalid GIT_COMMITTER_EMAIL=boat-test@example.invalid
+git init --quiet
+base=$(printf 'base\\n' | git commit-tree "$(git mktree </dev/null)")
+git add --all --force -- .
+head=$(printf 'source\\n' | git commit-tree "$(git write-tree)" -p "$base")
+git update-ref refs/heads/fm-boat-test "$head"
+git symbolic-ref HEAD refs/heads/fm-boat-test
+git update-ref refs/remotes/origin/main "$base"
+'''], check=True)
 result = subprocess.run(args[args.index('--') + 1:])
 (output / 'result.json').write_text(json.dumps({
     'kind': 'completed', 'adapter_exit': result.returncode,

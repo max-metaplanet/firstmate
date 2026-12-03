@@ -15,15 +15,15 @@
 # The command must install its dependencies and have its runtime tools remotely.
 # Never pass secrets in the command or use this wrapper for authenticated tests.
 #
-# By default remote Git is synthetic: an empty origin/main commit followed
-# by a snapshot of ALL adapter-filtered source files. Nothing from local .git
-# travels, including history, config, remotes, hooks or credentials. Real Git
-# queries from Turbo and Vitest see every uploaded file as changed against
-# that empty origin/main. The empty commit is NOT a valid contract baseline:
+# The adapter supplies remote Git. By default it is the adapter's synthetic
+# repository (fm-boat-run.sh --help owns its shape), so real Git queries from
+# Turbo and Vitest see every uploaded file as changed against an empty
+# origin/main. The empty commit is NOT a valid contract baseline:
 # PIPELINE_TEST_BASE_REF names a deliberately absent ref so core's Test script
 # takes its documented full bounded suite fallback, rather than treating old
 # contract violations as newly introduced. No local change-scoping parity is
-# claimed. Bootstrap failure fails before tests, never yielding an empty diff.
+# claimed. A run without a remote repository fails before tests with remote
+# exit 125, never yielding an empty diff.
 # With either history option, the adapter supplies screened real Git history;
 # PIPELINE_TEST_BASE_REF then names refs/remotes/origin/main.
 # Selected-history failures stop locally before provider calls or command
@@ -86,36 +86,29 @@ if [[ ${FM_BOAT_TEST_LOCAL_FALLBACK:-} == 0 ]]; then
   fi
 fi
 
-# Use real, disposable Git history so downstream tools may issue their own Git
-# queries without a pretend-git shim. The adapter has already excluded secrets.
+# The adapter supplies the remote Git repository; this only picks the Test base.
 remote=$(cat <<'REMOTE'
 set -euo pipefail
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
-if [ -d .git ]; then
+if [ ! -d .git ]; then
+  echo 'boat-test-wrapper: adapter supplied no Git repository; Test refused' >&2
+  exit 125
+fi
+if [ "$1" = screened ]; then
   export PIPELINE_TEST_BASE_REF=refs/remotes/origin/main
   echo 'boat-test-wrapper: screened shallow Git history; using origin/main base' >&2
-  exec bash -c "$1"
+else
+  export PIPELINE_TEST_BASE_REF=refs/fm-boat/no-local-history
+  echo 'boat-test-wrapper: synthetic empty Git base; real base unavailable, using core full-suite fallback' >&2
 fi
-export GIT_AUTHOR_NAME=Boat-test GIT_COMMITTER_NAME=Boat-test
-export GIT_AUTHOR_EMAIL=boat-test@example.invalid GIT_COMMITTER_EMAIL=boat-test@example.invalid
-export GIT_AUTHOR_DATE=2000-01-01T00:00:00Z GIT_COMMITTER_DATE=2000-01-01T00:00:00Z
-git init --quiet
-empty=$(git mktree </dev/null)
-base=$(printf 'Empty conservative test base\n' | git commit-tree "$empty")
-git add --all --force -- .
-tree=$(git write-tree)
-head=$(printf 'Adapter-filtered test source\n' | git commit-tree "$tree" -p "$base")
-git update-ref refs/heads/fm-boat-test "$head"
-git symbolic-ref HEAD refs/heads/fm-boat-test
-git update-ref refs/remotes/origin/main "$base"
-export PIPELINE_TEST_BASE_REF=refs/fm-boat/no-local-history
-unset GIT_AUTHOR_NAME GIT_COMMITTER_NAME GIT_AUTHOR_EMAIL GIT_COMMITTER_EMAIL
-unset GIT_AUTHOR_DATE GIT_COMMITTER_DATE
-echo 'boat-test-wrapper: synthetic empty Git base; real base unavailable, using core full-suite fallback' >&2
-exec bash -c "$1"
+exec bash -c "$2"
 REMOTE
 )
 
+history=synthetic
+if [[ -n ${FM_BOAT_TEST_HISTORY_DEPTH:-} || -n ${FM_BOAT_TEST_HISTORY_INPUT:-} ]]; then
+  history=screened
+fi
 adapter_args=(run --worktree "$worktree")
 if [[ ${FM_BOAT_REUSE_ONLY:-} == 1 ]]; then
   adapter_args+=(--reuse-only)
@@ -141,7 +134,7 @@ while :; do
   printf 'boat-test-wrapper: result.json: %s\n' "$result" >&2
   rc=0
   "$bin/fm-boat-run.sh" "${adapter_args[@]}" --output "$output" -- \
-    bash -c "$remote" boat-test "$1" || rc=$?
+    bash -c "$remote" boat-test "$history" "$1" || rc=$?
 
   # Validate the result before distinguishing remote exits from adapter exits.
   # A cleanup/transport failure may still have kind=completed and remote_exit,
