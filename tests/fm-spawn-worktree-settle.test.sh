@@ -38,6 +38,17 @@ make_settle_fakebin() {
 #!/usr/bin/env bash
 set -u
 window_file="${FM_FAKE_PANE_COUNTFILE:?FM_FAKE_PANE_COUNTFILE unset}.window"
+
+# 0 while treehouse get still owns the pane, including before its pid exists.
+# A zombie counts as stopped: cancellation treats that state as reaped.
+pane_held_by_get() {
+  local getpid getstat
+  getpid=$(cat "${FM_FAKE_GET_LOG}.pid" 2>/dev/null || true)
+  [ -n "$getpid" ] || return 0
+  getstat=$(ps -p "$getpid" -o stat= 2>/dev/null || true)
+  case "$getstat" in ''|*Z*) return 1 ;; *) return 0 ;; esac
+}
+
 case "$*" in
   *"#{pane_current_path}"*)
     countfile="${FM_FAKE_PANE_COUNTFILE:?FM_FAKE_PANE_COUNTFILE unset}"
@@ -47,6 +58,16 @@ case "$*" in
     printf '%s\n' "$n" > "$countfile"
     if [ "$n" -le "${FM_FAKE_PANE_STALE_READS:-0}" ]; then
       printf '%s\n' "${FM_FAKE_PANE_STALE:-}"
+    elif [ "${FM_FAKE_PANE_FOLLOWS_CD:-0}" = 1 ]; then
+      # While get is alive the pane is inside its subshell. Once that process
+      # is gone, only a cd sent to the shell that remains moves the pane.
+      if pane_held_by_get; then
+        printf '%s\n' "${FM_FAKE_PANE_PATH:-}"
+      elif [ -s "$countfile.cd" ]; then
+        cat "$countfile.cd"
+      else
+        printf '%s\n' "${FM_FAKE_PANE_START:-}"
+      fi
     else
       printf '%s\n' "${FM_FAKE_PANE_PATH:-}"
     fi
@@ -73,6 +94,15 @@ case "${1:-}" in
         case "$arg" in
           bash\ *get.sh*)
             (/bin/sleep "${FM_FAKE_GET_QUEUE_DELAY:-0}"; /bin/bash -c "$arg") </dev/null >"$FM_FAKE_GET_LOG" 2>&1 &
+            ;;
+          cd\ --\ *)
+            if [ "${FM_FAKE_PANE_FOLLOWS_CD:-0}" = 1 ] && ! pane_held_by_get; then
+              dest=${arg#cd -- }
+              dest=${dest%% Enter}
+              dest=${dest#\'}
+              dest=${dest%\'}
+              printf '%s\n' "$dest" > "${FM_FAKE_PANE_COUNTFILE}.cd"
+            fi
             ;;
         esac
       done
@@ -354,6 +384,91 @@ test_canonical_slot_with_an_aliased_neighbor_is_refused() {
   pass "a canonical slot is refused when another physical pool slot aliases its gitdir"
 }
 
+# A blocking `treehouse get` whose pid and a child pid are recorded where the
+# spawn's own cancellation can see them. /bin/sleep is intentional: the test
+# PATH's sleep stand-in must not shorten the process the assertion reaps.
+install_blocking_get() {  # <fakebin>
+  local fakebin=$1
+  cat > "$fakebin/treehouse" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$$" > "$FM_FAKE_GET_LOG.pid"
+/bin/bash -c 'printf "%s\n" "$$" > "$FM_FAKE_GET_LOG.child"; exec /bin/sleep 30' &
+wait
+SH
+  chmod +x "$fakebin/treehouse"
+}
+
+# Observable invariant: after spawn returns, neither the acquisition nor the
+# copy it started is still running. A failure here kills the leftovers so the
+# suite does not add to the leak it is proving.
+assert_acquisition_reaped() {  # <log>
+  local log=$1 file pid stat
+  for file in "$log.pid" "$log.child"; do
+    [ -s "$file" ] || fail "spawn never started its treehouse get ($file)"
+    pid=$(cat "$file")
+    stat=$(ps -p "$pid" -o stat= 2>/dev/null || true)
+    case "$stat" in
+      ''|*Z*) ;;
+      *)
+        kill -KILL "$pid" 2>/dev/null || true
+        fail "spawn left treehouse get process $pid running ($stat)"
+        ;;
+    esac
+  done
+}
+
+# A spawn that finishes, and one that dies after the pane has already entered
+# the slot, must not leave `treehouse get` running. The lost-claim case is the
+# slot race: the record used to be discarded at the moment the pane looked
+# settled, so the exit that refuses the claim never stopped the get.
+test_finished_or_lost_claim_reaps_treehouse_get() {
+  local rec id out status log seed mode cd_seen
+  seed=20261203
+  # Fixed seed, both transitions, order mixed so the invariant is not tied to
+  # one scripted sequence. Print the seed with any failure above.
+  mode=$(awk -v seed="$seed" 'BEGIN { srand(seed); print int(rand() * 2) }')
+  [ "$mode" = 0 ] || [ "$mode" = 1 ] || fail "seed $seed did not choose a transition"
+  for mode in "$mode" $((1 - mode)); do
+    if [ "$mode" = 0 ]; then
+      id=settle-reap-finished-z11
+      rec=$(make_settle_case settle-reap-finished "$id" 0)
+      read_settle_record "$rec"
+      fm_test_fake_sleep_noop "$FAKEBIN_DIR"
+      log="$COUNTFILE.get"
+      install_blocking_get "$FAKEBIN_DIR"
+      out=$(FM_FAKE_EXEC_GET=1 FM_FAKE_GET_LOG="$log" FM_FAKE_PANE_FOLLOWS_CD=1 \
+        FM_FAKE_PANE_START="$PROJ_DIR" run_settle_spawn "$id")
+      status=$?
+      expect_code 0 "$status" "a settled spawn should finish (seed $seed)"$'\n'"$out"
+      assert_grep "worktree=$WT_DIR" "$HOME_DIR/state/$id.meta" \
+        "a finished spawn did not record its worktree"
+      cd_seen=$(cat "$COUNTFILE.cd" 2>/dev/null || true)
+      [ "$cd_seen" = "$WT_DIR" ] || fail "finished spawn left the pane in '${cd_seen:-nowhere}' after treehouse get stopped (seed $seed)"
+      assert_acquisition_reaped "$log"
+    else
+      id=settle-reap-claim-z12
+      rec=$(make_settle_case settle-reap-claim "$id" 0)
+      read_settle_record "$rec"
+      fm_test_fake_sleep_noop "$FAKEBIN_DIR"
+      case_dir=${COUNTFILE%/*}
+      mkdir -p "$case_dir/pool/1"
+      git -C "$PROJ_DIR" worktree add --quiet --detach "$case_dir/pool/1/project" HEAD
+      WT_DIR="$case_dir/pool/1/project"
+      printf '{}\n' > "$case_dir/pool/treehouse-state.json"
+      mkdir -p "$case_dir/pool/1/.fm-slot-owner"
+      log="$COUNTFILE.get"
+      install_blocking_get "$FAKEBIN_DIR"
+      out=$(FM_FAKE_EXEC_GET=1 FM_FAKE_GET_LOG="$log" run_settle_spawn "$id")
+      status=$?
+      [ "$status" -ne 0 ] || fail "spawn accepted a slot whose claim is not a file (seed $seed)"$'\n'"$out"
+      assert_contains "$out" "could not claim" "a lost slot claim did not refuse"$'\n'"$out"
+      [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "a lost slot claim published metadata"
+      assert_acquisition_reaped "$log"
+    fi
+  done
+  pass "a finished spawn and a lost slot claim both reap treehouse get (seed $seed)"
+}
+
 test_timeout_prevents_a_queued_get_from_starting() {
   local rec id out status
   id=settle-queued-z9
@@ -377,6 +492,7 @@ test_slow_acquisition_survives_the_old_poll_limit
 test_copied_gitdir_is_refused_before_refresh
 test_timeout_stops_get_and_its_copy_process
 test_timeout_prevents_a_queued_get_from_starting
+test_finished_or_lost_claim_reaps_treehouse_get
 test_canonical_slot_with_an_aliased_neighbor_is_refused
 test_single_stale_first_read_is_not_accepted
 test_already_settled_pane_costs_one_confirm_read
