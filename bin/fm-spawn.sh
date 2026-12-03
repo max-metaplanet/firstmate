@@ -1588,6 +1588,7 @@ SPAWN_LAUNCH_SENT=0
 SPAWN_ENDPOINT_CLOSED=0
 SPAWN_STAGED_LAUNCH_FILE=
 SPAWN_TREEHOUSE_ACQUIRE=
+SPAWN_TREEHOUSE_EARLY_LEASE=0
 T3_WORKTREE_ALLOCATED=0
 T3_LAUNCH_ATTEMPTED=0
 
@@ -1627,6 +1628,43 @@ spawn_cancel_treehouse_acquisition() {
     sleep 0.1
   done
   return 1
+}
+
+# Stop the interactive `treehouse get` before the worker is launched into the
+# pane shell. The wrapper only notices `cancel` before it starts get, and this
+# script used to forget the acquisition as soon as the pane looked settled, so
+# a later exit (the spawn finishing, a cancel, or a lost slot claim) left get
+# waiting in the pane. A pool slot is durably leased first, while that process
+# lease still exists and the allocation lock is still held. A get that has not
+# recorded a pid yet keeps its directory so a command still queued in the pane
+# sees the cancel flag.
+spawn_reap_treehouse_get_for_launch() {
+  local had=0 dir
+  [ -n "$SPAWN_TREEHOUSE_ACQUIRE" ] || return 0
+  dir=$SPAWN_TREEHOUSE_ACQUIRE
+  [ -s "$dir/pid" ] && had=1
+  if [ "$had" = 1 ] && [ -n "${WT:-}" ] && [ -f "$STATE/$ID.meta" ] &&
+    [ "$SPAWN_TREEHOUSE_PROJECT_LOCK_HELD" = 1 ] &&
+    fm_treehouse_pool_slot "$PROJ_ABS" "$WT"; then
+    if fm_treehouse_task_lease_restore "$STATE/$ID.meta" "$FM_HOME" "$SPAWN_TREEHOUSE_PROJECT_LOCK"; then
+      SPAWN_TREEHOUSE_EARLY_LEASE=1
+    else
+      echo "error: could not durably lease $WT for $ID; refusing launch" >&2
+      return 1
+    fi
+  fi
+  if ! spawn_cancel_treehouse_acquisition; then
+    echo "error: could not prove treehouse get stopped before launch; acquisition record $dir requires inspection" >&2
+    return 1
+  fi
+  if [ "$had" = 1 ]; then
+    rm -rf -- "$dir"
+  fi
+  SPAWN_TREEHOUSE_ACQUIRE=
+  if [ "$had" = 1 ]; then
+    spawn_enter_recorded_worktree || return 1
+    spawn_assert_agent_worktree || return 1
+  fi
 }
 
 spawn_fresh_commit_rollback() {
@@ -1862,6 +1900,13 @@ spawn_abort_cleanup() {
   # atomic replacement rather than racing it. A polytoken spawn instead retakes
   # that lock once for a later failure whose record was rolled back. The
   # release itself never removes another task's claim.
+  if [ "${SPAWN_TREEHOUSE_EARLY_LEASE:-0}" = 1 ] && [ "$SPAWN_LAUNCH_SENT" = 0 ] && [ -n "${WT:-}" ] &&
+    [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ]; then
+    SPAWN_TREEHOUSE_EARLY_LEASE=0
+    if ! ( cd "$WT" && treehouse return --force "$WT" ); then
+      echo "warning: could not release the durable Treehouse lease on $WT after the failed spawn of $ID" >&2
+    fi
+  fi
   if [ "$SPAWN_SLOT_CLAIMED" = 1 ] && [ -n "${WT:-}" ] &&
     [ ! -e "$STATE/$ID.meta" ] && [ ! -L "$STATE/$ID.meta" ] &&
     fm_treehouse_pool_slot "$PROJ_ABS" "$WT"; then
@@ -6031,11 +6076,10 @@ SH
   fi
   validate_spawn_worktree_gitdir
   validate_spawn_worktree_unclaimed "$T"
-  rm -rf -- "$SPAWN_TREEHOUSE_ACQUIRE"
-  SPAWN_TREEHOUSE_ACQUIRE=
 
   # Claim the pool slot for this task. The interactive get records a process
-  # lease; fm-treehouse-lease-lib.sh upgrades it after the spawn commits.
+  # lease until spawn_reap_treehouse_get_for_launch durably leases the slot
+  # and stops that get, before the worker is launched into the pane shell.
   # The claim is what lets
   # bin/fm-teardown.sh leave a slot that has since been reassigned untouched, so
   # a slot that cannot be claimed is refused here, at the cheapest point, rather
@@ -7006,6 +7050,9 @@ fi
 # still being delivered, cannot observe or complete a fresh provisional record
 # between its state check and `tasks-axi start`, and a delivery failure cannot
 # follow a committed In-flight transition.
+if [ -n "$SPAWN_TREEHOUSE_ACQUIRE" ]; then
+  spawn_reap_treehouse_get_for_launch || exit 1
+fi
 if [ "$SPAWN_TREEHOUSE_PROJECT_LOCK_HELD" = 1 ]; then
   SPAWN_TREEHOUSE_PROJECT_LOCK_HELD=0
   fm_lock_release "$SPAWN_TREEHOUSE_PROJECT_LOCK"

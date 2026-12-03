@@ -38,6 +38,17 @@ make_settle_fakebin() {
 #!/usr/bin/env bash
 set -u
 window_file="${FM_FAKE_PANE_COUNTFILE:?FM_FAKE_PANE_COUNTFILE unset}.window"
+
+# 0 while treehouse get still owns the pane, including before its pid exists.
+# A zombie counts as stopped: cancellation treats that state as reaped.
+pane_held_by_get() {
+  local getpid getstat
+  getpid=$(cat "${FM_FAKE_GET_LOG}.pid" 2>/dev/null || true)
+  [ -n "$getpid" ] || return 0
+  getstat=$(ps -p "$getpid" -o stat= 2>/dev/null || true)
+  case "$getstat" in ''|*Z*) return 1 ;; *) return 0 ;; esac
+}
+
 case "$*" in
   *"#{pane_current_path}"*)
     countfile="${FM_FAKE_PANE_COUNTFILE:?FM_FAKE_PANE_COUNTFILE unset}"
@@ -47,6 +58,16 @@ case "$*" in
     printf '%s\n' "$n" > "$countfile"
     if [ "$n" -le "${FM_FAKE_PANE_STALE_READS:-0}" ]; then
       printf '%s\n' "${FM_FAKE_PANE_STALE:-}"
+    elif [ "${FM_FAKE_PANE_FOLLOWS_CD:-0}" = 1 ]; then
+      # While get is alive the pane is inside its subshell. Once that process
+      # is gone, only a cd sent to the shell that remains moves the pane.
+      if pane_held_by_get; then
+        printf '%s\n' "${FM_FAKE_PANE_PATH:-}"
+      elif [ -s "$countfile.cd" ]; then
+        cat "$countfile.cd"
+      else
+        printf '%s\n' "${FM_FAKE_PANE_START:-}"
+      fi
     else
       printf '%s\n' "${FM_FAKE_PANE_PATH:-}"
     fi
@@ -73,6 +94,23 @@ case "${1:-}" in
         case "$arg" in
           bash\ *get.sh*)
             (/bin/sleep "${FM_FAKE_GET_QUEUE_DELAY:-0}"; /bin/bash -c "$arg") </dev/null >"$FM_FAKE_GET_LOG" 2>&1 &
+            ;;
+          cd\ --\ *)
+            if [ "${FM_FAKE_REENTER_FAIL:-0}" = 1 ] && [ -e "$FM_FAKE_GET_LOG.leased" ]; then
+              exit 1
+            fi
+            if [ "${FM_FAKE_PANE_FOLLOWS_CD:-0}" = 1 ] && ! pane_held_by_get; then
+              dest=${arg#cd -- }
+              dest=${dest%% Enter}
+              dest=${dest#\'}
+              dest=${dest%\'}
+              printf '%s\n' "$dest" > "${FM_FAKE_PANE_COUNTFILE}.cd"
+            fi
+            ;;
+          '. '*launch*.sh*)
+            if [ -n "${FM_FAKE_WORKER_OUTPUT:-}" ]; then
+              printf 'worker work\n' > "$FM_FAKE_WORKER_OUTPUT"
+            fi
             ;;
         esac
       done
@@ -354,6 +392,91 @@ test_canonical_slot_with_an_aliased_neighbor_is_refused() {
   pass "a canonical slot is refused when another physical pool slot aliases its gitdir"
 }
 
+# A blocking `treehouse get` whose pid and a child pid are recorded where the
+# spawn's own cancellation can see them. /bin/sleep is intentional: the test
+# PATH's sleep stand-in must not shorten the process the assertion reaps.
+install_blocking_get() {  # <fakebin>
+  local fakebin=$1
+  cat > "$fakebin/treehouse" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$$" > "$FM_FAKE_GET_LOG.pid"
+/bin/bash -c 'printf "%s\n" "$$" > "$FM_FAKE_GET_LOG.child"; exec /bin/sleep 30' &
+wait
+SH
+  chmod +x "$fakebin/treehouse"
+}
+
+# Observable invariant: after spawn returns, neither the acquisition nor the
+# copy it started is still running. A failure here kills the leftovers so the
+# suite does not add to the leak it is proving.
+assert_acquisition_reaped() {  # <log>
+  local log=$1 file pid stat
+  for file in "$log.pid" "$log.child"; do
+    [ -s "$file" ] || fail "spawn never started its treehouse get ($file)"
+    pid=$(cat "$file")
+    stat=$(ps -p "$pid" -o stat= 2>/dev/null || true)
+    case "$stat" in
+      ''|*Z*) ;;
+      *)
+        kill -KILL "$pid" 2>/dev/null || true
+        fail "spawn left treehouse get process $pid running ($stat)"
+        ;;
+    esac
+  done
+}
+
+# A spawn that finishes, and one that dies after the pane has already entered
+# the slot, must not leave `treehouse get` running. The lost-claim case is the
+# slot race: the record used to be discarded at the moment the pane looked
+# settled, so the exit that refuses the claim never stopped the get.
+test_finished_or_lost_claim_reaps_treehouse_get() {
+  local rec id out status log seed mode cd_seen
+  seed=20261203
+  # Fixed seed, both transitions, order mixed so the invariant is not tied to
+  # one scripted sequence. Print the seed with any failure above.
+  mode=$(awk -v seed="$seed" 'BEGIN { srand(seed); print int(rand() * 2) }')
+  [ "$mode" = 0 ] || [ "$mode" = 1 ] || fail "seed $seed did not choose a transition"
+  for mode in "$mode" $((1 - mode)); do
+    if [ "$mode" = 0 ]; then
+      id=settle-reap-finished-z11
+      rec=$(make_settle_case settle-reap-finished "$id" 0)
+      read_settle_record "$rec"
+      fm_test_fake_sleep_noop "$FAKEBIN_DIR"
+      log="$COUNTFILE.get"
+      install_blocking_get "$FAKEBIN_DIR"
+      out=$(FM_FAKE_EXEC_GET=1 FM_FAKE_GET_LOG="$log" FM_FAKE_PANE_FOLLOWS_CD=1 \
+        FM_FAKE_PANE_START="$PROJ_DIR" run_settle_spawn "$id")
+      status=$?
+      expect_code 0 "$status" "a settled spawn should finish (seed $seed)"$'\n'"$out"
+      assert_grep "worktree=$WT_DIR" "$HOME_DIR/state/$id.meta" \
+        "a finished spawn did not record its worktree"
+      cd_seen=$(cat "$COUNTFILE.cd" 2>/dev/null || true)
+      [ "$cd_seen" = "$WT_DIR" ] || fail "finished spawn left the pane in '${cd_seen:-nowhere}' after treehouse get stopped (seed $seed)"
+      assert_acquisition_reaped "$log"
+    else
+      id=settle-reap-claim-z12
+      rec=$(make_settle_case settle-reap-claim "$id" 0)
+      read_settle_record "$rec"
+      fm_test_fake_sleep_noop "$FAKEBIN_DIR"
+      case_dir=${COUNTFILE%/*}
+      mkdir -p "$case_dir/pool/1"
+      git -C "$PROJ_DIR" worktree add --quiet --detach "$case_dir/pool/1/project" HEAD
+      WT_DIR="$case_dir/pool/1/project"
+      printf '{}\n' > "$case_dir/pool/treehouse-state.json"
+      mkdir -p "$case_dir/pool/1/.fm-slot-owner"
+      log="$COUNTFILE.get"
+      install_blocking_get "$FAKEBIN_DIR"
+      out=$(FM_FAKE_EXEC_GET=1 FM_FAKE_GET_LOG="$log" run_settle_spawn "$id")
+      status=$?
+      [ "$status" -ne 0 ] || fail "spawn accepted a slot whose claim is not a file (seed $seed)"$'\n'"$out"
+      assert_contains "$out" "could not claim" "a lost slot claim did not refuse"$'\n'"$out"
+      [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "a lost slot claim published metadata"
+      assert_acquisition_reaped "$log"
+    fi
+  done
+  pass "a finished spawn and a lost slot claim both reap treehouse get (seed $seed)"
+}
+
 test_timeout_prevents_a_queued_get_from_starting() {
   local rec id out status
   id=settle-queued-z9
@@ -373,10 +496,93 @@ SH
   pass "a queued get cannot start after timeout"
 }
 
+test_failed_spawn_returns_lease_only_before_launch() {
+  local rec id out status case_dir phase real_axi
+  real_axi=$(command -v tasks-axi) || fail "lease rollback test requires tasks-axi"
+  for phase in before after lease-failed; do
+    id="settle-lease-$phase-z13"
+    rec=$(make_settle_case "settle-lease-$phase" "$id" 0)
+    read_settle_record "$rec"
+    fm_test_fake_sleep_noop "$FAKEBIN_DIR"
+    case_dir=${COUNTFILE%/*}
+    mkdir -p "$case_dir/pool/1"
+    git -C "$PROJ_DIR" worktree add --quiet --detach "$case_dir/pool/1/project" HEAD
+    WT_DIR="$case_dir/pool/1/project"
+    printf '{"worktrees":[{"name":"1","path":"%s","leased":false}]}\n' "$WT_DIR" \
+      > "$case_dir/pool/treehouse-state.json"
+    cat > "$FAKEBIN_DIR/treehouse" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = --root ]; then shift 2; fi
+case "${1:-}" in
+  get)
+    printf '%s\n' "$$" > "$FM_FAKE_GET_LOG.pid"
+    /bin/bash -c 'printf "%s\n" "$$" > "$FM_FAKE_GET_LOG.child"; exec /bin/sleep 30' &
+    wait
+    ;;
+  status) printf '[{"name":"1","path":"%s"}]\n' "$FM_FAKE_PANE_PATH" ;;
+  lease)
+    touch "$FM_FAKE_GET_LOG.lease-attempted"
+    [ "${FM_FAKE_LEASE_FAIL:-0}" != 1 ] || exit 1
+    touch "$FM_FAKE_GET_LOG.leased"
+    ;;
+  return)
+    touch "$FM_FAKE_GET_LOG.returned"
+    rm -f "$FM_FAKE_GET_LOG.leased" "$FM_FAKE_WORKER_OUTPUT"
+    ;;
+esac
+SH
+    chmod +x "$FAKEBIN_DIR/treehouse"
+    if [ "$phase" = after ]; then
+      fm_test_tasks_toml "$HOME_DIR/.tasks.toml"
+      printf '# Backlog\n\n## In flight\n\n## Queued\n\n## Done\n' > "$HOME_DIR/data/backlog.md"
+      "$real_axi" add "$id" "lease rollback" --kind ship --file "$HOME_DIR/data/backlog.md" >/dev/null
+      cat > "$FAKEBIN_DIR/tasks-axi" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = start ]; then
+  printf 'start\n' >> "$FM_FAKE_GET_LOG.commit-attempts"
+  exit 1
+fi
+exec "$FM_FAKE_REAL_TASKS_AXI" "$@"
+SH
+      chmod +x "$FAKEBIN_DIR/tasks-axi"
+    fi
+    out=$(FM_FAKE_EXEC_GET=1 FM_FAKE_GET_LOG="$COUNTFILE.get" \
+      FM_FAKE_WORKER_OUTPUT="$WT_DIR/worker-output" FM_FAKE_REAL_TASKS_AXI="$real_axi" \
+      FM_FAKE_LEASE_FAIL="$([ "$phase" = lease-failed ] && printf 1 || printf 0)" \
+      FM_FAKE_REENTER_FAIL="$([ "$phase" = before ] && printf 1 || printf 0)" \
+      run_settle_spawn "$id")
+    status=$?
+    [ "$status" -ne 0 ] || fail "$phase-launch failure unexpectedly succeeded"$'\n'"$out"
+    assert_acquisition_reaped "$COUNTFILE.get"
+    [ ! -e "$HOME_DIR/state/$id.meta" ] || fail "$phase-launch rollback retained metadata"$'\n'"$out"
+    if [ "$phase" = before ]; then
+      [ -e "$COUNTFILE.get.returned" ] || fail "pre-launch rollback did not return its lease"$'\n'"$out"
+      [ ! -e "$COUNTFILE.get.leased" ] || fail "pre-launch rollback retained its lease"
+      [ ! -e "$WT_DIR/worker-output" ] || fail "pre-launch refusal delivered the worker"
+    elif [ "$phase" = after ]; then
+      assert_contains "$out" "could not be moved to In flight" "failure did not reach backlog commit"
+      [ "$(wc -l < "$COUNTFILE.get.commit-attempts")" -eq 2 ] || fail "did not exercise both commit attempts"
+      [ -e "$COUNTFILE.get.leased" ] || fail "post-launch rollback released the worker's lease"
+      [ ! -e "$COUNTFILE.get.returned" ] || fail "post-launch rollback returned the worker's worktree"
+      [ "$(cat "$WT_DIR/worker-output")" = 'worker work' ] || fail "post-launch rollback destroyed worker output"
+    else
+      assert_contains "$out" "could not durably lease" "spawn did not report lease failure"
+      assert_contains "$out" "pending acquisition stopped" "failed lease did not confirm get cancellation"
+      [ -e "$COUNTFILE.get.lease-attempted" ] || fail "failed-lease case never attempted a lease"
+      [ ! -e "$COUNTFILE.get.leased" ] || fail "failed lease was recorded as successful"
+      [ ! -e "$COUNTFILE.get.returned" ] || fail "failed lease returned an unleased worktree"
+      [ ! -e "$WT_DIR/worker-output" ] || fail "failed lease delivered the worker"
+    fi
+  done
+  pass "failed leases reap get and failed spawns return leases only before launch"
+}
+
+test_failed_spawn_returns_lease_only_before_launch
 test_slow_acquisition_survives_the_old_poll_limit
 test_copied_gitdir_is_refused_before_refresh
 test_timeout_stops_get_and_its_copy_process
 test_timeout_prevents_a_queued_get_from_starting
+test_finished_or_lost_claim_reaps_treehouse_get
 test_canonical_slot_with_an_aliased_neighbor_is_refused
 test_single_stale_first_read_is_not_accepted
 test_already_settled_pane_costs_one_confirm_read
