@@ -127,6 +127,13 @@ cleanup_json_files() {
   rm -rf -- "$JSON_TRANSPORT_DIR"
 }
 
+# Linux rejects one argv string longer than MAX_ARG_STRLEN (128 KiB) with
+# "Argument list too long". Status documents are written here and jq reads them
+# with --slurpfile or --rawfile. Short scalars stay on the command line.
+stage_snapshot_file() {  # <path> <contents>
+  printf '%s' "$2" > "$1"
+}
+
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
@@ -351,7 +358,12 @@ crew_state_json() {  # <id> [<captured-meta>] [<captured-status>]
       esac
       ;;
   esac
-  jq -n --arg raw "$raw" --arg state "$state" --arg source "$source" --arg detail "$detail" \
+  # raw and detail carry the status note. A long note must not be an argument.
+  printf '%s' "$raw" > "$SNAPSHOT_TASK_DIR/$id.crew-raw" || return 1
+  printf '%s' "$detail" > "$SNAPSHOT_TASK_DIR/$id.crew-detail" || return 1
+  jq -n --rawfile raw "$SNAPSHOT_TASK_DIR/$id.crew-raw" \
+    --arg state "$state" --arg source "$source" \
+    --rawfile detail "$SNAPSHOT_TASK_DIR/$id.crew-detail" \
     '{state:$state,source:$source,detail:$detail,raw:$raw}'
 }
 
@@ -731,8 +743,8 @@ prefetch_task_current_states() {
 task_json_lines() {
   local meta original_meta id kind harness mode yolo project worktree home projects spawn_gen backend target branch status_log report_path ad_hoc_fleet_slot ad_hoc_project_slot
   local remote_host remote_root current_file endpoint_file observation_line index=0
-  local pr pr_head pr_source current_json endpoint_exists agent_alive pr_from_status meta_line meta_key
-  local open_decisions_tsv
+  local pr pr_head pr_source endpoint_exists agent_alive pr_from_status meta_line meta_key
+  local open_decisions_tsv status_raw_file status_note_file open_decisions_file
   local status_path status_raw status_verb status_note status_epoch status_age status_present
   local meta_present report_path_present report_present_hint worktree_present
   local home_present_mode home_present_bool
@@ -778,7 +790,7 @@ task_json_lines() {
     fi
 
     current_file="$SNAPSHOT_TASK_DIR/$id.json"
-    current_json=$(<"$current_file") || {
+    [ -r "$current_file" ] || {
       snapshot_task_cleanup
       return 1
     }
@@ -841,6 +853,16 @@ task_json_lines() {
       home_present_bool=false
     fi
 
+    status_raw_file="$SNAPSHOT_TASK_DIR/$id.status-raw"
+    status_note_file="$SNAPSHOT_TASK_DIR/$id.status-note"
+    open_decisions_file="$SNAPSHOT_TASK_DIR/$id.open-decisions.tsv"
+    if ! { stage_snapshot_file "$status_raw_file" "$status_raw" \
+        && stage_snapshot_file "$status_note_file" "$status_note" \
+        && stage_snapshot_file "$open_decisions_file" "$open_decisions_tsv"; }; then
+      snapshot_task_cleanup
+      return 1
+    fi
+
     # One jq pass builds this crew's whole row: path presence, the status-log
     # event object, the open-decision fold/clear/pending/blocked derivation, and
     # the final object, where ten-plus separate jq invocations ran before.
@@ -869,7 +891,7 @@ task_json_lines() {
       --arg pr_head "$pr_head" \
       --arg agent_alive "$agent_alive" \
       --arg observed_at "$SNAPSHOT_NOW" \
-      --argjson current_state "$current_json" \
+      --slurpfile current_state "$current_file" \
       --arg meta_path "$original_meta" \
       --argjson meta_present "$meta_present" \
       --arg report_path "$DATA/$id/report.md" \
@@ -878,14 +900,15 @@ task_json_lines() {
       --argjson worktree_present "$worktree_present" \
       --arg status_path "$status_path" \
       --argjson status_present "$status_present" \
-      --arg status_raw "$status_raw" \
+      --rawfile status_raw "$status_raw_file" \
       --arg status_verb "$status_verb" \
-      --arg status_note "$status_note" \
+      --rawfile status_note "$status_note_file" \
       --argjson status_age "$status_age" \
       --argjson endpoint_exists "$endpoint_exists" \
-      --arg open_decisions_tsv "$open_decisions_tsv" \
+      --rawfile open_decisions_tsv "$open_decisions_file" \
       '
-      [ $open_decisions_tsv | splits("\n") | select(length > 0)
+      ($current_state[0]) as $current_state
+      | [ $open_decisions_tsv | splits("\n") | select(length > 0)
         | (capture("^(?<key>[^\t]*)\t(?<verb>[^\t]*)\t(?<summary>.*)$")?)
         | select(. != null) ] as $open_decisions
       | {
@@ -1665,9 +1688,11 @@ terminal_evidence_json() {  # <parent-task-json> <event-note> <evidence-contradi
     '{provenance:"parent-direct-report-terminal",trust:"untrusted-supplement",captured:true,observed_at:$observed,freshness:"fresh",reason:null,lines:$lines,bytes:$bytes,event_note_seen:$seen,contradiction:$contradiction}'
 }
 
-parent_evidence_reconciliation_json() {  # <summary-json-file> <activities-json> <decisions-json>
-  jq -n --slurpfile summary "$1" --argjson activities "$2" --argjson decisions "$3" '
+parent_evidence_reconciliation_json() {  # <summary-json-file> <activities-json-file> <decisions-json-file>
+  jq -n --slurpfile summary "$1" --slurpfile activities "$2" --slurpfile decisions "$3" '
     ($summary[0]) as $summary
+    | ($activities[0]) as $activities
+    | ($decisions[0]) as $decisions
     |
     def keyed: . != null and . != "" and . != "default";
     def result($e; $matches; $complete; $surface):
@@ -1730,7 +1755,7 @@ parent_evidence_reconciliation_json() {  # <summary-json-file> <activities-json>
 secondmate_current_json() {  # <parent-tasks-json-file> <output-file>
   local tasks_file=$1 output_file=$2 registry_file union_file records_file rows total_registered total shown truncated
   local row id home host remote registered registry_error task sampled_spawn_gen status_file status_observation_file event_raw event_note event_age observed_epoch observed_age
-  local activity_scan activities decisions reconciliation provenance freshness reason summary_file summary_sampled summary_valid summary_invalidity state terminal terminal_contradiction contradiction
+  local activity_scan activities decisions payload_dir provenance freshness reason summary_file summary_sampled summary_valid summary_invalidity state terminal_contradiction contradiction
   local summary_source summary_age summary_observed summary_freshness cache_path collection_status collection_slot summary_index=0
   local seen_homes=''
   registry_file="$JSON_TRANSPORT_DIR/secondmate-registry.json"
@@ -1868,28 +1893,49 @@ secondmate_current_json() {  # <parent-tasks-json-file> <output-file>
       fi
     fi
 
+    payload_dir="$JSON_TRANSPORT_DIR/status-$summary_index"
+    mkdir -p "$payload_dir" || return 1
+    if ! { stage_snapshot_file "$payload_dir/decisions.json" "$decisions" \
+        && stage_snapshot_file "$payload_dir/activities.json" "$activities" \
+        && stage_snapshot_file "$payload_dir/activity-scan.json" "$activity_scan" \
+        && stage_snapshot_file "$payload_dir/event-raw.txt" "$event_raw" \
+        && stage_snapshot_file "$payload_dir/event-note.txt" "$event_note"; }; then
+      return 1
+    fi
+
     if [ -z "$reason" ]; then
       state=$(jq -r '.state' "$summary_file")
-      reconciliation=$(parent_evidence_reconciliation_json "$summary_file" "$activities" "$decisions")
-      contradiction=$(printf '%s' "$reconciliation" | jq -r '.contradiction')
-      terminal_contradiction=$(printf '%s' "$reconciliation" | jq -r --arg note "$event_note" '
-        any(.activities[]; .verdict == "contradicts" and .summary == $note)')
+      parent_evidence_reconciliation_json "$summary_file" "$payload_dir/activities.json" "$payload_dir/decisions.json" \
+        > "$payload_dir/reconciliation.json" || return 1
+      contradiction=$(jq -r '.contradiction' "$payload_dir/reconciliation.json")
+      terminal_contradiction=$(jq -r --rawfile note "$payload_dir/event-note.txt" '
+        any(.activities[]; .verdict == "contradicts" and .summary == $note)' \
+        "$payload_dir/reconciliation.json")
       if [ "$terminal_contradiction" = true ]; then
-        terminal=$(terminal_evidence_json "$task" "$event_note" true)
+        terminal_evidence_json "$task" "$event_note" true > "$payload_dir/terminal.json" || return 1
       else
-        terminal=$(jq -n --arg observed "$SNAPSHOT_NOW" \
-          '{provenance:"parent-direct-report-terminal",trust:"untrusted-supplement",captured:false,observed_at:$observed,freshness:"not-collected",reason:"no useful contradiction check",lines:0,bytes:0,event_note_seen:false,contradiction:false}')
+        jq -n --arg observed "$SNAPSHOT_NOW" \
+          '{provenance:"parent-direct-report-terminal",trust:"untrusted-supplement",captured:false,observed_at:$observed,freshness:"not-collected",reason:"no useful contradiction check",lines:0,bytes:0,event_note_seen:false,contradiction:false}' \
+          > "$payload_dir/terminal.json" || return 1
       fi
-      if printf '%s' "$terminal" | jq -e '.contradiction == true' >/dev/null; then contradiction=true; fi
+      if jq -e '.contradiction == true' "$payload_dir/terminal.json" >/dev/null; then contradiction=true; fi
       jq -n \
         --arg id "$id" --arg home "$home" --arg host "$host" --argjson remote "$remote" --arg state "$state" --arg observed "$summary_observed" \
         --arg summary_source "$summary_source" --arg summary_freshness "$summary_freshness" --argjson summary_age "$summary_age" \
         --arg spawn_gen "$sampled_spawn_gen" \
-        --argjson registered "$registered" --slurpfile summary "$summary_file" --argjson summary_valid "$summary_valid" --argjson decisions "$decisions" \
-        --argjson activities "$activities" --argjson activity_scan "$activity_scan" \
-        --argjson reconciliation "$reconciliation" --argjson terminal "$terminal" --argjson contradiction "$contradiction" \
-        --arg event_raw "$event_raw" --arg event_note "$event_note" --argjson event_age "$event_age" '
+        --argjson registered "$registered" --slurpfile summary "$summary_file" --argjson summary_valid "$summary_valid" \
+        --slurpfile decisions "$payload_dir/decisions.json" --slurpfile activities "$payload_dir/activities.json" \
+        --slurpfile activity_scan "$payload_dir/activity-scan.json" \
+        --slurpfile reconciliation "$payload_dir/reconciliation.json" --slurpfile terminal "$payload_dir/terminal.json" \
+        --argjson contradiction "$contradiction" \
+        --rawfile event_raw "$payload_dir/event-raw.txt" --rawfile event_note "$payload_dir/event-note.txt" \
+        --argjson event_age "$event_age" '
         ($summary[0]) as $summary
+        | ($decisions[0]) as $decisions
+        | ($activities[0]) as $activities
+        | ($activity_scan[0]) as $activity_scan
+        | ($reconciliation[0]) as $reconciliation
+        | ($terminal[0]) as $terminal
         |
         {id:$id,home:$home,host:($host | if . == "" then null else . end),remote:$remote,registered:$registered,
          spawn_gen:($spawn_gen | if . == "" then null else . end),
@@ -1913,18 +1959,26 @@ secondmate_current_json() {  # <parent-tasks-json-file> <output-file>
         freshness=unknown
       fi
       if [ -n "$event_raw" ]; then
-        terminal=$(terminal_evidence_json "$task" "$event_note" false)
+        terminal_evidence_json "$task" "$event_note" false > "$payload_dir/terminal.json" || return 1
       else
-        terminal=$(jq -n --arg observed "$SNAPSHOT_NOW" \
-          '{provenance:"parent-direct-report-terminal",trust:"untrusted-supplement",captured:false,observed_at:$observed,freshness:"not-collected",reason:"no parent event to compare",lines:0,bytes:0,event_note_seen:false,contradiction:false}')
+        jq -n --arg observed "$SNAPSHOT_NOW" \
+          '{provenance:"parent-direct-report-terminal",trust:"untrusted-supplement",captured:false,observed_at:$observed,freshness:"not-collected",reason:"no parent event to compare",lines:0,bytes:0,event_note_seen:false,contradiction:false}' \
+          > "$payload_dir/terminal.json" || return 1
       fi
       jq -n \
         --arg id "$id" --arg home "$home" --arg host "$host" --argjson remote "$remote" --arg reason "$reason" --arg observed "$SNAPSHOT_NOW" \
         --arg spawn_gen "$sampled_spawn_gen" \
-        --arg provenance "$provenance" --arg freshness "$freshness" --arg event_raw "$event_raw" --arg event_note "$event_note" \
-        --argjson registered "$registered" --argjson event_age "$event_age" --argjson observed_age "$observed_age" --argjson activities "$activities" --argjson activity_scan "$activity_scan" \
-        --argjson decisions "$decisions" --argjson terminal "$terminal" --slurpfile summary "$summary_file" --argjson summary_sampled "$summary_sampled" '
+        --arg provenance "$provenance" --arg freshness "$freshness" \
+        --rawfile event_raw "$payload_dir/event-raw.txt" --rawfile event_note "$payload_dir/event-note.txt" \
+        --argjson registered "$registered" --argjson event_age "$event_age" --argjson observed_age "$observed_age" \
+        --slurpfile activities "$payload_dir/activities.json" --slurpfile activity_scan "$payload_dir/activity-scan.json" \
+        --slurpfile decisions "$payload_dir/decisions.json" --slurpfile terminal "$payload_dir/terminal.json" \
+        --slurpfile summary "$summary_file" --argjson summary_sampled "$summary_sampled" '
         ($summary[0]) as $summary
+        | ($activities[0]) as $activities
+        | ($activity_scan[0]) as $activity_scan
+        | ($decisions[0]) as $decisions
+        | ($terminal[0]) as $terminal
         |
         {id:$id,home:($home | if . == "" then null else . end),host:($host | if . == "" then null else . end),remote:$remote,registered:$registered,
          spawn_gen:($spawn_gen | if . == "" then null else . end),
