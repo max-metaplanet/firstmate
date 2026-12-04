@@ -1,0 +1,14 @@
+ok - paid cap reasons survive both account orders and permit later-account fallback
+ok - Boat help names the paid daily cap and its refusal
+ok - a missing paid_daily_usd still refuses a priced start
+ok - a priced start under the cap skips only the exhausted day window and records spend
+ok - spend equal to the cap is allowed and the next priced start names paid daily cap reached
+ok - minute and hour windows still refuse a start the paid cap would allow
+ok - an included start still stops when the day window is exhausted
+ok - canStart false still refuses before any paid spend is recorded
+ok - paid spend from an earlier UTC day does not count against today
+ok - an included start keeps the paid spend already recorded today
+ok - a lost create keeps the paid spend and the next start stops at the cap
+ok - the local daily start cap still applies while paid budget remains
+ok - a corrupt paid spend record refuses the start and stays unchanged
+Captured runner result.json and persisted daily accounting with a simulated provider.

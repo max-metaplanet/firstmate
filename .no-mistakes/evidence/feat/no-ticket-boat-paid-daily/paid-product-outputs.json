@@ -1,0 +1,520 @@
+{
+  "provider": "simulated Boat CLI, not live",
+  "cases": {
+    "paid-absent": {
+      "results": {
+        "output/result.json": {
+          "kind": "unavailable",
+          "remote_exit": null,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "8aee48af64944300442da78e62d9996822fbc9f9",
+          "source_sha256": "1838ff268bb8eca35937bf7f909fe7b257b7860dca2e8c35ffa817dfb9631fe9",
+          "upload_bytes": 207,
+          "push_timeout_seconds": 300,
+          "boat_unavailable": "Boat cannot start within the included budget",
+          "execution_error": "Boat cannot start within the included budget",
+          "error": "Boat cannot start within the included budget",
+          "adapter_exit": 75
+        }
+      },
+      "daily": {}
+    },
+    "paid-account-aggregation-0": {
+      "results": {
+        "output-1/result.json": {
+          "kind": "completed",
+          "remote_exit": 0,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "008c2dc6a8a5aca1b45824f825933d3ead7d8e6c",
+          "source_sha256": "ca6faa4f887c9808271c38fc5462ad9a8f9d5f64b20e5975566bc10194342af4",
+          "upload_bytes": 209,
+          "push_timeout_seconds": 300,
+          "vm_id": "bx_fixture0",
+          "reused": false,
+          "creates": 1,
+          "upload_recovered": false,
+          "adapter_exit": 0
+        },
+        "output/result.json": {
+          "kind": "completed",
+          "remote_exit": 0,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "008c2dc6a8a5aca1b45824f825933d3ead7d8e6c",
+          "source_sha256": "9319e4664a8ed3a037ae7b3bc22571946e86c5981cdb36c899a0bb2ccb9a7bb3",
+          "upload_bytes": 209,
+          "push_timeout_seconds": 300,
+          "vm_id": "bx_fixture0",
+          "reused": false,
+          "creates": 1,
+          "upload_recovered": false,
+          "adapter_exit": 0
+        },
+        "output-2/result.json": {
+          "kind": "unavailable",
+          "remote_exit": null,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "008c2dc6a8a5aca1b45824f825933d3ead7d8e6c",
+          "source_sha256": "9319e4664a8ed3a037ae7b3bc22571946e86c5981cdb36c899a0bb2ccb9a7bb3",
+          "upload_bytes": 209,
+          "push_timeout_seconds": 300,
+          "boat_unavailable": "paid daily cap reached",
+          "execution_error": "paid daily cap reached",
+          "error": "paid daily cap reached",
+          "adapter_exit": 75
+        }
+      },
+      "daily": {
+        "home/state/boat-offload/daily.json": {
+          "date": "2026-12-04",
+          "attempts": 1,
+          "paid_usd": "0.03"
+        },
+        "home/state/boat-offload/daily-7c8094cd3df73bbbecc7e08d5ac66cbac5011f4a936391d66101c805c011cff4.json": {
+          "date": "2026-12-04",
+          "attempts": 1,
+          "paid_usd": "0"
+        }
+      }
+    },
+    "paid-account-aggregation-1": {
+      "results": {
+        "output-1/result.json": {
+          "kind": "completed",
+          "remote_exit": 0,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "1aef1727c677016f23ef76fb1543dc45afeca18d",
+          "source_sha256": "4e2cf186a858032a1ae720d88830e6bc202a0f34ae65b1137c296ca480780a73",
+          "upload_bytes": 208,
+          "push_timeout_seconds": 300,
+          "vm_id": "bx_fixture0",
+          "reused": false,
+          "creates": 1,
+          "upload_recovered": false,
+          "adapter_exit": 0
+        },
+        "output/result.json": {
+          "kind": "unavailable",
+          "remote_exit": null,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "1aef1727c677016f23ef76fb1543dc45afeca18d",
+          "source_sha256": "549f9a02e24e2a221bec679b83ea21b1d5833ed221fac89ae72cec0b7d502565",
+          "upload_bytes": 208,
+          "push_timeout_seconds": 300,
+          "boat_unavailable": "paid daily cap reached",
+          "execution_error": "paid daily cap reached",
+          "error": "paid daily cap reached",
+          "adapter_exit": 75
+        }
+      },
+      "daily": {
+        "home/state/boat-offload/daily-e9680b2a989d6e5e9475e8837e41fb7e43de11291e67cb1a07d0eb768e837b3e.json": {
+          "date": "2026-12-04",
+          "attempts": 1,
+          "paid_usd": "0.03"
+        }
+      }
+    },
+    "paid-corrupt-record": {
+      "results": {
+        "output/result.json": {
+          "kind": "unavailable",
+          "remote_exit": null,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "fb1974de82d84aeb7a24c5f945bcc5a9f02e8f63",
+          "source_sha256": "6b52eca8cad12a87e208abbae61f6fba7faa6e988cd40fa9c6352b9d5ac5a716",
+          "upload_bytes": 212,
+          "push_timeout_seconds": 300,
+          "boat_unavailable": "invalid recorded paid spend",
+          "execution_error": "invalid recorded paid spend",
+          "error": "invalid recorded paid spend",
+          "adapter_exit": 69
+        }
+      },
+      "daily": {
+        "home/state/boat-offload/daily.json": {
+          "date": "2026-12-04",
+          "attempts": 1,
+          "paid_usd": "nope"
+        }
+      }
+    },
+    "paid-disabled": {
+      "results": {
+        "output/result.json": {
+          "kind": "unavailable",
+          "remote_exit": null,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "487cf3cc7a8fbfdc49cc5f2785eb96b8cf57c544",
+          "source_sha256": "f25587960f0a560d2744cfa9aeb9f3928cab1139da9d8872121f89a842b8ed64",
+          "upload_bytes": 208,
+          "push_timeout_seconds": 300,
+          "boat_unavailable": "Boat cannot start within the included budget",
+          "execution_error": "Boat cannot start within the included budget",
+          "error": "Boat cannot start within the included budget",
+          "adapter_exit": 75
+        }
+      },
+      "daily": {}
+    },
+    "paid-exact-cap": {
+      "results": {
+        "over/result.json": {
+          "kind": "unavailable",
+          "remote_exit": null,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "8aee48af64944300442da78e62d9996822fbc9f9",
+          "source_sha256": "d84d5e93f9d705f0c7730d5da33f92953eef43ffe276a5fdf2ad1e260d860586",
+          "upload_bytes": 207,
+          "push_timeout_seconds": 300,
+          "boat_unavailable": "paid daily cap reached",
+          "execution_error": "paid daily cap reached",
+          "error": "paid daily cap reached",
+          "adapter_exit": 75
+        },
+        "output/result.json": {
+          "kind": "completed",
+          "remote_exit": 0,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "8aee48af64944300442da78e62d9996822fbc9f9",
+          "source_sha256": "d84d5e93f9d705f0c7730d5da33f92953eef43ffe276a5fdf2ad1e260d860586",
+          "upload_bytes": 207,
+          "push_timeout_seconds": 300,
+          "vm_id": "bx_fixture0",
+          "reused": false,
+          "creates": 1,
+          "upload_recovered": false,
+          "adapter_exit": 0
+        }
+      },
+      "daily": {
+        "home/state/boat-offload/daily.json": {
+          "date": "2026-12-04",
+          "attempts": 1,
+          "paid_usd": "0.06"
+        }
+      }
+    },
+    "paid-free-day-still-applies": {
+      "results": {
+        "output/result.json": {
+          "kind": "unavailable",
+          "remote_exit": null,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "487cf3cc7a8fbfdc49cc5f2785eb96b8cf57c544",
+          "source_sha256": "5e86645de340d56370ce539f15a0eab3c33da2a4fe9b96481f6c23c969aa1937",
+          "upload_bytes": 208,
+          "push_timeout_seconds": 300,
+          "boat_unavailable": "Boat day start cap reached",
+          "execution_error": "Boat day start cap reached",
+          "error": "Boat day start cap reached",
+          "adapter_exit": 75
+        }
+      },
+      "daily": {}
+    },
+    "paid-hour-still-applies": {
+      "results": {
+        "output/result.json": {
+          "kind": "unavailable",
+          "remote_exit": null,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "487cf3cc7a8fbfdc49cc5f2785eb96b8cf57c544",
+          "source_sha256": "db2ab9b82a1c6676b938bc666660cdf165734f08f5a793801790629d2c716c91",
+          "upload_bytes": 208,
+          "push_timeout_seconds": 300,
+          "boat_unavailable": "Boat hour start cap reached",
+          "execution_error": "Boat hour start cap reached",
+          "error": "Boat hour start cap reached",
+          "adapter_exit": 75
+        }
+      },
+      "daily": {}
+    },
+    "paid-local-daily-still-applies": {
+      "results": {
+        "local-full/result.json": {
+          "kind": "unavailable",
+          "remote_exit": null,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "98d4d69db2b1d56b8d1b1639afd1f903ade216d2",
+          "source_sha256": "1e99e96e83f1b532eaaa37d4888ec4e62e25e727cde477ac2e61b533d8d05f5d",
+          "upload_bytes": 211,
+          "push_timeout_seconds": 300,
+          "boat_unavailable": "local daily start cap reached",
+          "execution_error": "local daily start cap reached",
+          "error": "local daily start cap reached",
+          "adapter_exit": 75
+        },
+        "output/result.json": {
+          "kind": "completed",
+          "remote_exit": 0,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "98d4d69db2b1d56b8d1b1639afd1f903ade216d2",
+          "source_sha256": "1e99e96e83f1b532eaaa37d4888ec4e62e25e727cde477ac2e61b533d8d05f5d",
+          "upload_bytes": 211,
+          "push_timeout_seconds": 300,
+          "vm_id": "bx_fixture0",
+          "reused": false,
+          "creates": 1,
+          "upload_recovered": false,
+          "adapter_exit": 0
+        }
+      },
+      "daily": {
+        "home/state/boat-offload/daily.json": {
+          "date": "2026-12-04",
+          "attempts": 1,
+          "paid_usd": "0.03"
+        }
+      }
+    },
+    "paid-lost-create": {
+      "results": {
+        "after-loss/result.json": {
+          "kind": "unavailable",
+          "remote_exit": null,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "98d4d69db2b1d56b8d1b1639afd1f903ade216d2",
+          "source_sha256": "70f9aa746e2cea497233047414d5daebf3656159031fc344810c612945805251",
+          "upload_bytes": 208,
+          "push_timeout_seconds": 300,
+          "boat_unavailable": "paid daily cap reached",
+          "execution_error": "paid daily cap reached",
+          "error": "paid daily cap reached",
+          "adapter_exit": 75
+        },
+        "output/result.json": {
+          "kind": "adapter-error",
+          "remote_exit": null,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "98d4d69db2b1d56b8d1b1639afd1f903ade216d2",
+          "source_sha256": "70f9aa746e2cea497233047414d5daebf3656159031fc344810c612945805251",
+          "upload_bytes": 208,
+          "push_timeout_seconds": 300,
+          "execution_error": "Boat request failed: new ''",
+          "error": "Boat request failed: new ''",
+          "adapter_exit": 69
+        }
+      },
+      "daily": {
+        "home/state/boat-offload/daily.json": {
+          "date": "2026-12-04",
+          "attempts": 1,
+          "paid_usd": "0.03"
+        }
+      }
+    },
+    "paid-minute-still-applies": {
+      "results": {
+        "output/result.json": {
+          "kind": "unavailable",
+          "remote_exit": null,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "487cf3cc7a8fbfdc49cc5f2785eb96b8cf57c544",
+          "source_sha256": "bbbf5a0afb1b8c8cb386d1ed3df6a7c416510548a6cc1f3c66e959002ff73564",
+          "upload_bytes": 208,
+          "push_timeout_seconds": 300,
+          "boat_unavailable": "Boat minute start cap reached",
+          "execution_error": "Boat minute start cap reached",
+          "error": "Boat minute start cap reached",
+          "adapter_exit": 75
+        }
+      },
+      "daily": {}
+    },
+    "paid-preserves-free": {
+      "results": {
+        "output/result.json": {
+          "kind": "completed",
+          "remote_exit": 0,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "63e9f294ed65fcfcc6a702a0341eaffb18229751",
+          "source_sha256": "4023495ac5be4d343c634083eba7459cef9462e16d628dcf75a2fe8c3b92ad16",
+          "upload_bytes": 208,
+          "push_timeout_seconds": 300,
+          "vm_id": "bx_fixture0",
+          "reused": false,
+          "creates": 1,
+          "upload_recovered": false,
+          "adapter_exit": 0
+        },
+        "free/result.json": {
+          "kind": "completed",
+          "remote_exit": 0,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "63e9f294ed65fcfcc6a702a0341eaffb18229751",
+          "source_sha256": "4023495ac5be4d343c634083eba7459cef9462e16d628dcf75a2fe8c3b92ad16",
+          "upload_bytes": 208,
+          "push_timeout_seconds": 300,
+          "vm_id": "bx_fixture0",
+          "reused": false,
+          "creates": 1,
+          "upload_recovered": false,
+          "adapter_exit": 0
+        }
+      },
+      "daily": {
+        "home/state/boat-offload/daily.json": {
+          "date": "2026-12-04",
+          "attempts": 2,
+          "paid_usd": "0.03"
+        }
+      }
+    },
+    "paid-under-cap": {
+      "results": {
+        "output/result.json": {
+          "kind": "completed",
+          "remote_exit": 0,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "8aee48af64944300442da78e62d9996822fbc9f9",
+          "source_sha256": "76ea8d4ed5905187fcf84d8a4c6d85ef7fda1b3aa1bd2e68356658a4498f012c",
+          "upload_bytes": 208,
+          "push_timeout_seconds": 300,
+          "vm_id": "bx_fixture0",
+          "reused": false,
+          "creates": 1,
+          "upload_recovered": false,
+          "adapter_exit": 0
+        }
+      },
+      "daily": {
+        "home/state/boat-offload/daily.json": {
+          "date": "2026-12-04",
+          "attempts": 1,
+          "paid_usd": "0.03"
+        }
+      }
+    },
+    "paid-yesterday": {
+      "results": {
+        "output/result.json": {
+          "kind": "completed",
+          "remote_exit": 0,
+          "cleanup": "deleted",
+          "swap_gib": 0,
+          "provider": "boat",
+          "requested_type": "default",
+          "actual_size": "default",
+          "history": "synthetic",
+          "source_head": "487cf3cc7a8fbfdc49cc5f2785eb96b8cf57c544",
+          "source_sha256": "4bbbf96717ba43dd0a0436d441f4a7857e6bea98f5ab35494aec30968bd6d80a",
+          "upload_bytes": 211,
+          "push_timeout_seconds": 300,
+          "vm_id": "bx_fixture0",
+          "reused": false,
+          "creates": 1,
+          "upload_recovered": false,
+          "adapter_exit": 0
+        }
+      },
+      "daily": {
+        "home/state/boat-offload/daily.json": {
+          "date": "2026-12-04",
+          "attempts": 1,
+          "paid_usd": "0.03"
+        }
+      }
+    }
+  }
+}
