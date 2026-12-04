@@ -231,6 +231,42 @@ def calls(state):
     return [json.loads(line)[0] for line in path.read_text().splitlines()] if path.exists() else []
 
 
+for paid_index in (0, 1):
+    settings = dict(day_remaining=0, minute_remaining=10, hour_remaining=10,
+                    nextStartDollars=0.03)
+    p, state, other, env, key1, key2, config = multi(
+        'paid-account-aggregation-' + str(paid_index), settings, settings)
+    config.write_text(''.join(
+        shlex.quote(str(key)) + (' paid_daily_usd=0.03' if index == paid_index else '') + '\n'
+        for index, key in enumerate((key1, key2))))
+    assert launch(p, env).returncode == 0
+    daily_before = {path: path.read_bytes() for path in state.glob('daily*.json')}
+    assert len(daily_before) == 1
+    assert json.loads(next(iter(daily_before.values())))['paid_usd'] == '0.03'
+    r = next_run(p, env)
+    assert r.returncode == 75, r.stderr
+    body = result(p)
+    assert body['kind'] == 'unavailable'
+    assert body['error'] == 'paid daily cap reached', body
+    assert body['boat_unavailable'] == 'paid daily cap reached', body
+    assert b'paid daily cap reached' in r.stderr
+    assert {path: path.read_bytes() for path in state.glob('daily*.json')} == daily_before
+    assert calls(state).count('new') + calls(other).count('new') == 1
+    if paid_index == 0:
+        (other / 'fixture.json').write_text(json.dumps({'remaining': 10}))
+        r = next_run(p, env)
+        assert r.returncode == 0, r.stderr
+        assert result(p)['kind'] == 'completed'
+        jobs = [json.loads(path.read_text()) for path in (state / 'jobs').glob('*.json')]
+        assert any(job.get('vm_id') and job.get('account_key_file') == str(key2)
+                   and job['cleanup'] == 'deleted' for job in jobs)
+        assert calls(state).count('new') == 1
+        assert calls(other).count('new') == 1
+print('ok - paid cap reasons survive both account orders and permit later-account fallback')
+if sys.argv[2:] == ['--paid-account-aggregation']:
+    sys.exit(0)
+
+
 def reserved(state, key, count):
     for i in range(count):
         (state / 'jobs' / ('reserved-' + str(i) + '.json')).write_text(json.dumps({

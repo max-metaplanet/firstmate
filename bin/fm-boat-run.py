@@ -1600,7 +1600,10 @@ def admit(boats, job, record):
             return boat
         if len(boats) == 1:
             raise failures[0]
-        raise Failure('no Boat account available',
+        reason = ('paid daily cap reached'
+                  if any(str(f) == 'paid daily cap reached' for f in failures)
+                  else 'no Boat account available')
+        raise Failure(reason,
                       69 if any(f.code == 69 for f in failures) else 75)
 
 
