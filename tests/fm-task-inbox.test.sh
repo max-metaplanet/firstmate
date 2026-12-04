@@ -13,7 +13,9 @@
 #   2. Sequencing dedups per worker lifetime: the handled mv retires a record,
 #      re-acking it is a no-op, and an acknowledged sequence is never reissued.
 #      The idempotent enqueue (the remote steer leg's primitive) additionally
-#      dedups an exact-body re-run onto the existing record, handled or not.
+#      dedups an exact-body re-run onto the existing record, handled or not,
+#      including when handled/ already holds a few thousand records, and the
+#      next enqueue removes compare temps a killed scan left behind.
 #   3. Concurrent writers serialize on the sequence lock: no clobbered records.
 #   4. The re-ring ladder: within grace is quiet, past grace rings, ring
 #      spacing holds, a spent budget escalates exactly once, and an
@@ -532,6 +534,377 @@ test_idempotent_write_follows_concurrent_ack() {
   count=$(find "$state/t1.inbox" -name '*.msg' | wc -l | tr -d ' ')
   [ "$count" = 1 ] || fail "acknowledgement racing dedup created a duplicate record"
   pass "inbox: idempotent enqueue follows a record concurrently moved to handled"
+}
+
+test_idempotent_write_ack_before_root_check() {
+  local state rec result phase
+  for phase in indexed cold; do
+    state="$TMP_ROOT/idem-ack-before-root-$phase/state"
+    mkdir -p "$state"
+    rec=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "moving steer") \
+      || fail "ack fixture write failed"
+    if [ "$phase" = cold ]; then
+      rm "$state/t1.inbox/.body-index"
+      mkdir -p "$state/perl"
+      cat > "$state/perl/AckOnOpen.pm" <<'PERL'
+package AckOnOpen;
+use strict;
+use warnings;
+BEGIN {
+  if ($0 eq '-') {
+    *CORE::GLOBAL::open = sub (*;$@) {
+    if (@_ == 3 && defined $_[2] && $_[2] eq $ENV{FM_ACK_RECORD} && -f $_[2]) {
+      my $handled = $_[2];
+      $handled =~ s{([^/]+)$}{handled/$1};
+      rename $_[2], $handled or die "ack: $!";
+    }
+    return CORE::open($_[0], $_[1], $_[2]) if @_ == 3;
+    return CORE::open($_[0], $_[1]);
+    };
+  }
+}
+1;
+PERL
+      result=$(FM_ACK_RECORD="$rec" PERL5LIB="$state/perl" PERL5OPT=-MAckOnOpen \
+        inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "moving steer") \
+        || fail "cold index enqueue failed during acknowledgement"
+    else
+      result=$(FM_ACK_RECORD="$rec" FM_STATE_OVERRIDE="$state" bash -c '
+        . "$1"
+        set -T
+        trap '\''case "$BASH_COMMAND" in
+          *"-f \"\$dir/\$stem.msg\""*)
+            if [ -f "$FM_ACK_RECORD" ]; then
+              mv "$FM_ACK_RECORD" "${FM_ACK_RECORD%/*}/handled/" || exit 1
+            fi ;;
+        esac'\'' DEBUG
+        fm_task_inbox_write_idempotent "$2" t1 "moving steer"
+      ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state") \
+        || fail "indexed enqueue failed during acknowledgement"
+    fi
+    [ -f "$state/t1.inbox/handled/001.msg" ] || fail "$phase ack was not triggered"
+    [ "$result" = "$state/t1.inbox/handled/001.msg" ] \
+      || fail "$phase acknowledgement caused a dedup miss: $result"
+    [ ! -e "$state/t1.inbox/002.msg" ] || fail "$phase acknowledgement duplicated a steer"
+  done
+  pass "inbox: root lookup misses follow an acknowledgement into handled with cold and warm indexes"
+}
+
+test_idempotent_write_repairs_incomplete_index_tail() {
+  local state rec result mode tail
+  for mode in '' fire-and-forget; do
+    for tail in partial full-row-without-newline; do
+      state="$TMP_ROOT/idem-tail-${mode:-ordinary}-$tail/state"
+      mkdir -p "$state"
+      rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "recover steer" "$mode") \
+        || fail "tail fixture write failed"
+      printf 'schema=fm-task-inbox-body-index.v1\n' > "$state/t1.inbox/.body-index"
+      case "$tail" in
+        partial) printf 'broken' >> "$state/t1.inbox/.body-index" ;;
+        full-row-without-newline)
+          printf '%064d 001' 0 >> "$state/t1.inbox/.body-index" ;;
+      esac
+      result=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "different steer" "$mode") \
+        || fail "enqueue after interrupted append failed"
+      [ "$result" = "$state/t1.inbox/002.msg" ] || fail "new steer was not enqueued"
+      mv "$rec" "$state/t1.inbox/handled/"
+      result=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "recover steer" "$mode") \
+        || fail "retry after interrupted append failed"
+      [ "$result" = "$state/t1.inbox/handled/001.msg" ] \
+        || fail "unterminated index row hid the recovered record: $result"
+      [ ! -e "$state/t1.inbox/003.msg" ] || fail "interrupted append caused duplicate delivery"
+    done
+  done
+  pass "inbox: incomplete index tails cannot hide recovered ordinary or fire-and-forget records"
+}
+
+test_idempotent_write_succeeds_after_index_append_failure() {
+  local state result mode
+  for mode in '' fire-and-forget; do
+    state="$TMP_ROOT/idem-index-failure-${mode:-ordinary}/state"
+    mkdir -p "$state"
+    result=$(FM_STATE_OVERRIDE="$state" bash -c '
+      . "$1"
+      printf() {
+        if [ "$1" = "%s %s\n" ]; then
+          builtin printf "%s" "partial"
+          return 1
+        fi
+        builtin printf "$@"
+      }
+      fm_task_inbox_write_idempotent "$2" t1 "durable steer" "$3"
+    ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state" "$mode" 2> "$state/warning") \
+      || fail "index append failure misreported a durable record as undelivered"
+    [ "$result" = "$state/t1.inbox/001.msg" ] || fail "durable enqueue lost its record path"
+    [ "$(inbox_lib "$state" fm_task_inbox_body "$result")" = "durable steer" ] \
+      || fail "index failure lost the durable body"
+    grep -qF "body index update failed" "$state/warning" \
+      || fail "index append failure was not reported"
+    grep -qF "$result" "$state/warning" || fail "index warning omitted the durable record path"
+    result=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "durable steer" "$mode") \
+      || fail "retry could not recover the missing index entry"
+    [ "$result" = "$state/t1.inbox/001.msg" ] || fail "retry duplicated a durable steer"
+    [ ! -e "$state/t1.inbox/002.msg" ] || fail "index append failure created a duplicate"
+    perl -e 'while (<>) { /\n\z/ or die "unterminated index row\n" }' \
+      "$state/t1.inbox/.body-index" || fail "recovered index contains an incomplete row"
+  done
+  pass "inbox: index append failure reports a warning while preserving successful durable enqueue and retry"
+}
+
+test_idempotent_write_ack_during_candidate_reads() {
+  local state result mode boundary
+  for mode in '' fire-and-forget; do
+    for boundary in mode body; do
+      state="$TMP_ROOT/idem-ack-read-${mode:-ordinary}-$boundary/state"
+      mkdir -p "$state"
+      inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "moving steer" "$mode" >/dev/null \
+        || fail "candidate read fixture write failed"
+      result=$(FM_STATE_OVERRIDE="$state" bash -c '
+        . "$1"
+        if [ "$4" = mode ]; then
+          awk() {
+            candidate=${!#}
+            case "$candidate" in
+              */t1.inbox/001.msg)
+                mv "$candidate" "${candidate%/*}/handled/" || return 1 ;;
+            esac
+            command awk "$@"
+          }
+        else
+          eval "$(declare -f fm_task_inbox_body | sed "1s/fm_task_inbox_body/_original_fm_task_inbox_body/")"
+          fm_task_inbox_body() {
+            case "$1" in
+              */t1.inbox/001.msg) mv "$1" "${1%/*}/handled/" || return 1 ;;
+            esac
+            _original_fm_task_inbox_body "$1"
+          }
+        fi
+        fm_task_inbox_write_idempotent "$2" t1 "moving steer" "$3"
+      ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state" "$mode" "$boundary" 2> "$state/read-error") \
+        || fail "enqueue failed during $boundary read acknowledgement"
+      [ "$result" = "$state/t1.inbox/handled/001.msg" ] \
+        || fail "$boundary read acknowledgement hid the existing record: $result"
+      [ ! -e "$state/t1.inbox/002.msg" ] || fail "$boundary read acknowledgement duplicated a steer"
+    done
+  done
+  pass "inbox: mode and body reads follow acknowledgements without duplicating either delivery mode"
+}
+
+# Prior full-directory scan, kept as the oracle for the bounded enqueue.
+# It is the pre-change body compare, not a second production implementation.
+oracle_scan_idempotent() {  # <state-dir> <task-id> <text> [delivery-mode]
+  local state=$1 task=$2 text=$3 delivery_mode=${4:-} dir lock want have f rec='' status=0
+  dir=$(fm_task_inbox_dir "$state" "$task")
+  mkdir -p "$dir/handled" || return 1
+  lock="$dir/.seq.lock"
+  fm_task_inbox_lock_acquire "$lock" || return 1
+  if want=$(mktemp "$dir/.dedup.XXXXXX") && have=$(mktemp "$dir/.dedup.XXXXXX"); then
+    if printf '%s' "$text" > "$want"; then
+      for f in "$dir"/*.msg "$dir/handled"/*.msg; do
+        if [ ! -e "$f" ]; then
+          case "$f" in
+            "$dir"/*.msg)
+              f="$dir/handled/${f##*/}"
+              [ -e "$f" ] || continue
+              ;;
+            *) continue ;;
+          esac
+        fi
+        if [ "$delivery_mode" = fire-and-forget ]; then
+          fm_task_inbox_is_fire_and_forget "$f" || continue
+        elif fm_task_inbox_is_fire_and_forget "$f"; then
+          continue
+        fi
+        if ! fm_task_inbox_body "$f" > "$have" 2>/dev/null; then
+          case "$f" in
+            "$dir"/*.msg)
+              f="$dir/handled/${f##*/}"
+              fm_task_inbox_body "$f" > "$have" 2>/dev/null || continue
+              ;;
+            *) continue ;;
+          esac
+        fi
+        cmp -s "$want" "$have" || continue
+        [ ! -e "$dir/handled/${f##*/}" ] || f="$dir/handled/${f##*/}"
+        rec=$f
+        break
+      done
+    else
+      status=1
+    fi
+    rm -f "$want" "$have"
+  else
+    rm -f "${want:-}" 2>/dev/null || true
+    status=1
+  fi
+  if [ "$status" -eq 0 ] && [ -z "$rec" ]; then
+    rec=$(_fm_task_inbox_write_record_locked "$dir" "$text" "$delivery_mode") || status=1
+  fi
+  fm_lock_release "$lock"
+  [ "$status" -eq 0 ] || return 1
+  printf '%s' "$rec"
+}
+
+inbox_elapsed_ms() {  # <start-ms>
+  local now
+  now=$(perl -MTime::HiRes=time -e 'printf "%d", time()*1000') || return 1
+  printf '%s' "$((now - $1))"
+}
+
+inbox_now_ms() {
+  perl -MTime::HiRes=time -e 'printf "%d", time()*1000'
+}
+
+test_idempotent_write_matches_prior_scan() {
+  local seed=20261203 ops=30 i kind b m
+  local text mode new_state old_state new_path old_path new_rel old_rel
+  local -a bodies=()
+  bodies=(
+    'alpha'
+    $'beta\nsecond'
+    'gamma'
+    ''
+    'delta corr=0123456789abcdef'
+    $'epsilon\n\n'
+  )
+  new_state="$TMP_ROOT/idem-model-new/state"
+  old_state="$TMP_ROOT/idem-model-old/state"
+  mkdir -p "$new_state" "$old_state"
+  # Same bytes on both sides, already acknowledged, so the first matching
+  # enqueue has to find a handled record rather than only the one it just wrote.
+  mkdir -p "$new_state/t1.inbox/handled" "$old_state/t1.inbox/handled"
+  for side in "$new_state" "$old_state"; do
+    {
+      printf 'schema=fm-task-inbox.v1\n'
+      printf 'at=2020-01-01T00:00:00Z\n'
+      printf -- '--\n'
+      printf '%s' 'already handled'
+    } > "$side/t1.inbox/handled/001.msg"
+  done
+  i=0
+  export -f oracle_scan_idempotent
+  while IFS=' ' read -r kind b m; do
+    i=$((i + 1))
+    text=${bodies[$b]}
+    mode=""
+    if [ "$m" = 1 ]; then mode="fire-and-forget"; fi
+    case "$kind" in
+      0|1)
+        new_path=$(inbox_lib "$new_state" fm_task_inbox_write_idempotent "$new_state" t1 "$text" $mode) \
+          || fail "model op $i seed $seed: new enqueue failed ($kind $b $m)"
+        old_path=$(bash -c '
+          . "$1"
+          oracle_scan_idempotent "$2" t1 "$3" "$4"
+        ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$old_state" "$text" "$mode") \
+          || fail "model op $i seed $seed: oracle enqueue failed ($kind $b $m)"
+        new_rel=${new_path#"$new_state/"}
+        old_rel=${old_path#"$old_state/"}
+        [ "$new_rel" = "$old_rel" ] \
+          || fail "model op $i seed $seed: path diverged kind=$kind body=$b mode=$m new=$new_rel old=$old_rel"
+        ;;
+      2)
+        new_path=$(inbox_lib "$new_state" fm_task_inbox_write_idempotent "$new_state" t1 "$text" $mode) \
+          || fail "model op $i seed $seed: new enqueue before ack failed"
+        old_path=$(bash -c '
+          . "$1"
+          oracle_scan_idempotent "$2" t1 "$3" "$4"
+        ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$old_state" "$text" "$mode") \
+          || fail "model op $i seed $seed: oracle enqueue before ack failed"
+        if [ -f "$new_path" ] && [ "${new_path%/*}" != "$new_state/t1.inbox/handled" ]; then
+          mv "$new_path" "$new_state/t1.inbox/handled/" \
+            || fail "model op $i seed $seed: ack move failed on the new side"
+        fi
+        if [ -f "$old_path" ] && [ "${old_path%/*}" != "$old_state/t1.inbox/handled" ]; then
+          mv "$old_path" "$old_state/t1.inbox/handled/" \
+            || fail "model op $i seed $seed: ack move failed on the oracle side"
+        fi
+        ;;
+      *) fail "model op $i seed $seed: bad kind $kind" ;;
+    esac
+  done < <(awk -v seed="$seed" -v n="$ops" 'BEGIN {
+    srand(seed)
+    for (i = 0; i < n; i++) {
+      printf "%d %d %d\n", int(rand()*3), int(rand()*6), int(rand()*2)
+    }
+  }')
+  pass "inbox: idempotent enqueue matches the prior full scan across a seeded model (seed $seed, $ops ops)"
+}
+
+test_idempotent_write_bounds_large_handled_dir() {
+  local state handled inbox text last last_body multiline started elapsed rec rec2 count
+  state="$TMP_ROOT/idem-large/state"
+  inbox="$state/t1.inbox"
+  handled="$inbox/handled"
+  mkdir -p "$handled"
+  perl - "$handled" <<'PERL' || fail "could not seed the large handled directory"
+use strict;
+use warnings;
+my $dir = $ARGV[0];
+for my $i (1 .. 2000) {
+  my $name = sprintf '%03d.msg', $i;
+  my $body = "historical steer $i";
+  $body = "line1\nline2" if $i == 1500;
+  open my $fh, '>:raw', "$dir/$name" or die $!;
+  print $fh "schema=fm-task-inbox.v1\nat=2020-01-01T00:00:00Z\n--\n$body";
+  close $fh or die $!;
+}
+PERL
+  : > "$inbox/.dedup.killedleft"
+  : > "$inbox/.dedup.other"
+  text=$'brand new steer\nstill one record'
+  started=$(inbox_now_ms)
+  rec=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "$text") \
+    || fail "idempotent enqueue against 2000 handled records failed"
+  elapsed=$(inbox_elapsed_ms "$started")
+  [ "$rec" = "$inbox/2001.msg" ] || fail "a new body should take sequence 2001, got $rec"
+  [ "$elapsed" -lt 3500 ] \
+    || fail "enqueue against 2000 handled records took ${elapsed}ms (bound 3500ms)"
+  count=$(find "$inbox" -maxdepth 1 -name '*.msg' | wc -l | tr -d ' ')
+  [ "$count" = 1 ] || fail "a new body created $count unhandled records"
+  count=$(find "$inbox" -maxdepth 1 -name '.dedup.*' | wc -l | tr -d ' ')
+  [ "$count" = 0 ] || fail "stale .dedup temps survived the enqueue ($count left)"
+  started=$(inbox_now_ms)
+  rec2=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "$text") \
+    || fail "repeat enqueue against 2000 handled records failed"
+  elapsed=$(inbox_elapsed_ms "$started")
+  [ "$rec2" = "$rec" ] || fail "repeat of the new body created another record: $rec2"
+  [ "$elapsed" -lt 2000 ] || fail "repeat dedup took ${elapsed}ms (bound 2000ms)"
+  last=$(printf '%s\n' "$handled"/*.msg | tail -n 1)
+  last_body=$(inbox_lib "$state" fm_task_inbox_body "$last") \
+    || fail "could not read the lexically last handled record"
+  started=$(inbox_now_ms)
+  rec2=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "$last_body") \
+    || fail "dedup of the last handled body failed"
+  elapsed=$(inbox_elapsed_ms "$started")
+  [ "$rec2" = "$last" ] || fail "last handled body was re-enqueued at $rec2, want $last"
+  [ "$elapsed" -lt 2000 ] || fail "dedup of the last handled body took ${elapsed}ms (bound 2000ms)"
+  count=$(find "$inbox" -maxdepth 1 -name '*.msg' | wc -l | tr -d ' ')
+  [ "$count" = 1 ] || fail "dedup of a handled body created an unhandled duplicate ($count)"
+  rec2=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 'historical steer 1') \
+    || fail "dedup of the oldest handled body failed"
+  [ "$rec2" = "$handled/001.msg" ] || fail "oldest handled body landed on $rec2"
+  multiline=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 $'line1\nline2') \
+    || fail "dedup of a multiline handled body failed"
+  [ "$multiline" = "$handled/1500.msg" ] || fail "multiline handled body landed on $multiline"
+  mv "$rec" "$handled/" || fail "could not acknowledge the new record"
+  rec2=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "$text") \
+    || fail "dedup after acknowledgement failed"
+  [ "$rec2" = "$handled/2001.msg" ] || fail "acknowledged body was re-enqueued at $rec2"
+  count=$(find "$inbox" -maxdepth 1 -name '*.msg' | wc -l | tr -d ' ')
+  [ "$count" = 0 ] || fail "acknowledgement did not stop a re-enqueue ($count unhandled)"
+  : > "$inbox/.dedup.killedleft"
+  rec=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 'shared body' ) \
+    || fail "plain enqueue of a shared body failed"
+  rec2=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 'shared body' fire-and-forget) \
+    || fail "fire-and-forget enqueue of a shared body failed"
+  [ "$rec" != "$rec2" ] || fail "fire-and-forget collapsed onto the plain record $rec"
+  [ "$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 'shared body' fire-and-forget)" = "$rec2" ] \
+    || fail "fire-and-forget repeat did not dedup"
+  [ "$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 'shared body')" = "$rec" ] \
+    || fail "plain repeat collapsed onto the fire-and-forget record"
+  count=$(find "$inbox" -maxdepth 1 -name '.dedup.*' | wc -l | tr -d ' ')
+  [ "$count" = 0 ] || fail "a later enqueue left stale .dedup temps ($count)"
+  pass "inbox: 2000 handled records still dedup, and a killed scan's temps are removed"
 }
 
 test_handled_mv_dedups_by_sequence() {
@@ -1265,6 +1638,12 @@ test_ring_submits_its_own_stuck_doorbell
 test_ring_reports_a_delivery_the_backend_could_not_prove
 test_idempotent_write_dedups_exact_body
 test_idempotent_write_follows_concurrent_ack
+test_idempotent_write_ack_before_root_check
+test_idempotent_write_repairs_incomplete_index_tail
+test_idempotent_write_succeeds_after_index_append_failure
+test_idempotent_write_ack_during_candidate_reads
+test_idempotent_write_matches_prior_scan
+test_idempotent_write_bounds_large_handled_dir
 test_handled_mv_dedups_by_sequence
 test_concurrent_writers_never_clobber
 test_writer_retries_after_a_vanished_lock_collision
