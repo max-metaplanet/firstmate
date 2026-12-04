@@ -1,0 +1,571 @@
+{
+  "results": [
+    "PASS large history: 2,000 handled records; cold enqueue, retries, oldest/last/multiline handled bodies, acknowledgement, and stale-temp cleanup; every invocation completed inside 30-second deadline",
+    "PASS interrupted index: partial row, full row without newline, and unterminated schema recover without duplicate ordinary or fire-and-forget delivery; all stored rows end with newline",
+    "PASS acknowledgement boundaries: real rename before root lookup, delivery-mode read, and body read returns the handled path without duplicates for both delivery modes",
+    "PASS cold index concurrent acknowledgement: separate process enqueued while 2,000 records moved to handled; existing record returned on initial request and retry",
+    "PASS index append I/O failure: real filesystem redirection failure reports warning and returns success with durable path; subsequent enqueue rebuilds missing index and dedups in both delivery modes",
+    "PASS exact-byte and delivery-mode separation: ordinary and fire-and-forget retry independently; trailing newline creates a distinct record"
+  ],
+  "calls": [
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "large/state",
+      "args": [
+        "from-firstmate corr=isolated-request\nnew steer\n",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/large/state/t1.inbox/2001.msg",
+      "stderr": "",
+      "seconds": 0.628
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "large/state",
+      "args": [
+        "from-firstmate corr=isolated-request\nnew steer\n",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/large/state/t1.inbox/2001.msg",
+      "stderr": "",
+      "seconds": 0.042
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "large/state",
+      "args": [
+        "historical steer 1",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/large/state/t1.inbox/handled/001.msg",
+      "stderr": "",
+      "seconds": 0.042
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "large/state",
+      "args": [
+        "line 1\nline 2\n",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/large/state/t1.inbox/handled/1500.msg",
+      "stderr": "",
+      "seconds": 0.042
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "large/state",
+      "args": [
+        "historical steer 2000",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/large/state/t1.inbox/handled/2000.msg",
+      "stderr": "",
+      "seconds": 0.04
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "large/state",
+      "args": [
+        "from-firstmate corr=isolated-request\nnew steer\n",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/large/state/t1.inbox/handled/2001.msg",
+      "stderr": "",
+      "seconds": 0.041
+    },
+    {
+      "function": "fm_task_inbox_write",
+      "state": "tail-ordinary-6/state",
+      "args": [
+        "recover steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-ordinary-6/state/t1.inbox/001.msg",
+      "stderr": "",
+      "seconds": 0.02
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "tail-ordinary-6/state",
+      "args": [
+        "different steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-ordinary-6/state/t1.inbox/002.msg",
+      "stderr": "",
+      "seconds": 0.033
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "tail-ordinary-6/state",
+      "args": [
+        "recover steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-ordinary-6/state/t1.inbox/handled/001.msg",
+      "stderr": "",
+      "seconds": 0.039
+    },
+    {
+      "function": "fm_task_inbox_write",
+      "state": "tail-ordinary-68/state",
+      "args": [
+        "recover steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-ordinary-68/state/t1.inbox/001.msg",
+      "stderr": "",
+      "seconds": 0.022
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "tail-ordinary-68/state",
+      "args": [
+        "different steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-ordinary-68/state/t1.inbox/002.msg",
+      "stderr": "",
+      "seconds": 0.034
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "tail-ordinary-68/state",
+      "args": [
+        "recover steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-ordinary-68/state/t1.inbox/handled/001.msg",
+      "stderr": "",
+      "seconds": 0.046
+    },
+    {
+      "function": "fm_task_inbox_write",
+      "state": "tail-ordinary-34/state",
+      "args": [
+        "recover steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-ordinary-34/state/t1.inbox/001.msg",
+      "stderr": "",
+      "seconds": 0.022
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "tail-ordinary-34/state",
+      "args": [
+        "different steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-ordinary-34/state/t1.inbox/002.msg",
+      "stderr": "",
+      "seconds": 0.036
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "tail-ordinary-34/state",
+      "args": [
+        "recover steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-ordinary-34/state/t1.inbox/handled/001.msg",
+      "stderr": "",
+      "seconds": 0.039
+    },
+    {
+      "function": "fm_task_inbox_write",
+      "state": "tail-fire-and-forget-6/state",
+      "args": [
+        "recover steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-fire-and-forget-6/state/t1.inbox/001.msg",
+      "stderr": "",
+      "seconds": 0.019
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "tail-fire-and-forget-6/state",
+      "args": [
+        "different steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-fire-and-forget-6/state/t1.inbox/002.msg",
+      "stderr": "",
+      "seconds": 0.034
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "tail-fire-and-forget-6/state",
+      "args": [
+        "recover steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-fire-and-forget-6/state/t1.inbox/handled/001.msg",
+      "stderr": "",
+      "seconds": 0.041
+    },
+    {
+      "function": "fm_task_inbox_write",
+      "state": "tail-fire-and-forget-68/state",
+      "args": [
+        "recover steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-fire-and-forget-68/state/t1.inbox/001.msg",
+      "stderr": "",
+      "seconds": 0.02
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "tail-fire-and-forget-68/state",
+      "args": [
+        "different steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-fire-and-forget-68/state/t1.inbox/002.msg",
+      "stderr": "",
+      "seconds": 0.033
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "tail-fire-and-forget-68/state",
+      "args": [
+        "recover steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-fire-and-forget-68/state/t1.inbox/handled/001.msg",
+      "stderr": "",
+      "seconds": 0.038
+    },
+    {
+      "function": "fm_task_inbox_write",
+      "state": "tail-fire-and-forget-34/state",
+      "args": [
+        "recover steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-fire-and-forget-34/state/t1.inbox/001.msg",
+      "stderr": "",
+      "seconds": 0.021
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "tail-fire-and-forget-34/state",
+      "args": [
+        "different steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-fire-and-forget-34/state/t1.inbox/002.msg",
+      "stderr": "",
+      "seconds": 0.033
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "tail-fire-and-forget-34/state",
+      "args": [
+        "recover steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/tail-fire-and-forget-34/state/t1.inbox/handled/001.msg",
+      "stderr": "",
+      "seconds": 0.04
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "ack-ordinary-lookup/state",
+      "args": [
+        "moving steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/ack-ordinary-lookup/state/t1.inbox/001.msg",
+      "stderr": "",
+      "seconds": 0.034
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "ack-ordinary-lookup/state",
+      "args": [
+        "moving steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/ack-ordinary-lookup/state/t1.inbox/handled/001.msg",
+      "stderr": "",
+      "seconds": 0.042
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "ack-ordinary-mode/state",
+      "args": [
+        "moving steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/ack-ordinary-mode/state/t1.inbox/001.msg",
+      "stderr": "",
+      "seconds": 0.034
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "ack-ordinary-mode/state",
+      "args": [
+        "moving steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/ack-ordinary-mode/state/t1.inbox/handled/001.msg",
+      "stderr": "",
+      "seconds": 0.044
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "ack-ordinary-body/state",
+      "args": [
+        "moving steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/ack-ordinary-body/state/t1.inbox/001.msg",
+      "stderr": "",
+      "seconds": 0.039
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "ack-ordinary-body/state",
+      "args": [
+        "moving steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/ack-ordinary-body/state/t1.inbox/handled/001.msg",
+      "stderr": "",
+      "seconds": 0.05
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "ack-fire-and-forget-lookup/state",
+      "args": [
+        "moving steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/ack-fire-and-forget-lookup/state/t1.inbox/001.msg",
+      "stderr": "",
+      "seconds": 0.035
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "ack-fire-and-forget-lookup/state",
+      "args": [
+        "moving steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/ack-fire-and-forget-lookup/state/t1.inbox/handled/001.msg",
+      "stderr": "",
+      "seconds": 0.042
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "ack-fire-and-forget-mode/state",
+      "args": [
+        "moving steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/ack-fire-and-forget-mode/state/t1.inbox/001.msg",
+      "stderr": "",
+      "seconds": 0.034
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "ack-fire-and-forget-mode/state",
+      "args": [
+        "moving steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/ack-fire-and-forget-mode/state/t1.inbox/handled/001.msg",
+      "stderr": "",
+      "seconds": 0.042
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "ack-fire-and-forget-body/state",
+      "args": [
+        "moving steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/ack-fire-and-forget-body/state/t1.inbox/001.msg",
+      "stderr": "",
+      "seconds": 0.033
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "ack-fire-and-forget-body/state",
+      "args": [
+        "moving steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/ack-fire-and-forget-body/state/t1.inbox/handled/001.msg",
+      "stderr": "",
+      "seconds": 0.052
+    },
+    {
+      "scenario": "cold concurrent worker acknowledgement",
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/cold-concurrent-ack/state/t1.inbox/handled/2000.msg",
+      "stderr": "",
+      "moved": 2000
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "cold-concurrent-ack/state",
+      "args": [
+        "cold steer 2000",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/cold-concurrent-ack/state/t1.inbox/handled/2000.msg",
+      "stderr": "",
+      "seconds": 0.042
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "append-failure-ordinary/state",
+      "args": [
+        "durable steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/append-failure-ordinary/state/t1.inbox/001.msg",
+      "stderr": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/bin/fm-task-inbox-lib.sh: line 407: ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/append-failure-ordinary/state/t1.inbox/.body-index: Is a directory\nwarning: inbox record saved at ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/append-failure-ordinary/state/t1.inbox/001.msg; body index update failed\n",
+      "seconds": 0.038
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "append-failure-ordinary/state",
+      "args": [
+        "durable steer",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/append-failure-ordinary/state/t1.inbox/001.msg",
+      "stderr": "",
+      "seconds": 0.039
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "append-failure-fire-and-forget/state",
+      "args": [
+        "durable steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/append-failure-fire-and-forget/state/t1.inbox/001.msg",
+      "stderr": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/bin/fm-task-inbox-lib.sh: line 407: ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/append-failure-fire-and-forget/state/t1.inbox/.body-index: Is a directory\nwarning: inbox record saved at ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/append-failure-fire-and-forget/state/t1.inbox/001.msg; body index update failed\n",
+      "seconds": 0.037
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "append-failure-fire-and-forget/state",
+      "args": [
+        "durable steer",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/append-failure-fire-and-forget/state/t1.inbox/001.msg",
+      "stderr": "",
+      "seconds": 0.041
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "modes/state",
+      "args": [
+        "shared body",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/modes/state/t1.inbox/001.msg",
+      "stderr": "",
+      "seconds": 0.034
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "modes/state",
+      "args": [
+        "shared body",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/modes/state/t1.inbox/002.msg",
+      "stderr": "",
+      "seconds": 0.036
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "modes/state",
+      "args": [
+        "shared body",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/modes/state/t1.inbox/001.msg",
+      "stderr": "",
+      "seconds": 0.039
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "modes/state",
+      "args": [
+        "shared body",
+        "fire-and-forget"
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/modes/state/t1.inbox/002.msg",
+      "stderr": "",
+      "seconds": 0.04
+    },
+    {
+      "function": "fm_task_inbox_write_idempotent",
+      "state": "modes/state",
+      "args": [
+        "shared body\n",
+        ""
+      ],
+      "exit": 0,
+      "stdout": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZQTWA4XKYB64EF526MCFSW/.nm-inbox-live-uhnsyqyt/modes/state/t1.inbox/003.msg",
+      "stderr": "",
+      "seconds": 0.037
+    }
+  ]
+}
