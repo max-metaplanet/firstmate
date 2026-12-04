@@ -33,6 +33,11 @@
 #                              so later polls suppress another escalation
 #   <task>.inbox/.retry-ring   name of a fire-and-forget record still owed its
 #                              one retry ring (fm_task_inbox_mark_retry)
+#   <task>.inbox/.body-index   sha256 of each record body to its sequence, so
+#                              an idempotent enqueue does not read every
+#                              handled record. Schema line, then "<hash> <seq>".
+#   <task>.inbox/.dedup.*      compare temps a killed scan left behind; the
+#                              next idempotent enqueue removes them
 #
 # Record format (fm_task_inbox_write / fm_task_inbox_body):
 #   schema=fm-task-inbox.v1
@@ -233,6 +238,98 @@ fm_task_inbox_write() {  # <state-dir> <task-id> <text> [delivery-mode]
   printf '%s' "$rec"
 }
 
+# sha256 of stdin. shasum and sha256sum print the same hex Digest::SHA uses
+# when the index is built, so a lookup hashes the candidate the same way.
+_fm_task_inbox_sha256() {
+  if command -v shasum >/dev/null 2>&1; then
+    shasum -a 256 | awk 'NR == 1 { print $1; exit }'
+  elif command -v sha256sum >/dev/null 2>&1; then
+    sha256sum | awk 'NR == 1 { print $1; exit }'
+  else
+    return 1
+  fi
+}
+
+# Path of <stem>, preferring the acknowledged copy. The worker's ack is an
+# unlocked mv, so a record indexed in the inbox root may already be in handled/.
+_fm_task_inbox_record_path() {  # <inbox-dir> <stem>
+  local dir=$1 stem=$2
+  case "$stem" in ''|*[!0-9]*) return 1 ;; esac
+  if [ -f "$dir/handled/$stem.msg" ]; then
+    printf '%s' "$dir/handled/$stem.msg"
+  elif [ -f "$dir/$stem.msg" ]; then
+    printf '%s' "$dir/$stem.msg"
+  else
+    return 1
+  fi
+}
+
+# Bring <inbox>/.body-index up to the records on disk. One perl pass hashes
+# only sequences the index does not already name, and a killed pass leaves a
+# partial index the next pass finishes. The remote enqueue has no view of the
+# parent correlation clock, so the bound is this index rather than a time
+# window, and a body with no correlation token still dedups.
+_fm_task_inbox_body_index_sync() {  # <inbox-dir>
+  local dir=$1
+  perl - "$dir" <<'PERL'
+use strict;
+use Digest::SHA qw(sha256_hex);
+my $dir = $ARGV[0];
+die "body index: inbox directory missing\n" unless defined $dir && -d $dir;
+my $index = "$dir/.body-index";
+my $schema = "schema=fm-task-inbox-body-index.v1";
+my %have;
+my $rebuild = 1;
+if (open my $ih, '<:raw', $index) {
+  my $first = <$ih>;
+  if (defined $first && $first eq "$schema\n") {
+    $rebuild = 0;
+    while (my $line = <$ih>) {
+      $have{$2} = 1 if $line =~ /^([0-9a-f]{64}) ([0-9]+)\n\z/;
+    }
+  }
+  close $ih;
+}
+my %stems;
+foreach my $sub ('', '/handled') {
+  opendir my $dh, "$dir$sub" or die "body index: $dir$sub: $!\n";
+  while (my $name = readdir $dh) {
+    $stems{$1} = 1 if $name =~ /^([0-9]+)\.msg\z/;
+  }
+  closedir $dh;
+}
+my @fresh;
+foreach my $stem (keys %stems) {
+  next if !$rebuild && $have{$stem};
+  my $data;
+  foreach my $sub ('/handled', '') {
+    my $path = "$dir$sub/$stem.msg";
+    next unless open my $fh, '<:raw', $path;
+    local $/;
+    $data = <$fh>;
+    close $fh;
+    last if defined $data;
+  }
+  next unless defined $data;
+  my $pos = index($data, "\n--\n");
+  next if $pos < 0;
+  push @fresh, sha256_hex(substr($data, $pos + 4)) . " $stem\n";
+}
+if ($rebuild) {
+  my $tmp = "$dir/.body-index.tmp.$$";
+  open my $oh, '>:raw', $tmp or die "body index: $tmp: $!\n";
+  print $oh "$schema\n";
+  print $oh @fresh;
+  close $oh or die "body index: $tmp: $!\n";
+  rename $tmp, $index or die "body index: rename: $!\n";
+} elsif (@fresh) {
+  open my $oh, '>>:raw', $index or die "body index: $index: $!\n";
+  print $oh @fresh;
+  close $oh or die "body index: $index: $!\n";
+}
+PERL
+}
+
 # Durably enqueue one steer at most once: when a record with the exact same
 # body already exists - unhandled or already acknowledged in handled/ - no new
 # record is written and the existing record's path is printed instead.
@@ -244,53 +341,60 @@ fm_task_inbox_write() {  # <state-dir> <task-id> <text> [delivery-mode]
 # secondmate request embeds a per-request correlation token in its body. The
 # local plane keeps plain fm_task_inbox_write: its outcome is synchronous, so
 # a repeated identical local steer is a deliberate new instruction.
+# The match comes from .body-index, not from reading every handled record.
+# A hit is re-read and hashed again, so a stale index line cannot stand in for
+# the record. Leftover .dedup.* temps from a killed compare are removed first.
 fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mode]
-  local state=$1 task=$2 text=$3 delivery_mode=${4:-} dir lock want have f rec='' status=0
+  local state=$1 task=$2 text=$3 delivery_mode=${4:-}
+  local dir lock rec='' status=0 hash stems stem f got_hash
   dir=$(fm_task_inbox_dir "$state" "$task")
   mkdir -p "$dir/handled" || return 1
   lock="$dir/.seq.lock"
   fm_task_inbox_lock_acquire "$lock" || return 1
-  if want=$(mktemp "$dir/.dedup.XXXXXX") && have=$(mktemp "$dir/.dedup.XXXXXX"); then
-    if printf '%s' "$text" > "$want"; then
-      for f in "$dir"/*.msg "$dir/handled"/*.msg; do
-        if [ ! -e "$f" ]; then
-          case "$f" in
-            "$dir"/*.msg)
-              f="$dir/handled/${f##*/}"
-              [ -e "$f" ] || continue
-              ;;
-            *) continue ;;
-          esac
-        fi
-        if [ "$delivery_mode" = fire-and-forget ]; then
-          fm_task_inbox_is_fire_and_forget "$f" || continue
-        elif fm_task_inbox_is_fire_and_forget "$f"; then
-          continue
-        fi
-        if ! fm_task_inbox_body "$f" > "$have" 2>/dev/null; then
-          case "$f" in
-            "$dir"/*.msg)
-              f="$dir/handled/${f##*/}"
-              fm_task_inbox_body "$f" > "$have" 2>/dev/null || continue
-              ;;
-            *) continue ;;
-          esac
-        fi
-        cmp -s "$want" "$have" || continue
-        [ ! -e "$dir/handled/${f##*/}" ] || f="$dir/handled/${f##*/}"
-        rec=$f
-        break
-      done
-    else
-      status=1
-    fi
-    rm -f "$want" "$have"
-  else
-    rm -f "${want:-}" 2>/dev/null || true
+  rm -f "$dir"/.dedup.* "$dir"/.body-index.tmp.*
+  if ! _fm_task_inbox_body_index_sync "$dir"; then
     status=1
+  else
+    hash=$(
+      set -o pipefail
+      printf '%s' "$text" | _fm_task_inbox_sha256
+    ) || status=1
+  fi
+  if [ "$status" -eq 0 ]; then
+    stems=$(awk -v h="$hash" '$1 == h { print $2 }' "$dir/.body-index") || status=1
+  fi
+  if [ "$status" -eq 0 ]; then
+    while IFS= read -r stem; do
+      [ -n "$stem" ] || continue
+      f=$(_fm_task_inbox_record_path "$dir" "$stem") || continue
+      if [ "$delivery_mode" = fire-and-forget ]; then
+        fm_task_inbox_is_fire_and_forget "$f" || continue
+      elif fm_task_inbox_is_fire_and_forget "$f"; then
+        continue
+      fi
+      if ! got_hash=$(
+        set -o pipefail
+        fm_task_inbox_body "$f" | _fm_task_inbox_sha256
+      ); then
+        f=$(_fm_task_inbox_record_path "$dir" "$stem") || continue
+        got_hash=$(
+          set -o pipefail
+          fm_task_inbox_body "$f" | _fm_task_inbox_sha256
+        ) || continue
+      fi
+      [ "$got_hash" = "$hash" ] || continue
+      f=$(_fm_task_inbox_record_path "$dir" "$stem") || continue
+      rec=$f
+      break
+    done <<< "$stems"
   fi
   if [ "$status" -eq 0 ] && [ -z "$rec" ]; then
     rec=$(_fm_task_inbox_write_record_locked "$dir" "$text" "$delivery_mode") || status=1
+    if [ "$status" -eq 0 ]; then
+      stem=${rec##*/}
+      stem=${stem%.msg}
+      printf '%s %s\n' "$hash" "$stem" >> "$dir/.body-index" || true
+    fi
   fi
   fm_lock_release "$lock"
   [ "$status" -eq 0 ] || return 1
