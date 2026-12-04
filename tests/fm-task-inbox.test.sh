@@ -536,6 +536,88 @@ test_idempotent_write_follows_concurrent_ack() {
   pass "inbox: idempotent enqueue follows a record concurrently moved to handled"
 }
 
+test_idempotent_write_ack_before_root_check() {
+  local state rec result phase
+  for phase in indexed cold; do
+    state="$TMP_ROOT/idem-ack-before-root-$phase/state"
+    mkdir -p "$state"
+    rec=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "moving steer") \
+      || fail "ack fixture write failed"
+    if [ "$phase" = cold ]; then
+      rm "$state/t1.inbox/.body-index"
+      mkdir -p "$state/perl"
+      cat > "$state/perl/AckOnOpen.pm" <<'PERL'
+package AckOnOpen;
+use strict;
+use warnings;
+BEGIN {
+  if ($0 eq '-') {
+    *CORE::GLOBAL::open = sub (*;$@) {
+    if (@_ == 3 && defined $_[2] && $_[2] eq $ENV{FM_ACK_RECORD} && -f $_[2]) {
+      my $handled = $_[2];
+      $handled =~ s{([^/]+)$}{handled/$1};
+      rename $_[2], $handled or die "ack: $!";
+    }
+    return CORE::open($_[0], $_[1], $_[2]) if @_ == 3;
+    return CORE::open($_[0], $_[1]);
+    };
+  }
+}
+1;
+PERL
+      result=$(FM_ACK_RECORD="$rec" PERL5LIB="$state/perl" PERL5OPT=-MAckOnOpen \
+        inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "moving steer") \
+        || fail "cold index enqueue failed during acknowledgement"
+    else
+      result=$(FM_ACK_RECORD="$rec" FM_STATE_OVERRIDE="$state" bash -c '
+        . "$1"
+        set -T
+        trap '\''case "$BASH_COMMAND" in
+          *"-f \"\$dir/\$stem.msg\""*)
+            if [ -f "$FM_ACK_RECORD" ]; then
+              mv "$FM_ACK_RECORD" "${FM_ACK_RECORD%/*}/handled/" || exit 1
+            fi ;;
+        esac'\'' DEBUG
+        fm_task_inbox_write_idempotent "$2" t1 "moving steer"
+      ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state") \
+        || fail "indexed enqueue failed during acknowledgement"
+    fi
+    [ -f "$state/t1.inbox/handled/001.msg" ] || fail "$phase ack was not triggered"
+    [ "$result" = "$state/t1.inbox/handled/001.msg" ] \
+      || fail "$phase acknowledgement caused a dedup miss: $result"
+    [ ! -e "$state/t1.inbox/002.msg" ] || fail "$phase acknowledgement duplicated a steer"
+  done
+  pass "inbox: root lookup misses follow an acknowledgement into handled with cold and warm indexes"
+}
+
+test_idempotent_write_repairs_incomplete_index_tail() {
+  local state rec result mode tail
+  for mode in '' fire-and-forget; do
+    for tail in partial full-row-without-newline; do
+      state="$TMP_ROOT/idem-tail-${mode:-ordinary}-$tail/state"
+      mkdir -p "$state"
+      rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "recover steer" "$mode") \
+        || fail "tail fixture write failed"
+      printf 'schema=fm-task-inbox-body-index.v1\n' > "$state/t1.inbox/.body-index"
+      case "$tail" in
+        partial) printf 'broken' >> "$state/t1.inbox/.body-index" ;;
+        full-row-without-newline)
+          printf '%064d 001' 0 >> "$state/t1.inbox/.body-index" ;;
+      esac
+      result=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "different steer" "$mode") \
+        || fail "enqueue after interrupted append failed"
+      [ "$result" = "$state/t1.inbox/002.msg" ] || fail "new steer was not enqueued"
+      mv "$rec" "$state/t1.inbox/handled/"
+      result=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "recover steer" "$mode") \
+        || fail "retry after interrupted append failed"
+      [ "$result" = "$state/t1.inbox/handled/001.msg" ] \
+        || fail "unterminated index row hid the recovered record: $result"
+      [ ! -e "$state/t1.inbox/003.msg" ] || fail "interrupted append caused duplicate delivery"
+    done
+  done
+  pass "inbox: incomplete index tails cannot hide recovered ordinary or fire-and-forget records"
+}
+
 # Prior full-directory scan, kept as the oracle for the bounded enqueue.
 # It is the pre-change body compare, not a second production implementation.
 oracle_scan_idempotent() {  # <state-dir> <task-id> <text> [delivery-mode]
@@ -1484,6 +1566,8 @@ test_ring_submits_its_own_stuck_doorbell
 test_ring_reports_a_delivery_the_backend_could_not_prove
 test_idempotent_write_dedups_exact_body
 test_idempotent_write_follows_concurrent_ack
+test_idempotent_write_ack_before_root_check
+test_idempotent_write_repairs_incomplete_index_tail
 test_idempotent_write_matches_prior_scan
 test_idempotent_write_bounds_large_handled_dir
 test_handled_mv_dedups_by_sequence

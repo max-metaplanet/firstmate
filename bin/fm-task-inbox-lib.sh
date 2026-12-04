@@ -250,15 +250,15 @@ _fm_task_inbox_sha256() {
   fi
 }
 
-# Path of <stem>, preferring the acknowledged copy. The worker's ack is an
+# Path of <stem>. The worker's ack is an
 # unlocked mv, so a record indexed in the inbox root may already be in handled/.
 _fm_task_inbox_record_path() {  # <inbox-dir> <stem>
   local dir=$1 stem=$2
   case "$stem" in ''|*[!0-9]*) return 1 ;; esac
-  if [ -f "$dir/handled/$stem.msg" ]; then
-    printf '%s' "$dir/handled/$stem.msg"
-  elif [ -f "$dir/$stem.msg" ]; then
+  if [ -f "$dir/$stem.msg" ]; then
     printf '%s' "$dir/$stem.msg"
+  elif [ -f "$dir/handled/$stem.msg" ]; then
+    printf '%s' "$dir/handled/$stem.msg"
   else
     return 1
   fi
@@ -280,15 +280,19 @@ my $index = "$dir/.body-index";
 my $schema = "schema=fm-task-inbox-body-index.v1";
 my %have;
 my $rebuild = 1;
-if (open my $ih, '<:raw', $index) {
+if (open my $ih, '+<:raw', $index) {
   my $first = <$ih>;
   if (defined $first && $first eq "$schema\n") {
     $rebuild = 0;
+    my $complete = tell $ih;
     while (my $line = <$ih>) {
+      last unless $line =~ /\n\z/;
+      $complete = tell $ih;
       $have{$2} = 1 if $line =~ /^([0-9a-f]{64}) ([0-9]+)\n\z/;
     }
+    truncate $ih, $complete or die "body index: truncate: $!\n";
   }
-  close $ih;
+  close $ih or die "body index: $index: $!\n";
 }
 my %stems;
 foreach my $sub ('', '/handled') {
@@ -302,7 +306,7 @@ my @fresh;
 foreach my $stem (keys %stems) {
   next if !$rebuild && $have{$stem};
   my $data;
-  foreach my $sub ('/handled', '') {
+  foreach my $sub ('', '/handled') {
     my $path = "$dir$sub/$stem.msg";
     next unless open my $fh, '<:raw', $path;
     local $/;
@@ -393,7 +397,7 @@ fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mod
     if [ "$status" -eq 0 ]; then
       stem=${rec##*/}
       stem=${stem%.msg}
-      printf '%s %s\n' "$hash" "$stem" >> "$dir/.body-index" || true
+      printf '%s %s\n' "$hash" "$stem" >> "$dir/.body-index" || status=1
     fi
   fi
   fm_lock_release "$lock"
