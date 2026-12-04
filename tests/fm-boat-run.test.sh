@@ -28,19 +28,24 @@ repo = Path(sys.argv[1])
 base = Path(os.environ['CASE_ROOT'])
 fixture = repo / 'tests/fixtures/boat-cli.py'
 
-def oldest_python3():
+def python39():
+    system_python = '/usr/bin/python3'
+    if shutil.which(system_python):
+        version_probe = subprocess.run(
+            [system_python, '-c',
+             'import sys; sys.exit(sys.version_info[:2] != (3, 9))'],
+            capture_output=True)
+        if version_probe.returncode == 0:
+            return system_python
     found = shutil.which('python3.9')
     if found:
         return found
-    for minor in range(9, 40):
-        path = shutil.which('python3.%d' % minor)
-        if path:
-            return path
-    return sys.executable
+    raise RuntimeError('Python 3.9 is required for the boat import probe')
 
 import_probe = subprocess.run(
-    [oldest_python3(), '-c',
+    [python39(), '-c',
      'import importlib.util, sys\n'
+     'assert sys.version_info[:2] == (3, 9), sys.version\n'
      'from decimal import Decimal\n'
      'from pathlib import Path\n'
      'spec = importlib.util.spec_from_file_location("fm_boat_run", sys.argv[1])\n'
