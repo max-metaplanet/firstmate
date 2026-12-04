@@ -1,0 +1,32 @@
+{
+  "before_exit": 0,
+  "before_error": "~/.no-mistakes/worktrees/c0c4fcacb05a/01M90ZVYKYTT1WWJ0C4T5AYX96/bin/.nm-base-snapshot.sh: line 847: /usr/bin/jq: Argument list too long\n~/.no-mistakes/worktrees/c0c4fcacb05a/01M90ZVYKYTT1WWJ0C4T5AYX96/bin/.nm-base-snapshot.sh: line 847: /usr/bin/jq: Argument list too long\n",
+  "snapshot_exit": 0,
+  "fleet_view_exit": 0,
+  "checks": [
+    {
+      "id": "bulk",
+      "provenance": "structured-home",
+      "note_bytes": 168012,
+      "exact_note_preserved": true,
+      "exact_activity_preserved": true,
+      "structured_state": "no_active_work"
+    },
+    {
+      "id": "short",
+      "provenance": "structured-home",
+      "note_bytes": 26,
+      "exact_note_preserved": true,
+      "exact_activity_preserved": true,
+      "structured_state": "no_active_work"
+    },
+    {
+      "id": "fallback",
+      "provenance": "parent-event-fallback",
+      "note_bytes": 168012,
+      "exact_note_preserved": true,
+      "exact_activity_preserved": true,
+      "structured_state": "unknown"
+    }
+  ]
+}

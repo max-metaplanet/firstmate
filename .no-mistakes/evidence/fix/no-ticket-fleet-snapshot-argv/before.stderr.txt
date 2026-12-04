@@ -1,0 +1,2 @@
+~/.no-mistakes/worktrees/c0c4fcacb05a/01M90ZVYKYTT1WWJ0C4T5AYX96/bin/.nm-base-snapshot.sh: line 847: /usr/bin/jq: Argument list too long
+~/.no-mistakes/worktrees/c0c4fcacb05a/01M90ZVYKYTT1WWJ0C4T5AYX96/bin/.nm-base-snapshot.sh: line 847: /usr/bin/jq: Argument list too long
