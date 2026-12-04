@@ -27,6 +27,7 @@ TEST_CASES=(
   test_backlog_tasks_axi_forms_and_overrides
   test_view_renders_snapshot
   test_view_renders_dead_secondmate_agent_status
+  test_oversized_parent_status_is_not_a_jq_argument
 )
 if [ "${1:-}" = --list-tests ]; then
   printf '%s\n' "${TEST_CASES[@]}"
@@ -1431,6 +1432,118 @@ SH
     printf 'skip: Bash process counting requires BASHPID (Bash 4+); metadata behavior checked\n'
   fi
   pass 'captured metadata preserves all row fields without per-field Bash forks'
+}
+
+# Linux rejects one argv string longer than 128 KiB. A parent status note past
+# that size has to survive in the snapshot, and jq must not receive it as an
+# argument. The wrapper fails the run when any jq argument exceeds that size,
+# including on a host whose own limit is higher.
+test_oversized_parent_status_is_not_a_jq_argument() {
+  local home mate brief fakebin real_jq root out view err
+  local arg_limit=131072 payload_bytes=140000
+  home=$(make_home argv-parent)
+  mate=$TMP_ROOT/argv-mate
+  brief=$TMP_ROOT/argv-brief
+  root=$TMP_ROOT/argv-root
+  mkdir -p "$mate/bin" "$mate/data" "$mate/state" "$mate/config" "$mate/projects" \
+    "$brief/bin" "$brief/data" "$brief/state" "$brief/config" "$brief/projects" \
+    "$root"
+  printf 'bulk\n' > "$mate/.fm-secondmate-home"
+  printf 'brief\n' > "$brief/.fm-secondmate-home"
+  printf '# fixture\n' > "$mate/AGENTS.md"
+  printf '# fixture\n' > "$brief/AGENTS.md"
+  printf -- '- bulk - bulk (home: %s; scope: bulk; projects: alpha; added 2026-07-13)\n' "$mate" \
+    > "$home/data/secondmates.md"
+  printf -- '- brief - brief (home: %s; scope: brief; projects: alpha; added 2026-07-13)\n' "$brief" \
+    >> "$home/data/secondmates.md"
+  printf -- '- bulk-fallback - missing (home: /no/such/bulk-fallback; scope: missing; projects: alpha; added 2026-07-13)\n' \
+    >> "$home/data/secondmates.md"
+  fm_write_secondmate_meta "$home/state/bulk.meta" "$mate"
+  fm_write_secondmate_meta "$home/state/brief.meta" "$brief"
+  fm_write_secondmate_meta "$home/state/bulk-fallback.meta" "/no/such/bulk-fallback"
+  {
+    printf 'working [key=wave]: '
+    head -c "$payload_bytes" /dev/zero | tr '\0' 'a'
+    printf 'ACTIVITY_END\nneeds-decision [key=bulk]: '
+    head -c "$payload_bytes" /dev/zero | tr '\0' 'n'
+    printf 'DECISION_END\n'
+  } > "$home/state/bulk.status"
+  {
+    printf 'working [key=wave]: '
+    head -c "$payload_bytes" /dev/zero | tr '\0' 'b'
+    printf 'FALLBACK_ACTIVITY_END\nblocked [key=bulk]: '
+    head -c "$payload_bytes" /dev/zero | tr '\0' 'm'
+    printf 'FALLBACK_DECISION_END\n'
+  } > "$home/state/bulk-fallback.status"
+  printf 'needs-decision [key=short]: keep the short note intact\n' > "$home/state/brief.status"
+  write_idle_summary() {  # <home>
+    jq -n --arg home "$1" '{
+      schema:"fm-secondmate-home-summary.v1",
+      hold_classifier_schema:"fm-captain-hold-buckets.v1",
+      home:$home,
+      generated:"2026-07-11T18:00:00Z",
+      generated_epoch:1783792800,
+      valid:true,
+      state:"idle",
+      reason:null,
+      invalidity:{kind:null,ids:[]},
+      active_children:[],decisions_open:[],holds:[],queued:[],landed:[],endpoints:[],
+      counts:{active_children:0,decisions_open:0,holds:0,queued:0,landed:0,endpoints:0},
+      omitted:[],
+      contributions:null
+    }' > "$1/state/home-summary.json"
+  }
+  write_idle_summary "$mate"
+  write_idle_summary "$brief"
+  fakebin=$(make_fakebin "$home")
+  real_jq=$(command -v jq)
+  cat > "$fakebin/jq" <<SH
+#!/usr/bin/env bash
+limit=$arg_limit
+for arg in "\$@"; do
+  if [ "\${#arg}" -gt "\$limit" ]; then
+    printf 'jq: Argument list too long (%s bytes)\\n' "\${#arg}" >&2
+    exit 126
+  fi
+done
+exec $(printf '%q' "$real_jq") "\$@"
+SH
+  chmod +x "$fakebin/jq"
+  out=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$root" \
+    FM_SNAPSHOT_PARENT_ACTIVITY_BYTES=400000 FM_SNAPSHOT_PARENT_ACTIVITY_LINES=8 \
+    FM_SNAPSHOT_PARENT_ACTIVITY_TIMEOUT=15 \
+    "$SNAPSHOT" --json 2>"$home/snap.err") || fail "snapshot rejected an oversized parent status: $(cat "$home/snap.err")"
+  err=$(printf '%s' "$out" | jq -e --argjson limit "$arg_limit" '
+    def mate($id): .secondmate_current.records[] | select(.id == $id);
+    def task($id): .tasks[] | select(.id == $id);
+    (task("bulk") | .hints.last_event_text | endswith("DECISION_END") and length > $limit)
+      and (task("bulk") | .hints.open_decisions[0].summary | endswith("DECISION_END") and length > $limit)
+      and (task("brief") | .hints.open_decisions[0].summary == "keep the short note intact")
+      and (mate("bulk")
+        | .provenance.selected == "structured-home"
+          and .current.state == "idle"
+          and (.parent_event.note | endswith("DECISION_END") and length > $limit)
+          and (.parent_event.open_decisions[0].summary | endswith("DECISION_END") and length > $limit)
+          and (.parent_event.open_activities[0].summary | endswith("ACTIVITY_END") and length > $limit)
+          and (.parent_event.reconciliation.decisions[0].summary | endswith("DECISION_END"))
+          and (.parent_event.reconciliation.activities[0].summary | endswith("ACTIVITY_END"))
+          and .parent_event.activity_scan.available == true)
+      and (mate("brief")
+        | .provenance.selected == "structured-home"
+          and .parent_event.note == "keep the short note intact"
+          and .parent_event.open_decisions[0].summary == "keep the short note intact")
+      and (mate("bulk-fallback")
+        | .provenance.selected == "parent-event-fallback"
+          and (.parent_event.note | endswith("FALLBACK_DECISION_END") and length > $limit)
+          and (.parent_event.open_decisions[0].summary | endswith("FALLBACK_DECISION_END") and length > $limit)
+          and (.parent_event.open_activities[0].summary | endswith("FALLBACK_ACTIVITY_END") and length > $limit))
+  ' 2>&1) || fail "oversized parent status did not survive in the snapshot: $err"
+  view=$(PATH="$fakebin:$PATH" FM_HOME="$home" FM_ROOT_OVERRIDE="$root" \
+    FM_SNAPSHOT_PARENT_ACTIVITY_BYTES=400000 FM_SNAPSHOT_PARENT_ACTIVITY_LINES=8 \
+    FM_SNAPSHOT_PARENT_ACTIVITY_TIMEOUT=15 \
+    "$VIEW" 2>"$home/view.err") || fail "fleet view rejected an oversized parent status: $(cat "$home/view.err")"
+  printf '%s' "$view" | grep -q 'bulk' || fail "fleet view omitted the oversized secondmate"
+  pass "a parent status longer than one jq argument still reaches the snapshot"
 }
 
 for test_case in "${TEST_CASES[@]}"; do
