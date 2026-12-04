@@ -121,12 +121,20 @@
 # Limits: https://upstash.com/pricing/box
 # Ephemeral TTL maximum is 259200 seconds; this adapter uses at most 3600.
 # Accounts: optional FM_HOME/config/boat-keys, one key-file path per line,
-# followed by optional live_cap=N pending_cap=N daily_cap=N environment=NAME
-# cleanup_confirmation=deletion|list and types=TYPE[,TYPE...] fields.
+# followed by optional live_cap=N pending_cap=N daily_cap=N paid_daily_usd=N
+# environment=NAME cleanup_confirmation=deletion|list and types=TYPE[,TYPE...] fields.
 # Example (paths only, never key values):
 #   ~/.config/boat/api-key
-#   /absolute/second-key live_cap=6 pending_cap=6 daily_cap=170 environment=temp-max-dev cleanup_confirmation=list types=default,large,xlarge
+#   /absolute/second-key live_cap=6 pending_cap=6 daily_cap=170 paid_daily_usd=5 environment=temp-max-dev cleanup_confirmation=list types=default,large,xlarge
 # Caps are positive integers, defaulting to 2 live, 2 pending, 75 starts/UTC day.
+# paid_daily_usd is an optional positive USD amount.
+# Absent, a start whose nextStartDollars is not 0 stays refused.
+# When set, a start with nextStartDollars greater than 0 is allowed when this
+# account's recorded paid spend for the UTC day plus that price is at most N.
+# That admission skips only the day-window remaining check.
+# Minute and hour windows still apply.
+# Paid spend is recorded per account per UTC day in the existing daily state file.
+# Crossing the cap refuses the start as "paid daily cap reached".
 # types is a comma-separated list of permitted Boat machine types:
 # default (4 CPU/8 GB), large (8 CPU/16 GB), xlarge (16 CPU/32 GB).
 # Empty, unknown and duplicate types are refused. Absent types means only default.
@@ -136,8 +144,8 @@
 # Use list for keys that cannot read deletion status: poll a complete VM list
 # until the recorded VM disappears, with a 120-second deadline.
 # Paths must be absolute or start with ~; shell quoting, blank lines and # comments
-# are supported. Relative/duplicate paths, unknown/duplicate fields, invalid caps
-# and an empty or unreadable file are refused. No shell expansion is performed
+# are supported. Relative/duplicate paths, unknown/duplicate fields, invalid caps,
+# an invalid paid_daily_usd, and an empty or unreadable file are refused. No shell expansion is performed
 # except leading ~. Without this file, only ~/.config/boat/api-key is used with
 # the original 2 live, 2 pending and 75 daily local start caps.
 # Tries accounts in order, skipping full/exhausted/unavailable accounts; returns
