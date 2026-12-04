@@ -1,0 +1,9 @@
+behavior=true
+macos=true
+full=false
+parallel=false
+herdr=false
+selected_matrix={"include":[{"shard":"1","scripts":"tests/fm-boat-run.test.sh tests/fm-heavy-route.test.sh tests/fm-boat-test-wrapper.test.sh"}]}
+local_scripts=tests/fm-boat-test-wrapper.test.sh tests/fm-heavy-route.test.sh tests/fm-boat-run.test.sh
+local_budget_ms=150000
+local_deferred=

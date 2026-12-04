@@ -1,0 +1,141 @@
+ok - boat adapter imports and builds unpaid and priced accounts on 3.9.20
+ok - direct and wrapper commands run with or without remote git in synthetic, depth and manifest modes
+ok - paid cap reasons survive both account orders and permit later-account fallback
+ok - selected-account budget, capacity and availability refusals never probe another account or Upstash and forbid local fallback
+ok - malformed, unknown and type-ineligible selections fail before allocation
+ok - selecting the second configured account skips the first while screening every configured key
+ok - omitting selection preserves ordered Boat account and Upstash fallback
+ok - selected-account unknown create preserves exact cleanup and never retries another provider
+ok - selected-account owned reuse preserves generation, finite TTL and cleanup; a foreign account lease refuses untouched
+ok - the real Test wrapper refuses selected-account failure without local execution
+ok - both history modes refuse unsafe ancestors on either root before provider calls; default synthetic mode and admitted links survive
+ok - concealed merge ancestors refuse before provider calls; sufficient depth preserves merges in both directions and modes
+ok - depth and pinned archives retain reviewed defaults and exact head/main through clone, checkout and merge
+ok - incomplete selected closure refuses before any provider call with content-free object/path/commit/rule evidence
+ok - injected post-wait group and adopted-child signal refusal preserves exit/output, deletes exact leases and never retries
+ok - missing terminal evidence remains unknown after signal refusal and confirmed deletion
+ok - unconfirmed deletion quarantines the lease and reap deletes it without execution
+ok - reuse-only allows exact-owner execution and zero replacement allocations
+ok - prepush and wrapper execute exact-owner reuse without new starts
+ok - fresh owned source failures preserve the first error and delete without another start
+ok - a complete exact owned archive survives a lost scp response and executes once
+ok - incomplete, mismatched, unknown, stale and expired transfers never authorize execution or another start
+ok - actual archive source selection and bytes for untracked, history=False
+ok - actual archive source selection and bytes for committed, history=False
+ok - actual archive source selection and bytes for staged, history=False
+ok - actual archive source selection and bytes for untracked, history=True
+ok - actual archive source selection and bytes for committed, history=True
+ok - actual archive source selection and bytes for staged, history=True
+boat-test-wrapper: result.json: ~/.no-mistakes/worktrees/c0c4fcacb05a/01M8ZVKVEMX2DJMSYM724YMFMD/.validation-py39/scratch/fm-boat-run.yqn7sQ/pipeline-binding/.fm-test-scratch/fm-boat-test.BWVQOI/boat-1/result.json
+boat-offload: excluded allowlisted file with credential-looking content: .npmrc
+boat-test-wrapper: synthetic empty Git base; real base unavailable, using core full-suite fallback
+committed
+FM_BOAT_PREPUSH_SUMMARY {"failed":["probe"],"oom":true}
+ok - staged renames/deletions, secret paths, key files and symlinks keep existing screening
+ok - prepared source reaches execution when directory synchronization is unavailable
+ok - exact archive hash verification refuses corrupted transport before user execution
+ok - task reuse saves a start despite exhausted start windows, refreshes source/HOME and kills owned sessions
+ok - legacy missing generation stays one-shot; partial, stale and ambiguous launch context fails before admission
+ok - wrapper consumes producer primary/auxiliary bindings, rejects foreign/stale/partial evidence and respects cleanup tombstones
+ok - detached env-cleared descendants are reaped before retention
+ok - reap expires idle/hard/orphan/crashed leases and exact cleanup refuses repointed credentials
+ok - exact-generation cleanup survives missing source before and after orphan reaping
+ok - SIGKILL after dispatch preserves owned unknown-execution evidence
+ok - proven pre-execution reset failure deletes the old lease before one ephemeral fallback
+ok - reset transport replacements retain exact ownership only after successful reset
+ok - confirmed transfer replacement retains exact owner for the next command
+ok - unconfirmed reset cleanup never permits fresh allocation
+ok - unknown reused execution never creates a second sandbox
+ok - concurrent task calls serialize while cleanup refuses an active holder
+ok - exact kernel PID/FD proves bookkeeping overlap; bounded fixture wait preserves immediate cleanup refusal
+ok - the local idle watcher confirms deletion without a reap invocation
+ok - tasks, homes, worker generations, worktrees and resource requests cannot consume another lease
+ok - source edits/deletions, explicit inputs, artifacts, credential isolation and short CLI HOME cleanup
+ok - omitted machine type preserves default on the legacy single account
+ok - remote swap is explicit and disabled by default
+ok - offload completes while the local heavy slot is occupied
+ok - remote failure, timeout, missing and symlink artifacts all delete the VM
+ok - command log includes stderr on nonzero remote exit
+ok - streaming and blocking Boat responses keep stdout and stderr separate
+ok - unsafe returned archive and incomplete JSONL result fail closed
+ok - unavailable, rate limits and incomplete listing preserve explicit fallback
+ok - two-account-VM and local daily cap never create or delete foreign work
+ok - concurrent admission runs two jobs and rejects a third
+ok - a slow large upload gets a bounded size-aware deadline and completes
+ok - an expired fresh upload preserves timeout classification without retry or credential output
+ok - an unavailable executable reports the OS error class
+ok - an unparseable response reports its class without copying response content
+ok - failed upload/transport and lost create response clean up by recorded id/name
+ok - failed deletion is durable and reap is repeatable
+ok - live reap skips active jobs; INT and TERM run cleanup
+ok - unsafe input and tracked symlink are rejected before Boat
+ok - admitted tracked links survive extraction; filtered targets and cycles stay absent; unsafe source/history links and submodules keep their guards
+ok - configured accounts preserve first-account priority
+ok - exact Boat machine type reaches the first permitting account without probing disallowed accounts
+ok - exhausted permitted account never downgrades to an available default account
+ok - legacy and configured accounts require explicit permission for non-default sizes
+ok - disallowed accounts still contribute their key paths to upload screening
+ok - unknown machine type fails before contacting Boat
+ok - account-specific provider budgets, costs and availability skip to the next key
+ok - each configured live and pending cap allows its last slot and rejects overflow
+ok - default daily counter is preserved and second account has its own configured daily cap
+ok - Boat help names the paid daily cap and its refusal
+ok - a missing paid_daily_usd still refuses a priced start
+ok - a priced start under the cap skips only the exhausted day window and records spend
+ok - spend equal to the cap is allowed and the next priced start names paid daily cap reached
+ok - minute and hour windows still refuse a start the paid cap would allow
+ok - an included start still stops when the day window is exhausted
+ok - canStart false still refuses before any paid spend is recorded
+ok - paid spend from an earlier UTC day does not count against today
+ok - an included start keeps the paid spend already recorded today
+ok - a lost create keeps the paid spend and the next start stops at the cap
+ok - the local daily start cap still applies while paid budget remains
+ok - a corrupt paid spend record refuses the start and stays unchanged
+ok - randomized admission keeps paid spend conserved and inside the cap (seed 20261203)
+ok - without paid_daily_usd a randomized sequence never admits a priced start (seed 20261203)
+ok - lost-create cleanup and reap after removing config use the owning account only
+ok - environment-scoped create retains --no-env and list cleanup survives config removal
+ok - list-based cleanup completes without the restricted deletion endpoint
+ok - legacy pending records count against the default account only
+ok - invalid configuration fails before contacting any account
+ok - configured key files are excluded from tracked source and refused as extra inputs
+ok - exhausted accounts return capacity unavailable without a create
+ok - narrow clean settings upload, credential-bearing exceptions warn without content, secret paths stay excluded
+ok - real Git preserves both tips, bounded ancestry and tracked edits without unrelated refs/config/reflogs
+ok - synthetic repository matches the former wrapper bootstrap on generated sources (seed 3203) with no host identity, remotes or dirty status
+ok - pinned exact snapshot beyond 1000 preserves source bytes and blank template through real shallow clone
+ok - selecting credential-bearing history refuses before allocation without synthetic fallback
+ok - required credential-bearing historical blob refuses before provisioning
+ok - exact-head preflight clone, checkout and merge retain both parents and template bytes
+ok - explicit template admission screens exact bytes and never admits populated values or issued keys
+ok - changed/unavailable sources, object identity and unsafe manifests fail without provisioning or fallback
+ok - promisor source objects come from explicit complete input without lazy hydration of the caller
+ok - history accepts bearer prose and long Markdown table separators
+ok - Claude history screens reimage content and permits screened in-repo symlink blobs
+ok - excluded, credential-bearing and binary historical objects refuse locally with content-free evidence
+ok - a failing template is excluded in synthetic runs, refuses selected history, and names its commit only when it holds the bytes
+ok - a blob a tip still carries travels under history exactly as it travels without it
+ok - a screened exception HEAD carries refuses locally from history when its content fails the screen
+ok - a HEAD blob the working tree edits, deletes or excludes is screened and refused locally
+ok - a credential-looking blob only origin/main carries refuses locally
+ok - both history roots refuse tip and ancestor commit messages and headers before provider calls without content
+ok - a commit message that writes about credentials is prose, not a credential
+ok - history depth and required base fail closed
+ok - concurrent admission fills 2+6 account slots without oversubscription
+ok - reset and upload failures preserve Boat, Upstash and permitted local admission order
+ok - observed 69.2 MB screened archive transfers intact under a smaller per-file ceiling
+ok - a successful Boat allocation never touches Upstash
+ok - hour/day exhaustion tries every eligible Boat account before Upstash
+ok - unchanged entry point automatically uses the reproducible instance-local SDK interpreter
+ok - Boat quota falls back to one free small box with screened source, artifacts and cleanup
+ok - account environment, read-only failure and explicit create rejection remain unavailable
+ok - confirmed create rejections refund only their reservation and allow later admission
+ok - explicit large/xlarge and swap never silently downgrade to free small
+ok - read-only box capacity and durable monthly reservation exhaustion prevent compute
+ok - lost create, unknown execution, incomplete markers and credential responses never retry
+ok - Upstash failed remote exits preserve artifacts and never become unavailable
+ok - failed Upstash cleanup retains a provider-owned record and reap converges
+ok - an unknown Boat create cannot run a second provider even when cleanup succeeds
+ok - real wrapper orders Boat then Upstash then permitted heavy-slot local fallback
+
+Suite process exit=0

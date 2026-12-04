@@ -1,0 +1,4 @@
+Traceback (most recent call last):
+  File "<stdin>", line 37, in <module>
+  File "<stdin>", line 34, in python39
+RuntimeError: Python 3.9 is required for the boat import probe

@@ -1,0 +1,6 @@
+Interpreter: 3.9.20 (main, Oct 16 2024, 03:24:13) 
+[GCC 6.3.0 20170516]
+BASE import reproduces the reported crash: unsupported operand type(s) for |: 'type' and 'NoneType'
+TARGET import succeeds
+Unpaid account: Account(key_file=PosixPath('/no/such/boat-key'), live_cap=2, pending_cap=2, daily_cap=75, environment='', cleanup_confirmation='deletion', types=('default',), paid_daily_usd=None)
+Priced account: Account(key_file=PosixPath('/no/such/boat-key'), live_cap=2, pending_cap=2, daily_cap=75, environment='', cleanup_confirmation='deletion', types=('default',), paid_daily_usd=Decimal('1.25'))

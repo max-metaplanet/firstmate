@@ -1,0 +1,10 @@
+$ python3.9 resolves to real Python 3.14; bash tests/fm-boat-run.test.sh
+Traceback (most recent call last):
+  File "<stdin>", line 53, in <module>
+AssertionError: Traceback (most recent call last):
+  File "<string>", line 2, in <module>
+    assert sys.version_info[:2] == (3, 9), sys.version
+           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+AssertionError: 3.14.4 (main, Aug 20 2026, 10:41:58) [GCC 15.2.0]
+
+exit=1

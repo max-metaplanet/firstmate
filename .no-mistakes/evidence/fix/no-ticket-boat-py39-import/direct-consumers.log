@@ -1,0 +1,79 @@
+FM_TEST_BEGIN 2026-12-04T06:36:41Z tests/fm-boat-test-wrapper.test.sh family=pure-contract-unit expected_gate_skip=none
+ok - reuse-only forwards admission policy and refuses local fallback without retry
+ok - ambient home/task without frozen launch evidence cannot validate retained results
+ok - completed remote exits and output propagate; no local rerun or heavy slot
+ok - only 69/75 unavailable falls back, preserving cwd, environment, exit and heavy lock
+ok - Boat-only retries unavailable 69/75 with fresh evidence and never runs locally
+ok - Boat-only fails after the unavailable bound without local side effects
+ok - Boat-only completed remote 75 propagates without retry
+ok - retry cannot reuse stale unavailable evidence or retry adapter failures
+ok - any fallback setting except 0 preserves local execution and ignores retry settings
+ok - invalid input, transport, cleanup, signals and uncertain outcomes fail loudly
+ok - missing, malformed or incomplete success evidence fails closed
+ok - unavailable exit alone, malformed evidence and mismatched exit cannot rerun locally
+ok - command must be one nonempty argument
+ok - explicit timeout reaches the adapter without changing the command interface
+ok - explicit history input reaches the adapter as one exact path
+ok - FM_BOAT_TYPE forwards one exact argument for adapter validation
+ok - real adapter filters secrets; synthetic history makes all source changed without local metadata
+ok - wrapper opt-in preserves real Git tips and sets the real contract base
+ok - wrapper refuses credential-bearing selected history before command execution or further provider calls without local fallback
+FM_TEST_END 2026-12-04T06:36:55Z tests/fm-boat-test-wrapper.test.sh exit=0 duration_ms=13727 gate_skip=false
+FM_TEST_BEGIN 2026-12-04T06:36:55Z tests/fm-heavy-route.test.sh family=pure-contract-unit expected_gate_skip=none
+ok - an undeclared project keeps the local heavy slot and says nothing new
+ok - no worker marker and a credential-needing kind stay in a slot
+ok - a declared project runs the kind on Boat, outside the local slots
+ok - the ordinary worker routing path reuses a valid owned lease for successive commands
+ok - completed owned bootstrap and snapshot failures retain established local fallbacks
+ok - routing permits local fallback after confirmed pre-execution lease deletion
+ok - routed ESLint JSON and other output retain their exact bytes without protocol markers
+ok - a routed run sees newly staged and edited files, not only HEAD
+ok - an untracked file keeps the run local and the notice names it
+ok - a command whose outputs would stay on Boat runs locally
+ok - explicitly disabled ESLint fixes still permit a remote verdict
+ok - enabled stdin options preserve piped source and its local failure verdict
+ok - unknown, malformed and ambiguous options stay local for every routed kind
+ok - ambiguous Vitest subcommands and file-writing or custom reporters stay local
+ok - an opaque shell command stays local rather than hiding options from the allowlist
+ok - tsc goes to Boat only when its resolved configuration proves noEmit
+ok - tsc routes implicit incremental caches but preserves named outputs locally
+ok - tsc trace, CPU profile and named build-info options stay local without probes
+ok - a remote vitest snapshot failure under CI is no verdict and reruns locally
+ok - snapshot fallback discards the remote JSON report and returns one local document
+ok - unconfirmed result and dispatch both discard remote stdout before local retry
+ok - missing and corrupt final results cannot authorize duplicate local execution
+ok - owned execution uncertainty and pending cleanup refuse duplicate local execution
+ok - a heavy command under turbo or a fanned-out pnpm keeps a local slot
+ok - turbo, nx, lerna and recursive/filtered pnpm route one whole run; two children start no jobs
+ok - relative and symlink launchers route once, including preload flags, while true ancestors and fallback children stay local
+ok - pnpm proves effective root exclusion and refuses hidden selection overrides or ambiguous config probes
+ok - Turbo and pnpm history selectors stay local across filter aliases while ordinary filters route once
+ok - effective pnpm summaries are retained locally and ambiguous summary probes cannot route
+ok - graph and file-output environment overrides stay local before orchestrator probes
+ok - external launchers require a proven project entry and missing remote entries fall back once
+ok - Nx option targets retain literal colons while recognized safe literal targets route once
+ok - pnpm task graphs and unproven tasks settings keep dependency outputs local for every configuration owner
+ok - unknown options, shell/custom tasks, diagnostic outputs and orchestrator caches stay local with one notice
+ok - pnpm screens package scripts independently of both Nx target representations
+ok - Nx and Lerna use root executor cwd and binaries, and retain inherited option safety
+ok - Nx and Lerna screen dependency-only targets from defaults, package and project metadata
+ok - Nx and Lerna keep hashing inputs and scriptless cache/output/option side effects local for every metadata owner
+ok - source/local-only/output/hook/config guards and unavailable fallback apply to the whole run; non-workers stay untouched
+ok - the remote command keeps the cwd and the real flags, drops the preload, and rewrites worktree paths
+ok - root and descendant paths resolve remotely with either option spelling
+ok - failed bootstrap, early exit and missing command cwd fall back locally
+ok - a completed remote run is the verdict and its exit is the exit
+ok - a Boat account with nothing left falls back to a local heavy slot, and says so
+ok - a routing record naming a Firstmate copy that is gone runs the command locally
+ok - an unknown kind and a malformed invocation refuse instead of running anything
+ok - no declaration publishes an empty record rather than refusing
+ok - comments, quoted values, an explicit empty local-only and a bare value all read
+ok - every malformed declaration refuses publication and writes no record
+ok - publication needs both absolute directories
+ok - the preload routes a real heavy Node command to Boat, and the bypass skips both
+FM_TEST_END 2026-12-04T06:39:39Z tests/fm-heavy-route.test.sh exit=0 duration_ms=164715 gate_skip=false
+FM_TEST_SUMMARY total=2 failed=0 skipped_gate=0 duration_ms=178514
+FM_TEST_SUMMARY_FAMILY family=pure-contract-unit count=2 duration_ms=178442 failed=0
+FM_TEST_SLOWEST rank=1 script=tests/fm-heavy-route.test.sh duration_ms=164715
+FM_TEST_SLOWEST rank=2 script=tests/fm-boat-test-wrapper.test.sh duration_ms=13727
+fm-test-run: wrote timing artifact: ~/.no-mistakes/evidence/01M8ZVKVEMX2DJMSYM724YMFMD/direct-consumers.json
