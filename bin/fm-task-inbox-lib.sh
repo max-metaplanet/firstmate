@@ -350,7 +350,7 @@ PERL
 # the record. Leftover .dedup.* temps from a killed compare are removed first.
 fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mode]
   local state=$1 task=$2 text=$3 delivery_mode=${4:-}
-  local dir lock rec='' status=0 hash stems stem f got_hash
+  local dir lock rec='' status=0 hash stems stem f got_hash is_fire
   dir=$(fm_task_inbox_dir "$state" "$task")
   mkdir -p "$dir/handled" || return 1
   lock="$dir/.seq.lock"
@@ -371,10 +371,17 @@ fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mod
     while IFS= read -r stem; do
       [ -n "$stem" ] || continue
       f=$(_fm_task_inbox_record_path "$dir" "$stem") || continue
+      is_fire=0
+      fm_task_inbox_is_fire_and_forget "$f" && is_fire=1
+      if [ ! -f "$f" ]; then
+        f=$(_fm_task_inbox_record_path "$dir" "$stem") || continue
+        is_fire=0
+        fm_task_inbox_is_fire_and_forget "$f" && is_fire=1
+      fi
       if [ "$delivery_mode" = fire-and-forget ]; then
-        fm_task_inbox_is_fire_and_forget "$f" || continue
-      elif fm_task_inbox_is_fire_and_forget "$f"; then
-        continue
+        [ "$is_fire" = 1 ] || continue
+      else
+        [ "$is_fire" = 0 ] || continue
       fi
       if ! got_hash=$(
         set -o pipefail
@@ -397,7 +404,9 @@ fm_task_inbox_write_idempotent() {  # <state-dir> <task-id> <text> [delivery-mod
     if [ "$status" -eq 0 ]; then
       stem=${rec##*/}
       stem=${stem%.msg}
-      printf '%s %s\n' "$hash" "$stem" >> "$dir/.body-index" || status=1
+      if ! printf '%s %s\n' "$hash" "$stem" >> "$dir/.body-index"; then
+        printf 'warning: inbox record saved at %s; body index update failed\n' "$rec" >&2 || true
+      fi
     fi
   fi
   fm_lock_release "$lock"

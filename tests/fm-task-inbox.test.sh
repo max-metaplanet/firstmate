@@ -618,6 +618,78 @@ test_idempotent_write_repairs_incomplete_index_tail() {
   pass "inbox: incomplete index tails cannot hide recovered ordinary or fire-and-forget records"
 }
 
+test_idempotent_write_succeeds_after_index_append_failure() {
+  local state result mode
+  for mode in '' fire-and-forget; do
+    state="$TMP_ROOT/idem-index-failure-${mode:-ordinary}/state"
+    mkdir -p "$state"
+    result=$(FM_STATE_OVERRIDE="$state" bash -c '
+      . "$1"
+      printf() {
+        if [ "$1" = "%s %s\n" ]; then
+          builtin printf "%s" "partial"
+          return 1
+        fi
+        builtin printf "$@"
+      }
+      fm_task_inbox_write_idempotent "$2" t1 "durable steer" "$3"
+    ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state" "$mode" 2> "$state/warning") \
+      || fail "index append failure misreported a durable record as undelivered"
+    [ "$result" = "$state/t1.inbox/001.msg" ] || fail "durable enqueue lost its record path"
+    [ "$(inbox_lib "$state" fm_task_inbox_body "$result")" = "durable steer" ] \
+      || fail "index failure lost the durable body"
+    grep -qF "body index update failed" "$state/warning" \
+      || fail "index append failure was not reported"
+    grep -qF "$result" "$state/warning" || fail "index warning omitted the durable record path"
+    result=$(inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "durable steer" "$mode") \
+      || fail "retry could not recover the missing index entry"
+    [ "$result" = "$state/t1.inbox/001.msg" ] || fail "retry duplicated a durable steer"
+    [ ! -e "$state/t1.inbox/002.msg" ] || fail "index append failure created a duplicate"
+    perl -e 'while (<>) { /\n\z/ or die "unterminated index row\n" }' \
+      "$state/t1.inbox/.body-index" || fail "recovered index contains an incomplete row"
+  done
+  pass "inbox: index append failure reports a warning while preserving successful durable enqueue and retry"
+}
+
+test_idempotent_write_ack_during_candidate_reads() {
+  local state result mode boundary
+  for mode in '' fire-and-forget; do
+    for boundary in mode body; do
+      state="$TMP_ROOT/idem-ack-read-${mode:-ordinary}-$boundary/state"
+      mkdir -p "$state"
+      inbox_lib "$state" fm_task_inbox_write_idempotent "$state" t1 "moving steer" "$mode" >/dev/null \
+        || fail "candidate read fixture write failed"
+      result=$(FM_STATE_OVERRIDE="$state" bash -c '
+        . "$1"
+        if [ "$4" = mode ]; then
+          awk() {
+            candidate=${!#}
+            case "$candidate" in
+              */t1.inbox/001.msg)
+                mv "$candidate" "${candidate%/*}/handled/" || return 1 ;;
+            esac
+            command awk "$@"
+          }
+        else
+          eval "$(declare -f fm_task_inbox_body | sed "1s/fm_task_inbox_body/_original_fm_task_inbox_body/")"
+          fm_task_inbox_body() {
+            case "$1" in
+              */t1.inbox/001.msg) mv "$1" "${1%/*}/handled/" || return 1 ;;
+            esac
+            _original_fm_task_inbox_body "$1"
+          }
+        fi
+        fm_task_inbox_write_idempotent "$2" t1 "moving steer" "$3"
+      ' _ "$ROOT/bin/fm-task-inbox-lib.sh" "$state" "$mode" "$boundary" 2> "$state/read-error") \
+        || fail "enqueue failed during $boundary read acknowledgement"
+      [ "$result" = "$state/t1.inbox/handled/001.msg" ] \
+        || fail "$boundary read acknowledgement hid the existing record: $result"
+      [ ! -e "$state/t1.inbox/002.msg" ] || fail "$boundary read acknowledgement duplicated a steer"
+    done
+  done
+  pass "inbox: mode and body reads follow acknowledgements without duplicating either delivery mode"
+}
+
 # Prior full-directory scan, kept as the oracle for the bounded enqueue.
 # It is the pre-change body compare, not a second production implementation.
 oracle_scan_idempotent() {  # <state-dir> <task-id> <text> [delivery-mode]
@@ -1568,6 +1640,8 @@ test_idempotent_write_dedups_exact_body
 test_idempotent_write_follows_concurrent_ack
 test_idempotent_write_ack_before_root_check
 test_idempotent_write_repairs_incomplete_index_tail
+test_idempotent_write_succeeds_after_index_append_failure
+test_idempotent_write_ack_during_candidate_reads
 test_idempotent_write_matches_prior_scan
 test_idempotent_write_bounds_large_handled_dir
 test_handled_mv_dedups_by_sequence
