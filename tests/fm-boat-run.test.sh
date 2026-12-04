@@ -28,6 +28,36 @@ repo = Path(sys.argv[1])
 base = Path(os.environ['CASE_ROOT'])
 fixture = repo / 'tests/fixtures/boat-cli.py'
 
+def oldest_python3():
+    found = shutil.which('python3.9')
+    if found:
+        return found
+    for minor in range(9, 40):
+        path = shutil.which('python3.%d' % minor)
+        if path:
+            return path
+    return sys.executable
+
+import_probe = subprocess.run(
+    [oldest_python3(), '-c',
+     'import importlib.util, sys\n'
+     'from decimal import Decimal\n'
+     'from pathlib import Path\n'
+     'spec = importlib.util.spec_from_file_location("fm_boat_run", sys.argv[1])\n'
+     'module = importlib.util.module_from_spec(spec)\n'
+     'sys.modules[spec.name] = module\n'
+     'spec.loader.exec_module(module)\n'
+     'plain = module.Account(Path("/no/such/boat-key"))\n'
+     'assert plain.paid_daily_usd is None and plain.types == ("default",)\n'
+     'priced = module.Account(Path("/no/such/boat-key"), paid_daily_usd=Decimal("1.25"))\n'
+     'assert priced.paid_daily_usd == Decimal("1.25")\n'
+     'print(sys.version.split()[0])\n',
+     str(repo / 'bin/fm-boat-run.py')],
+    capture_output=True, text=True)
+assert import_probe.returncode == 0, import_probe.stderr
+print('ok - boat adapter imports and builds unpaid and priced accounts on '
+      + import_probe.stdout.strip())
+
 def git(root, *args):
     return subprocess.run(['git', '-C', str(root), *args], check=True,
                           capture_output=True)
