@@ -9,6 +9,7 @@ import fcntl
 import hashlib
 import io
 import json
+import math
 import os
 import re
 import shlex
@@ -22,6 +23,7 @@ import tempfile
 import time
 import uuid
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
@@ -1045,6 +1047,7 @@ class Account:
     environment: str = ''
     cleanup_confirmation: str = 'deletion'
     types: tuple[str, ...] = ('default',)
+    paid_daily_usd: Decimal | None = None
 
     def daily_path(self, state):
         if self.key_file == default_key_file():
@@ -1071,13 +1074,20 @@ def accounts(home):
             options = {}
             for field in fields[1:]:
                 name, value = field.split('=', 1)
-                if name not in ('live_cap', 'pending_cap', 'daily_cap',
+                if name not in ('live_cap', 'pending_cap', 'daily_cap', 'paid_daily_usd',
                                 'environment', 'cleanup_confirmation', 'types') or name in options:
                     raise ValueError('invalid cap field')
                 if name.endswith('_cap'):
                     value = int(value)
                     if value < 1:
                         raise ValueError('invalid cap')
+                elif name == 'paid_daily_usd':
+                    try:
+                        value = Decimal(value)
+                    except InvalidOperation:
+                        raise ValueError('invalid paid daily cap') from None
+                    if not value.is_finite() or value <= 0:
+                        raise ValueError('invalid paid daily cap')
                 elif name == 'types':
                     value = tuple(value.split(','))
                     if len(set(value)) != len(value) or any(t not in MACHINE_TYPES for t in value):
@@ -1497,6 +1507,29 @@ class Upstash:
         save(record, job)
 
 
+def recorded_paid_usd(daily, today):
+    if daily.get('date') != today or 'paid_usd' not in daily:
+        return Decimal(0)
+    raw = daily['paid_usd']
+    if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+        raise Failure('invalid recorded paid spend', 69)
+    try:
+        paid = Decimal(str(raw))
+    except InvalidOperation:
+        raise Failure('invalid recorded paid spend', 69) from None
+    if not paid.is_finite() or paid < 0:
+        raise Failure('invalid recorded paid spend', 69)
+    return paid
+
+
+def payable_start_price(raw):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    if not math.isfinite(raw) or raw <= 0:
+        return None
+    return Decimal(str(raw))
+
+
 def admit(boats, job, record):
     state = boats[0].state
     with lock(state / 'admission.lock'):
@@ -1515,25 +1548,36 @@ def admit(boats, job, record):
                 live = boat.listing()
                 if len(live) >= account.live_cap:
                     raise Failure('Boat live cap reached', 75)
-                if limits.get('canStart') is False or limits.get('nextStartDollars', 0) != 0:
+                if limits.get('canStart') is False:
+                    raise Failure('Boat cannot start within the included budget', 75)
+                price = payable_start_price(limits.get('nextStartDollars', 0))
+                if price is not None and account.paid_daily_usd is None:
+                    raise Failure('Boat cannot start within the included budget', 75)
+                if price is None and limits.get('nextStartDollars', 0) != 0:
                     raise Failure('Boat cannot start within the included budget', 75)
                 starts = limits.get('starts', {})
                 for window in ('minute', 'hour', 'day'):
                     remaining = starts.get(window, {}).get('remaining')
                     if not isinstance(remaining, int):
                         raise Failure('Boat start budget unavailable', 69)
+                    if price is not None and window == 'day':
+                        continue
                     if remaining < 1:
                         raise Failure('Boat ' + window + ' start cap reached', 75)
                 daily_path = account.daily_path(state)
                 today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
                 daily = json.loads(daily_path.read_text()) if daily_path.exists() else {}
                 used = daily.get('attempts', 0) if daily.get('date') == today else 0
+                paid = recorded_paid_usd(daily, today)
+                if price is not None and paid + price > account.paid_daily_usd:
+                    raise Failure('paid daily cap reached', 75)
                 if used >= account.daily_cap:
                     raise Failure('local daily start cap reached', 75)
             except Failure as exc:
                 failures.append(Failure(str(exc), 69 if exc.code != 75 else 75))
                 continue
-            save(daily_path, {'date': today, 'attempts': used + 1})
+            save(daily_path, {'date': today, 'attempts': used + 1,
+                              'paid_usd': format(paid if price is None else paid + price, 'f')})
             job.update(create_started=True, account_key_file=str(account.key_file),
                        cleanup_confirmation=account.cleanup_confirmation,
                        environment=account.environment,

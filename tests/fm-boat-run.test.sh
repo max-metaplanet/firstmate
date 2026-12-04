@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import random
+from decimal import Decimal
 import runpy
 from pathlib import Path
 import signal
@@ -1997,6 +1998,244 @@ assert json.loads(second_daily.read_text())['attempts'] == 170
 assert launch(p, env, options=('--output', str(p / 'no-slot'))).returncode == 75
 print('ok - default daily counter is preserved and second account has its own configured daily cap')
 
+def configure_paid(p, env, cap=None):
+    key = Path(env['HOME']) / '.config/boat/api-key'
+    config = p / 'home/config/boat-keys'
+    config.parent.mkdir(exist_ok=True)
+    line = shlex.quote(str(key))
+    if cap is not None:
+        line += ' paid_daily_usd=' + cap
+    config.write_text(line + '\n')
+    return config
+
+def paid_fixture(day=0, price='0.03', minute=10, hour=10, **extra):
+    body = dict(minute_remaining=minute, hour_remaining=hour, day_remaining=day,
+                nextStartDollars=float(Decimal(price)), **extra)
+    return body
+
+def paid_record(state):
+    path = state / 'daily.json'
+    if not path.exists():
+        return None
+    return json.loads(path.read_text())
+
+help_text = subprocess.run(['bash', str(repo / 'bin/fm-boat-run.sh'), '--help'],
+                           capture_output=True, text=True, timeout=10)
+assert help_text.returncode == 0, help_text.stderr
+assert 'paid_daily_usd' in help_text.stdout
+assert 'paid daily cap reached' in help_text.stdout
+print('ok - Boat help names the paid daily cap and its refusal')
+
+p, state, env = case('paid-absent', paid_fixture(day=0, price='0.03'))
+r = launch(p, env)
+assert r.returncode == 75, r.stderr
+assert result(p)['kind'] == 'unavailable'
+assert result(p)['error'] == 'Boat cannot start within the included budget'
+assert 'new' not in calls(state)
+assert paid_record(state) is None
+print('ok - a missing paid_daily_usd still refuses a priced start')
+
+p, state, env = case('paid-under-cap', paid_fixture(day=0, price='0.03'))
+configure_paid(p, env, '5')
+r = launch(p, env)
+assert r.returncode == 0, r.stderr
+assert result(p)['kind'] == 'completed'
+recorded = paid_record(state)
+assert recorded['date'] == datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+assert recorded['attempts'] == 1
+assert recorded['paid_usd'] == '0.03'
+assert calls(state).count('new') == 1
+empty(state)
+print('ok - a priced start under the cap skips only the exhausted day window and records spend')
+
+p, state, env = case('paid-exact-cap', paid_fixture(day=0, price='0.06'))
+configure_paid(p, env, '0.06')
+assert launch(p, env).returncode == 0
+assert paid_record(state)['paid_usd'] == '0.06'
+(state / 'fixture.json').write_text(json.dumps(paid_fixture(day=0, price='0.03')))
+before = (state / 'daily.json').read_text()
+r = launch(p, env, options=('--output', str(p / 'over')))
+assert r.returncode == 75, r.stderr
+over = json.loads((p / 'over/result.json').read_text())
+assert over['kind'] == 'unavailable' and over['error'] == 'paid daily cap reached'
+assert b'paid daily cap reached' in r.stderr
+assert (state / 'daily.json').read_text() == before
+assert calls(state).count('new') == 1
+empty(state)
+print('ok - spend equal to the cap is allowed and the next priced start names paid daily cap reached')
+
+for window, settings in (
+        ('minute', paid_fixture(day=0, minute=0)),
+        ('hour', paid_fixture(day=0, hour=0))):
+    p, state, env = case('paid-' + window + '-still-applies', settings)
+    configure_paid(p, env, '5')
+    r = launch(p, env)
+    assert r.returncode == 75, (window, r.stderr)
+    assert result(p)['error'] == 'Boat ' + window + ' start cap reached'
+    assert paid_record(state) is None
+    assert 'new' not in calls(state)
+print('ok - minute and hour windows still refuse a start the paid cap would allow')
+
+p, state, env = case('paid-free-day-still-applies', paid_fixture(day=0, price='0'))
+configure_paid(p, env, '5')
+r = launch(p, env)
+assert r.returncode == 75, r.stderr
+assert result(p)['error'] == 'Boat day start cap reached'
+assert paid_record(state) is None
+print('ok - an included start still stops when the day window is exhausted')
+
+p, state, env = case('paid-disabled', paid_fixture(day=0, price='0.03', canStart=False))
+configure_paid(p, env, '5')
+r = launch(p, env)
+assert r.returncode == 75, r.stderr
+assert result(p)['error'] == 'Boat cannot start within the included budget'
+assert paid_record(state) is None
+assert 'new' not in calls(state)
+print('ok - canStart false still refuses before any paid spend is recorded')
+
+p, state, env = case('paid-yesterday', paid_fixture(day=0, price='0.03'))
+configure_paid(p, env, '0.03')
+yesterday = (datetime.datetime.now(datetime.timezone.utc).date() -
+             datetime.timedelta(days=1)).isoformat()
+(state / 'daily.json').write_text(json.dumps({'date': yesterday, 'attempts': 74, 'paid_usd': '0.03'}))
+assert launch(p, env).returncode == 0
+today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+assert paid_record(state) == {'date': today, 'attempts': 1, 'paid_usd': '0.03'}
+empty(state)
+print('ok - paid spend from an earlier UTC day does not count against today')
+
+p, state, env = case('paid-preserves-free', paid_fixture(day=10, price='0.03'))
+configure_paid(p, env, '5')
+assert launch(p, env).returncode == 0
+(state / 'fixture.json').write_text(json.dumps(paid_fixture(day=10, price='0')))
+assert launch(p, env, options=('--output', str(p / 'free'))).returncode == 0
+assert paid_record(state)['paid_usd'] == '0.03'
+assert paid_record(state)['attempts'] == 2
+empty(state)
+print('ok - an included start keeps the paid spend already recorded today')
+
+p, state, env = case('paid-lost-create', paid_fixture(day=0, price='0.03', lost_create=True))
+configure_paid(p, env, '0.03')
+r = launch(p, env)
+assert r.returncode == 69, r.stderr
+assert paid_record(state)['paid_usd'] == '0.03'
+assert paid_record(state)['attempts'] == 1
+(state / 'fixture.json').write_text(json.dumps(paid_fixture(day=0, price='0.03')))
+r = launch(p, env, options=('--output', str(p / 'after-loss')))
+assert r.returncode == 75, r.stderr
+assert json.loads((p / 'after-loss/result.json').read_text())['error'] == 'paid daily cap reached'
+assert paid_record(state)['paid_usd'] == '0.03'
+print('ok - a lost create keeps the paid spend and the next start stops at the cap')
+
+p, state, env = case('paid-local-daily-still-applies', paid_fixture(day=10, price='0.03'))
+configure_paid(p, env, '5')
+config = p / 'home/config/boat-keys'
+config.write_text(config.read_text().strip() + ' daily_cap=1\n')
+assert launch(p, env).returncode == 0
+assert paid_record(state)['attempts'] == 1
+(state / 'fixture.json').write_text(json.dumps(paid_fixture(day=10, price='0.03')))
+r = launch(p, env, options=('--output', str(p / 'local-full')))
+assert r.returncode == 75, r.stderr
+assert json.loads((p / 'local-full/result.json').read_text())['error'] == 'local daily start cap reached'
+assert paid_record(state)['paid_usd'] == '0.03'
+empty(state)
+print('ok - the local daily start cap still applies while paid budget remains')
+
+p, state, env = case('paid-corrupt-record', paid_fixture(day=10, price='0.03'))
+configure_paid(p, env, '5')
+today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+(state / 'daily.json').write_text(json.dumps({'date': today, 'attempts': 1, 'paid_usd': 'nope'}))
+before = (state / 'daily.json').read_text()
+r = launch(p, env)
+assert r.returncode == 69, r.stderr
+assert result(p)['error'] == 'invalid recorded paid spend'
+assert (state / 'daily.json').read_text() == before
+assert 'new' not in calls(state)
+print('ok - a corrupt paid spend record refuses the start and stays unchanged')
+
+seed = 20261203
+rng = random.Random(seed)
+cap = Decimal('1.00')
+prices = ['0', '0.03', '0.05', '0.07', '0.10', '0.25', '0.50']
+windows = ('clear', 'minute', 'hour', 'day')
+p, state, env = case('paid-model')
+configure_paid(p, env, format(cap, 'f'))
+expected = Decimal(0)
+admitted = 0
+for step in range(16):
+    window = rng.choice(windows)
+    price = Decimal(rng.choice(prices))
+    (state / 'fixture.json').write_text(json.dumps(paid_fixture(
+        day=0 if window == 'day' else 10,
+        price=format(price, 'f'),
+        minute=0 if window == 'minute' else 10,
+        hour=0 if window == 'hour' else 10)))
+    before = (state / 'daily.json').read_text() if (state / 'daily.json').exists() else None
+    output = p / ('model-' + str(step))
+    r = launch(p, env, options=('--output', str(output)))
+    detail = (seed, step, window, format(price, 'f'), format(expected, 'f'), r.returncode, r.stderr)
+    blocked = (window in ('minute', 'hour') or (window == 'day' and price == 0)
+               or (price > 0 and expected + price > cap))
+    if blocked:
+        assert r.returncode == 75, detail
+        body = json.loads((output / 'result.json').read_text())
+        if window == 'minute':
+            assert body['error'] == 'Boat minute start cap reached', detail
+        elif window == 'hour':
+            assert body['error'] == 'Boat hour start cap reached', detail
+        elif price == 0:
+            assert body['error'] == 'Boat day start cap reached', detail
+        else:
+            assert body['error'] == 'paid daily cap reached', detail
+        after = (state / 'daily.json').read_text() if (state / 'daily.json').exists() else None
+        assert after == before, detail
+    else:
+        assert r.returncode == 0, detail
+        expected += price
+        admitted += 1
+        body = paid_record(state)
+        assert Decimal(body['paid_usd']) == expected, detail
+        assert body['attempts'] == admitted, detail
+        assert Decimal(body['paid_usd']) <= cap, detail
+print('ok - randomized admission keeps paid spend conserved and inside the cap (seed %s)' % seed)
+
+p, state, env = case('paid-absent-model')
+rng = random.Random(seed)
+expected_attempts = 0
+for step in range(8):
+    window = rng.choice(windows)
+    price = Decimal(rng.choice(prices))
+    (state / 'fixture.json').write_text(json.dumps(paid_fixture(
+        day=0 if window == 'day' else 10,
+        price=format(price, 'f'),
+        minute=0 if window == 'minute' else 10,
+        hour=0 if window == 'hour' else 10)))
+    before = (state / 'daily.json').read_text() if (state / 'daily.json').exists() else None
+    output = p / ('absent-' + str(step))
+    r = launch(p, env, options=('--output', str(output)))
+    detail = (seed, step, window, format(price, 'f'), r.returncode, r.stderr)
+    priced = price > 0
+    blocked = priced or window in ('minute', 'hour', 'day')
+    if blocked:
+        assert r.returncode == 75, detail
+        body = json.loads((output / 'result.json').read_text())
+        if priced:
+            assert body['error'] == 'Boat cannot start within the included budget', detail
+        elif window == 'minute':
+            assert body['error'] == 'Boat minute start cap reached', detail
+        elif window == 'hour':
+            assert body['error'] == 'Boat hour start cap reached', detail
+        else:
+            assert body['error'] == 'Boat day start cap reached', detail
+        after = (state / 'daily.json').read_text() if (state / 'daily.json').exists() else None
+        assert after == before, detail
+    else:
+        assert r.returncode == 0, detail
+        expected_attempts += 1
+        assert paid_record(state)['attempts'] == expected_attempts, detail
+        assert paid_record(state)['paid_usd'] == '0', detail
+print('ok - without paid_daily_usd a randomized sequence never admits a priced start (seed %s)' % seed)
+
 for name, settings in [('owned-reap', {'delete_failed': True}),
                         ('owned-lost-create', {'lost_create': True})]:
     p, state, other, env, key1, key2, config = multi(name, {'remaining': 0}, settings)
@@ -2053,6 +2292,13 @@ for index, text in enumerate(['', 'relative/path', '~/.config/boat/api-key live_
                               '~/.config/boat/api-key types=default,default',
                               '~/.config/boat/api-key types=default types=large',
                               '~/.config/boat/api-key live_cap=3 live_cap=4',
+                              '~/.config/boat/api-key paid_daily_usd=0',
+                              '~/.config/boat/api-key paid_daily_usd=-1',
+                              '~/.config/boat/api-key paid_daily_usd=abc',
+                              '~/.config/boat/api-key paid_daily_usd=',
+                              '~/.config/boat/api-key paid_daily_usd=NaN',
+                              '~/.config/boat/api-key paid_daily_usd=inf',
+                              '~/.config/boat/api-key paid_daily_usd=1 paid_daily_usd=2',
                               '~/.config/boat/api-key\n~/.config/boat/api-key', '"unterminated']):
     p, state, other, env, key1, key2, config = multi('invalid-config-' + str(index))
     config.write_text(text)
