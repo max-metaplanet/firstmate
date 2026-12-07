@@ -73,7 +73,7 @@ fm_chrome_bridge_install_shim() {
   fm_chrome_bridge_session_valid "$session" || return 1
   [ -n "$dir" ] || return 1
   mkdir -p -- "$dir" || return 1
-  chmod 700 -- "$dir" || return 1
+  chmod -- 700 "$dir" || return 1
   abs=$(CDPATH='' cd -- "$dir" && pwd -P) || return 1
   tool=$abs/chrome-devtools-axi
   resolver=$(declare -f fm_chrome_bridge_executable) || return 1
@@ -86,7 +86,7 @@ $resolver
 tool=\$(fm_chrome_bridge_executable) || exit 127
 exec "\$tool" "\$@"
 EOF
-  chmod 700 -- "$tool" || return 1
+  chmod -- 700 "$tool" || return 1
 }
 
 # fm_chrome_bridge_stop <home> <task-id>

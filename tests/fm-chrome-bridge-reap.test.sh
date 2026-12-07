@@ -421,6 +421,57 @@ test_failed_child_cleanup_cancels_backlog_replay() {
   pass "child endpoint failure cancels its pending close before bridge cleanup"
 }
 
+test_shim_install_puts_the_mode_after_end_of_options() {
+  local home session dir standin real log abs rc mode_dir mode_tool seen
+  home="$TMP_ROOT/chmod-order-home"
+  mkdir -p "$home"
+  session=$(fm_chrome_bridge_session_name "$home" task-x1) \
+    || fail "chmod-order session naming failed"
+  dir="$TMP_ROOT/chmod-order-shim"
+  standin="$TMP_ROOT/macos-chmod"
+  log="$TMP_ROOT/chmod-order-argv.log"
+  mkdir -p "$standin"
+  real=$(command -v chmod) || fail "chmod-order: no chmod on PATH"
+  cat > "$standin/chmod" <<'SH'
+#!/bin/sh
+log=${FM_CHMOD_ARGV_LOG:?}
+real=${FM_REAL_CHMOD:?}
+printf '%s\n' "$*" >> "$log"
+# macOS /bin/chmod accepts "--" only before the mode. After the mode, "--" is a path.
+if [ "${1-}" = "--" ]; then
+  shift
+  exec "$real" "$@"
+fi
+if [ "${2-}" = "--" ]; then
+  printf '%s\n' 'chmod: --: No such file or directory' >&2
+  exit 1
+fi
+printf '%s\n' 'chmod: refusing an invocation that is not "-- <mode> <path>"' >&2
+exit 1
+SH
+  chmod +x "$standin/chmod"
+  : > "$log"
+  set +e
+  FM_CHMOD_ARGV_LOG="$log" FM_REAL_CHMOD="$real" PATH="$standin:$PATH" \
+    fm_chrome_bridge_install_shim "$dir" "$session" \
+    >"$TMP_ROOT/chmod-order.out" 2>"$TMP_ROOT/chmod-order.err"
+  rc=$?
+  set -e
+  expect_code 0 "$rc" \
+    "shim install must succeed when chmod rejects a mode before -- ($(cat "$TMP_ROOT/chmod-order.err"); argv=$(cat "$log"))"
+  abs=$(CDPATH='' cd -- "$dir" && pwd -P) || fail "chmod-order: shim dir disappeared"
+  mode_dir=$(stat -c %a "$abs" 2>/dev/null || stat -f %Lp "$abs")
+  mode_tool=$(stat -c %a "$abs/chrome-devtools-axi" 2>/dev/null || stat -f %Lp "$abs/chrome-devtools-axi")
+  [ "$mode_dir" = 700 ] || fail "shim directory mode is $mode_dir, want 700"
+  [ "$mode_tool" = 700 ] || fail "shim mode is $mode_tool, want 700"
+  seen=$(cat "$log")
+  assert_equals "-- 700 $abs
+-- 700 $abs/chrome-devtools-axi" "$seen" \
+    "shim install must invoke chmod with end-of-options before mode 700"
+  pass "shim install puts chmod's end-of-options before mode 700"
+}
+
+test_shim_install_puts_the_mode_after_end_of_options
 test_session_name_is_stable_and_not_the_shared_default
 test_shim_forces_the_session_over_a_command_prefix
 test_teardown_stops_only_this_task_bridge
