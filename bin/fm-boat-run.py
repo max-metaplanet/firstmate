@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Boat adapter implementation. Public contract: fm-boat-run.sh --help."""
 
+from __future__ import annotations
+
 import argparse
 import base64
 import contextlib
