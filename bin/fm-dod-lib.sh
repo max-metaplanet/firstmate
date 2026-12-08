@@ -804,6 +804,7 @@ If such a hook would run, bypass it for that command only with `git -c core.hook
 Where this delivery path authorizes you to push a branch that forge CI runs on, finish local iteration and push ONCE per task when ready; no-mistakes owns its push, and local-only never pushes.
 A Gerrit `gerrit-axi publish` patch set or an external-review re-upload made to correct the work before reporting done is not a second push and is not reported as blocked, because no forge CI runs on it.
 PR CI is the full regression gate for PR delivery; keep CI spend down and never trigger extra CI reruns yourself, including failed-job reruns or manual workflow dispatches.
+Never treat a ci_rerun result as proof a failed check reran; when a rerun is authorized, rerun the failed run by ID with `gh run rerun <id> --failed` and read back that same run's attempt and conclusion before reporting a check fixed.
 The pipeline still owns its configured test step, repair loop, and `ci.rerun_transient`.
 EOF
   # The heavy-slot rule names an absolute helper, so it is appended rather than
