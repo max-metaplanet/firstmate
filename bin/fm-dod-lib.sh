@@ -799,8 +799,11 @@ Edit it with \`tea pulls edit <number> --repo <owner>/<repo> --title '<the corre
   fi
   IFS= read -r -d '' local_scope <<'EOF' || true
 Run locally only the tests for what you changed, plus affected lint and formatting checks.
-Never run or wait on full-suite local hooks (including Husky pre-commit/pre-push suites) or a full monorepo test run.
-If such a hook would run, bypass it for that command only with `git -c core.hooksPath=/dev/null commit ...` or an authorized `git -c core.hooksPath=/dev/null push ...`; never disable hooks globally or bypass the no-mistakes gate.
+Do not start a full monorepo test run separately; required project hooks still run.
+Before committing or an authorized push, ensure the project's hooks are installed in your isolated checkout using its documented install step (for example, `pnpm install` / Husky prepare, or its documented `core.hooksPath` pointing at the repository's own hooks directory), and let them run.
+Preserve Firstmate's hook wrappers, which chain the project's hooks, and never replace them to install project hooks.
+Never bypass project hooks with `core.hooksPath=/dev/null`, `--no-verify`, `HUSKY=0`, or an equivalent override, and never bypass the no-mistakes gate.
+If a hook hangs, needs interactive input, or conflicts with the no-mistakes gate, use the project's documented noninteractive or offloaded check path that preserves its required checks; if none exists, report the hook and reason as blocked instead of disabling it.
 Where this delivery path authorizes you to push a branch that forge CI runs on, finish local iteration and push ONCE per task when ready; no-mistakes owns its push, and local-only never pushes.
 A Gerrit `gerrit-axi publish` patch set or an external-review re-upload made to correct the work before reporting done is not a second push and is not reported as blocked, because no forge CI runs on it.
 PR CI is the full regression gate for PR delivery; keep CI spend down and never trigger extra CI reruns yourself, including failed-job reruns or manual workflow dispatches.

@@ -543,6 +543,9 @@ def safe_allowlisted(name, data):
 
 
 def git(root, *args, input=None):
+    # Snapshot screening and object packaging must not execute project code via
+    # hooks (including reference-transaction hooks on temporary update-ref).
+    # This internal helper never commits or pushes worker changes.
     # No user Git aliases, hooks or inherited repository selection.
     env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
     env.update(GIT_NO_LAZY_FETCH='1', GIT_TERMINAL_PROMPT='0')
