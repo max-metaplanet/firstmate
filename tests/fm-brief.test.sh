@@ -558,11 +558,18 @@ test_ci_cost_discipline() {
         || fail "$mode/$forge: scaffold failed"
       brief="$home/data/cost-$mode-$forge/brief.md"
       assert_grep 'Run locally only the tests for what you changed' "$brief" "$mode/$forge: local tests must cover changed behavior"
-      assert_grep 'Never run or wait on full-suite local hooks (including Husky pre-commit/pre-push suites) or a full monorepo test run' \
-        "$brief" "$mode/$forge: broad local suites must be forbidden"
-      assert_grep 'git -c core.hooksPath=/dev/null commit ...' "$brief" "$mode/$forge: missing command-scoped commit hook bypass"
-      assert_grep "authorized \`git -c core.hooksPath=/dev/null push ...\`" "$brief" "$mode/$forge: missing command-scoped authorized push hook bypass"
-      assert_grep 'never disable hooks globally or bypass the no-mistakes gate' "$brief" "$mode/$forge: hook bypass must preserve the pipeline"
+      assert_grep "ensure the project's hooks are installed in your isolated checkout using its documented install step" \
+        "$brief" "$mode/$forge: workers must install project hooks"
+      assert_grep 'and let them run' "$brief" "$mode/$forge: installed hooks must run"
+      assert_grep "Preserve Firstmate's hook wrappers" "$brief" "$mode/$forge: installation must preserve chaining"
+      assert_grep 'Never bypass project hooks' "$brief" "$mode/$forge: project hook bypass must be forbidden"
+      assert_grep 'never bypass the no-mistakes gate' "$brief" "$mode/$forge: pipeline must remain authoritative"
+      assert_grep "use the project's documented noninteractive or offloaded check path that preserves its required checks" \
+        "$brief" "$mode/$forge: heavy or interactive hooks need a supported path"
+      assert_grep 'report the hook and reason as blocked instead of disabling it' \
+        "$brief" "$mode/$forge: unsupported hooks must fail closed"
+      assert_no_grep 'bypass it for that command only' "$brief" "$mode/$forge: old bypass instruction survived"
+      assert_no_grep 'Never run or wait on full-suite local hooks' "$brief" "$mode/$forge: required hooks must be allowed"
       assert_grep 'push ONCE per task when ready; no-mistakes owns its push, and local-only never pushes' \
         "$brief" "$mode/$forge: publication limits must respect delivery ownership"
       assert_grep 'push a branch that forge CI runs on' "$brief" "$mode/$forge: push-once must be scoped to forge-CI pushes"
