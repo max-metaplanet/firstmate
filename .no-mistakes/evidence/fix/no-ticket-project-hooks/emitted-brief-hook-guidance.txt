@@ -1,0 +1,78 @@
+=== [head] direct-PR/none rc=0
+107:Do not start a full monorepo test run separately; required project hooks still run.
+108:Before committing or an authorized push, ensure the project's hooks are installed in your isolated checkout using its documented install step (for example, `pnpm install` / Husky prepare, or its documented `core.hooksPath` pointing at the repository's own hooks directory), and let them run.
+109:Preserve Firstmate's hook wrappers, which chain the project's hooks, and never replace them to install project hooks.
+110:Never bypass project hooks with `core.hooksPath=/dev/null`, `--no-verify`, `HUSKY=0`, or an equivalent override, and never bypass the no-mistakes gate.
+111:If a hook hangs, needs interactive input, or conflicts with the no-mistakes gate, use the project's documented noninteractive or offloaded check path that preserves its required checks; if none exists, report the hook and reason as blocked instead of disabling it.
+=== [head] direct-PR/github rc=1
+no brief
+error: fm-brief.sh --forge: unknown forge 'github' (expected none, gerrit, forgejo, or external)
+=== [head] direct-PR/forgejo rc=0
+107:Do not start a full monorepo test run separately; required project hooks still run.
+108:Before committing or an authorized push, ensure the project's hooks are installed in your isolated checkout using its documented install step (for example, `pnpm install` / Husky prepare, or its documented `core.hooksPath` pointing at the repository's own hooks directory), and let them run.
+109:Preserve Firstmate's hook wrappers, which chain the project's hooks, and never replace them to install project hooks.
+110:Never bypass project hooks with `core.hooksPath=/dev/null`, `--no-verify`, `HUSKY=0`, or an equivalent override, and never bypass the no-mistakes gate.
+111:If a hook hangs, needs interactive input, or conflicts with the no-mistakes gate, use the project's documented noninteractive or offloaded check path that preserves its required checks; if none exists, report the hook and reason as blocked instead of disabling it.
+=== [head] direct-PR/gerrit rc=0
+107:Do not start a full monorepo test run separately; required project hooks still run.
+108:Before committing or an authorized push, ensure the project's hooks are installed in your isolated checkout using its documented install step (for example, `pnpm install` / Husky prepare, or its documented `core.hooksPath` pointing at the repository's own hooks directory), and let them run.
+109:Preserve Firstmate's hook wrappers, which chain the project's hooks, and never replace them to install project hooks.
+110:Never bypass project hooks with `core.hooksPath=/dev/null`, `--no-verify`, `HUSKY=0`, or an equivalent override, and never bypass the no-mistakes gate.
+111:If a hook hangs, needs interactive input, or conflicts with the no-mistakes gate, use the project's documented noninteractive or offloaded check path that preserves its required checks; if none exists, report the hook and reason as blocked instead of disabling it.
+=== [head] direct-PR/external rc=0
+107:Do not start a full monorepo test run separately; required project hooks still run.
+108:Before committing or an authorized push, ensure the project's hooks are installed in your isolated checkout using its documented install step (for example, `pnpm install` / Husky prepare, or its documented `core.hooksPath` pointing at the repository's own hooks directory), and let them run.
+109:Preserve Firstmate's hook wrappers, which chain the project's hooks, and never replace them to install project hooks.
+110:Never bypass project hooks with `core.hooksPath=/dev/null`, `--no-verify`, `HUSKY=0`, or an equivalent override, and never bypass the no-mistakes gate.
+111:If a hook hangs, needs interactive input, or conflicts with the no-mistakes gate, use the project's documented noninteractive or offloaded check path that preserves its required checks; if none exists, report the hook and reason as blocked instead of disabling it.
+=== [head] no-mistakes/none rc=0
+110:Do not start a full monorepo test run separately; required project hooks still run.
+111:Before committing or an authorized push, ensure the project's hooks are installed in your isolated checkout using its documented install step (for example, `pnpm install` / Husky prepare, or its documented `core.hooksPath` pointing at the repository's own hooks directory), and let them run.
+112:Preserve Firstmate's hook wrappers, which chain the project's hooks, and never replace them to install project hooks.
+113:Never bypass project hooks with `core.hooksPath=/dev/null`, `--no-verify`, `HUSKY=0`, or an equivalent override, and never bypass the no-mistakes gate.
+114:If a hook hangs, needs interactive input, or conflicts with the no-mistakes gate, use the project's documented noninteractive or offloaded check path that preserves its required checks; if none exists, report the hook and reason as blocked instead of disabling it.
+=== [head] no-mistakes/forgejo rc=0
+110:Do not start a full monorepo test run separately; required project hooks still run.
+111:Before committing or an authorized push, ensure the project's hooks are installed in your isolated checkout using its documented install step (for example, `pnpm install` / Husky prepare, or its documented `core.hooksPath` pointing at the repository's own hooks directory), and let them run.
+112:Preserve Firstmate's hook wrappers, which chain the project's hooks, and never replace them to install project hooks.
+113:Never bypass project hooks with `core.hooksPath=/dev/null`, `--no-verify`, `HUSKY=0`, or an equivalent override, and never bypass the no-mistakes gate.
+114:If a hook hangs, needs interactive input, or conflicts with the no-mistakes gate, use the project's documented noninteractive or offloaded check path that preserves its required checks; if none exists, report the hook and reason as blocked instead of disabling it.
+=== [head] no-mistakes/gerrit rc=0
+110:Do not start a full monorepo test run separately; required project hooks still run.
+111:Before committing or an authorized push, ensure the project's hooks are installed in your isolated checkout using its documented install step (for example, `pnpm install` / Husky prepare, or its documented `core.hooksPath` pointing at the repository's own hooks directory), and let them run.
+112:Preserve Firstmate's hook wrappers, which chain the project's hooks, and never replace them to install project hooks.
+113:Never bypass project hooks with `core.hooksPath=/dev/null`, `--no-verify`, `HUSKY=0`, or an equivalent override, and never bypass the no-mistakes gate.
+114:If a hook hangs, needs interactive input, or conflicts with the no-mistakes gate, use the project's documented noninteractive or offloaded check path that preserves its required checks; if none exists, report the hook and reason as blocked instead of disabling it.
+=== [head] local-only/none rc=0
+107:Do not start a full monorepo test run separately; required project hooks still run.
+108:Before committing or an authorized push, ensure the project's hooks are installed in your isolated checkout using its documented install step (for example, `pnpm install` / Husky prepare, or its documented `core.hooksPath` pointing at the repository's own hooks directory), and let them run.
+109:Preserve Firstmate's hook wrappers, which chain the project's hooks, and never replace them to install project hooks.
+110:Never bypass project hooks with `core.hooksPath=/dev/null`, `--no-verify`, `HUSKY=0`, or an equivalent override, and never bypass the no-mistakes gate.
+111:If a hook hangs, needs interactive input, or conflicts with the no-mistakes gate, use the project's documented noninteractive or offloaded check path that preserves its required checks; if none exists, report the hook and reason as blocked instead of disabling it.
+=== [base] direct-PR/none rc=0
+107:Never run or wait on full-suite local hooks (including Husky pre-commit/pre-push suites) or a full monorepo test run.
+108:If such a hook would run, bypass it for that command only with `git -c core.hooksPath=/dev/null commit ...` or an authorized `git -c core.hooksPath=/dev/null push ...`; never disable hooks globally or bypass the no-mistakes gate.
+=== [base] direct-PR/github rc=1
+no brief
+error: fm-brief.sh --forge: unknown forge 'github' (expected none, gerrit, forgejo, or external)
+=== [base] direct-PR/forgejo rc=0
+107:Never run or wait on full-suite local hooks (including Husky pre-commit/pre-push suites) or a full monorepo test run.
+108:If such a hook would run, bypass it for that command only with `git -c core.hooksPath=/dev/null commit ...` or an authorized `git -c core.hooksPath=/dev/null push ...`; never disable hooks globally or bypass the no-mistakes gate.
+=== [base] direct-PR/gerrit rc=0
+107:Never run or wait on full-suite local hooks (including Husky pre-commit/pre-push suites) or a full monorepo test run.
+108:If such a hook would run, bypass it for that command only with `git -c core.hooksPath=/dev/null commit ...` or an authorized `git -c core.hooksPath=/dev/null push ...`; never disable hooks globally or bypass the no-mistakes gate.
+=== [base] direct-PR/external rc=0
+107:Never run or wait on full-suite local hooks (including Husky pre-commit/pre-push suites) or a full monorepo test run.
+108:If such a hook would run, bypass it for that command only with `git -c core.hooksPath=/dev/null commit ...` or an authorized `git -c core.hooksPath=/dev/null push ...`; never disable hooks globally or bypass the no-mistakes gate.
+=== [base] no-mistakes/none rc=0
+110:Never run or wait on full-suite local hooks (including Husky pre-commit/pre-push suites) or a full monorepo test run.
+111:If such a hook would run, bypass it for that command only with `git -c core.hooksPath=/dev/null commit ...` or an authorized `git -c core.hooksPath=/dev/null push ...`; never disable hooks globally or bypass the no-mistakes gate.
+=== [base] no-mistakes/forgejo rc=0
+110:Never run or wait on full-suite local hooks (including Husky pre-commit/pre-push suites) or a full monorepo test run.
+111:If such a hook would run, bypass it for that command only with `git -c core.hooksPath=/dev/null commit ...` or an authorized `git -c core.hooksPath=/dev/null push ...`; never disable hooks globally or bypass the no-mistakes gate.
+=== [base] no-mistakes/gerrit rc=0
+110:Never run or wait on full-suite local hooks (including Husky pre-commit/pre-push suites) or a full monorepo test run.
+111:If such a hook would run, bypass it for that command only with `git -c core.hooksPath=/dev/null commit ...` or an authorized `git -c core.hooksPath=/dev/null push ...`; never disable hooks globally or bypass the no-mistakes gate.
+=== [base] local-only/none rc=0
+107:Never run or wait on full-suite local hooks (including Husky pre-commit/pre-push suites) or a full monorepo test run.
+108:If such a hook would run, bypass it for that command only with `git -c core.hooksPath=/dev/null commit ...` or an authorized `git -c core.hooksPath=/dev/null push ...`; never disable hooks globally or bypass the no-mistakes gate.
