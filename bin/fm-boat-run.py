@@ -1053,6 +1053,7 @@ class Account:
     cleanup_confirmation: str = 'deletion'
     types: tuple[str, ...] = ('default',)
     paid_daily_usd: Decimal | None = None
+    org: str = ''
 
     def daily_path(self, state):
         if self.key_file == default_key_file():
@@ -1080,7 +1081,7 @@ def accounts(home):
             for field in fields[1:]:
                 name, value = field.split('=', 1)
                 if name not in ('live_cap', 'pending_cap', 'daily_cap', 'paid_daily_usd',
-                                'environment', 'cleanup_confirmation', 'types') or name in options:
+                                'environment', 'cleanup_confirmation', 'types', 'org') or name in options:
                     raise ValueError('invalid cap field')
                 if name.endswith('_cap'):
                     value = int(value)
@@ -1097,12 +1098,16 @@ def accounts(home):
                     value = tuple(value.split(','))
                     if len(set(value)) != len(value) or any(t not in MACHINE_TYPES for t in value):
                         raise ValueError('invalid machine types')
+                elif name == 'org' and not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,63}', value):
+                    raise ValueError('invalid org label')
                 elif not value or (name == 'cleanup_confirmation' and value not in ('deletion', 'list')):
                     raise ValueError('invalid account option')
                 options[name] = value
             account = Account(key_file.resolve(), **options)
             if any(a.key_file == account.key_file for a in parsed):
                 raise ValueError('duplicate key path')
+            if account.org and any(a.org == account.org for a in parsed):
+                raise ValueError('duplicate org label')
             parsed.append(account)
         if not parsed:
             raise ValueError('empty account list')
@@ -1535,9 +1540,73 @@ def payable_start_price(raw):
     return Decimal(str(raw))
 
 
+def utc_today():
+    return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+
+
+def read_daily(path, today, require=False):
+    if not path.exists():
+        if require:
+            raise Failure('Boat daily ledger missing', 69)
+        return {}
+    try:
+        daily = json.loads(path.read_text())
+    except (OSError, ValueError) as exc:
+        raise Failure('Boat daily ledger corrupt', 69) from exc
+    if not isinstance(daily, dict) or not isinstance(daily.get('date', ''), str):
+        raise Failure('Boat daily ledger corrupt', 69)
+    if daily.get('date') == today:
+        attempts = daily.get('attempts', 0)
+        if isinstance(attempts, bool) or not isinstance(attempts, int) or attempts < 0:
+            raise Failure('Boat daily ledger corrupt', 69)
+    return daily
+
+
+def start_charge(boat, limits, require_ledger=False, require_price=False):
+    """Check one start against provider limits and the account's UTC daily ledger.
+
+    Returns (ledger path, ledger entry after this start, start price or None).
+    The caller must hold admission.lock and save the entry before starting.
+    """
+    account = boat.account
+    if limits.get('canStart') is False:
+        raise Failure('Boat cannot start within the included budget', 75)
+    raw = limits.get('nextStartDollars', None if require_price else 0)
+    if require_price and (isinstance(raw, bool) or not isinstance(raw, (int, float))
+                          or not math.isfinite(raw) or raw < 0):
+        raise Failure('Boat start cost unknown', 69)
+    price = payable_start_price(raw)
+    if price is not None and account.paid_daily_usd is None:
+        raise Failure('Boat cannot start within the included budget', 75)
+    if price is None and raw != 0:
+        raise Failure('Boat cannot start within the included budget', 75)
+    starts = limits.get('starts', {})
+    for window in ('minute', 'hour', 'day'):
+        remaining = starts.get(window, {}).get('remaining')
+        if not isinstance(remaining, int):
+            raise Failure('Boat start budget unavailable', 69)
+        if price is not None and window == 'day':
+            continue
+        if remaining < 1:
+            raise Failure('Boat ' + window + ' start cap reached', 75)
+    daily_path = account.daily_path(boat.state)
+    today = utc_today()
+    daily = read_daily(daily_path, today, require_ledger)
+    used = daily.get('attempts', 0) if daily.get('date') == today else 0
+    paid = recorded_paid_usd(daily, today)
+    if price is not None and paid + price > account.paid_daily_usd:
+        raise Failure('paid daily cap reached', 75)
+    if used >= account.daily_cap:
+        raise Failure('local daily start cap reached', 75)
+    return daily_path, {'date': today, 'attempts': used + 1,
+                        'paid_usd': format(paid if price is None else paid + price, 'f')}, price
+
+
 def admit(boats, job, record):
     state = boats[0].state
     with lock(state / 'admission.lock'):
+        if (state / 'STOP').exists():
+            raise Failure('Boat stop marker present', 75)
         pending = [json.loads(p.read_text()) for p in (state / 'jobs').glob('*.json')]
         failures = []
         for boat in boats:
@@ -1553,36 +1622,11 @@ def admit(boats, job, record):
                 live = boat.listing()
                 if len(live) >= account.live_cap:
                     raise Failure('Boat live cap reached', 75)
-                if limits.get('canStart') is False:
-                    raise Failure('Boat cannot start within the included budget', 75)
-                price = payable_start_price(limits.get('nextStartDollars', 0))
-                if price is not None and account.paid_daily_usd is None:
-                    raise Failure('Boat cannot start within the included budget', 75)
-                if price is None and limits.get('nextStartDollars', 0) != 0:
-                    raise Failure('Boat cannot start within the included budget', 75)
-                starts = limits.get('starts', {})
-                for window in ('minute', 'hour', 'day'):
-                    remaining = starts.get(window, {}).get('remaining')
-                    if not isinstance(remaining, int):
-                        raise Failure('Boat start budget unavailable', 69)
-                    if price is not None and window == 'day':
-                        continue
-                    if remaining < 1:
-                        raise Failure('Boat ' + window + ' start cap reached', 75)
-                daily_path = account.daily_path(state)
-                today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
-                daily = json.loads(daily_path.read_text()) if daily_path.exists() else {}
-                used = daily.get('attempts', 0) if daily.get('date') == today else 0
-                paid = recorded_paid_usd(daily, today)
-                if price is not None and paid + price > account.paid_daily_usd:
-                    raise Failure('paid daily cap reached', 75)
-                if used >= account.daily_cap:
-                    raise Failure('local daily start cap reached', 75)
+                daily_path, entry, _ = start_charge(boat, limits)
             except Failure as exc:
                 failures.append(Failure(str(exc), 69 if exc.code != 75 else 75))
                 continue
-            save(daily_path, {'date': today, 'attempts': used + 1,
-                              'paid_usd': format(paid if price is None else paid + price, 'f')})
+            save(daily_path, entry)
             job.update(create_started=True, account_key_file=str(account.key_file),
                        cleanup_confirmation=account.cleanup_confirmation,
                        environment=account.environment,
@@ -1861,6 +1905,106 @@ def run(args, boats):
     return code
 
 
+RESERVE_REFUSED = 75
+
+
+def resolve_account(boats, ident):
+    """Resolve --org as a configured org= label, else an absolute key-file path."""
+    if not ident:
+        raise Failure('Boat org missing', 2)
+    matches = [b for b in boats if b.account.org and b.account.org == ident]
+    if not matches and ident.startswith(('/', '~')):
+        selected = Path(ident).expanduser().resolve()
+        matches = [b for b in boats if b.account.key_file == selected]
+    if len(matches) != 1:
+        raise Failure('Boat org unknown', 2)
+    return matches[0]
+
+
+def wait_lock(path, timeout):
+    """Exclusive flock on path, polled until timeout seconds; None on timeout."""
+    handle = path.open('a')
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return handle
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                handle.close()
+                return None
+            time.sleep(0.05)
+
+
+def audit(state, record):
+    line = (json.dumps(record, sort_keys=True) + '\n').encode()
+    fd = os.open(state / 'reserve-audit.jsonl', os.O_WRONLY | os.O_APPEND | os.O_CREAT, 0o600)
+    try:
+        os.write(fd, line)
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def reserve(home, org, lock_timeout, cli_home):
+    """Reserve one Boat start against the shared ledger; print one JSON line."""
+    audit_id = uuid.uuid4().hex
+    state = home / 'state/boat-offload'
+    record = dict(audit_id=audit_id, action='reserve', requested_org=org,
+                  at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
+                  pid=os.getpid())
+    held = None
+    try:
+        try:
+            if not (math.isfinite(lock_timeout) and 0 < lock_timeout <= 60):
+                raise Failure('lock timeout must be in (0, 60] seconds', 2)
+            if not state.is_dir():
+                raise Failure('Boat ledger directory missing', 69)
+            boat = resolve_account([Boat(state, cli_home, a) for a in accounts(home)], org)
+            record.update(org=boat.account.org or str(boat.account.key_file),
+                          ledger=boat.account.daily_path(state).name)
+            if (state / 'STOP').exists():
+                raise Failure('Boat stop marker present', 75)
+            held = wait_lock(state / 'admission.lock', lock_timeout)
+            if held is None:
+                raise Failure('Boat admission lock timeout', 75)
+            if (state / 'STOP').exists():
+                raise Failure('Boat stop marker present', 75)
+            limits = boat.call('limits', '--json')
+            if not isinstance(limits, dict):
+                raise Failure('Boat start budget unavailable', 69)
+            daily_path, entry, price = start_charge(boat, limits, require_ledger=True,
+                                                    require_price=True)
+            cap = boat.account.paid_daily_usd
+            remaining = (cap - Decimal(entry['paid_usd'])) if cap is not None else Decimal(0)
+            save(daily_path, entry)
+            record.update(grant=True, utc_day=entry['date'],
+                          cost_usd=float(price or 0), remaining_usd=float(remaining),
+                          attempts=entry['attempts'], paid_usd=entry['paid_usd'])
+        except Failure as exc:
+            record.update(grant=False, reason=str(exc))
+        except Exception as exc:  # any error refuses; never a grant
+            record.update(grant=False, reason='Boat reservation error: ' + type(exc).__name__)
+        try:
+            audit(state, record)
+        except OSError:
+            if record['grant']:
+                # The start is already counted and never refunded; refuse use.
+                record = dict(audit_id=audit_id, grant=False,
+                              reason='Boat reservation audit unavailable')
+            else:
+                record['reason'] += '; audit unavailable'
+    finally:
+        if held is not None:
+            held.close()
+    if record['grant']:
+        print(json.dumps({k: record[k] for k in
+                          ('grant', 'audit_id', 'org', 'cost_usd', 'remaining_usd', 'utc_day')}))
+        return 0
+    print(json.dumps({k: record[k] for k in ('grant', 'reason', 'audit_id')}))
+    return RESERVE_REFUSED
+
+
 def main():
     if sys.argv[1:] in (['--help'], ['-h'], []):
         print(Path(__file__).with_suffix('.sh').read_text().split('set -euo')[0])
@@ -1879,6 +2023,9 @@ def main():
     cleanup = sub.add_parser('cleanup-task')
     cleanup.add_argument('--task', required=True)
     cleanup.add_argument('--generation', required=True)
+    reserver = sub.add_parser('reserve')
+    reserver.add_argument('--org', default='')
+    reserver.add_argument('--lock-timeout', type=float, default=10.0)
     runner = sub.add_parser('run')
     runner.add_argument('--worktree', required=True)
     runner.add_argument('--output', required=True)
@@ -1896,6 +2043,14 @@ def main():
     runner.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     home = Path(os.environ.get('FM_HOME', ''))
+    if args.action == 'reserve':
+        os.umask(0o077)
+        if not home.is_absolute():
+            print(json.dumps(dict(grant=False, reason='FM_HOME must be explicit and absolute',
+                                  audit_id=uuid.uuid4().hex)))
+            return RESERVE_REFUSED
+        with tempfile.TemporaryDirectory(prefix='fmb.', dir='/tmp') as cli_home:
+            return reserve(home.resolve(), args.org, args.lock_timeout, Path(cli_home))
     if not home.is_absolute() and args.action != 'check-result':
         raise Failure('FM_HOME must be explicit and absolute', 2)
     home = home.resolve() if home.is_absolute() else None

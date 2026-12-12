@@ -8,6 +8,8 @@
 #       [--type default|large|xlarge] [--reuse-only] [--boat-account KEY_FILE]
 #       -- COMMAND [ARGS...]
 #   FM_HOME=/absolute/home fm-boat-run.sh reap
+#   FM_HOME=/absolute/home fm-boat-run.sh reserve --org ORG [--lock-timeout SECONDS]
+#       (external start reservation; contract: fm-boat-reserve.sh --help)
 #   FM_HOME=/absolute/home fm-boat-run.sh cleanup-task --task ID --generation SPAWN_GEN
 #   FM_HOME=/absolute/home fm-boat-run.sh caller-origin --worktree DIR
 #   FM_HOME=/absolute/home fm-boat-run.sh check-result --worktree DIR --result FILE --exit CODE
@@ -122,7 +124,7 @@
 # Ephemeral TTL maximum is 259200 seconds; this adapter uses at most 3600.
 # Accounts: optional FM_HOME/config/boat-keys, one key-file path per line,
 # followed by optional live_cap=N pending_cap=N daily_cap=N paid_daily_usd=N
-# environment=NAME cleanup_confirmation=deletion|list and types=TYPE[,TYPE...] fields.
+# environment=NAME cleanup_confirmation=deletion|list types=TYPE[,TYPE...] and org=NAME fields.
 # Example (paths only, never key values):
 #   ~/.config/boat/api-key
 #   /absolute/second-key live_cap=6 pending_cap=6 daily_cap=170 paid_daily_usd=5 environment=temp-max-dev cleanup_confirmation=list types=default,large,xlarge
@@ -134,10 +136,13 @@
 # That admission skips only the day-window remaining check.
 # Minute and hour windows still apply.
 # Paid spend is recorded per account per UTC day in the existing daily state file.
+# fm-boat-reserve.sh grants charge that same file under the same admission lock.
 # Crossing the cap refuses the start as "paid daily cap reached".
 # types is a comma-separated list of permitted Boat machine types:
 # default (4 CPU/8 GB), large (8 CPU/16 GB), xlarge (16 CPU/32 GB).
 # Empty, unknown and duplicate types are refused. Absent types means only default.
+# org is an optional unique label ([A-Za-z0-9][A-Za-z0-9._-]{0,63}) naming the
+# account for fm-boat-reserve.sh --org; it changes no run behavior.
 # environment is an optional nonempty Boat environment name passed to new;
 # --no-env remains mandatory. The default leaves environment selection to Boat.
 # cleanup_confirmation defaults to deletion (poll the deletion operation).
@@ -317,6 +322,8 @@
 # included-cost eligibility and minute/hour/day starts use that account's key.
 # Provider limits enforce account-wide races from other homes/clients.
 # The home lock serializes admission/create; uncertain creates are never retried.
+# While FM_HOME/state/boat-offload/STOP exists, fresh Boat admission refuses
+# with "Boat stop marker present" (exit 75); owned idle lease reuse is unaffected.
 # State owner: FM_HOME/state/boat-offload/{jobs/<uuid>|task-<hash>.json,daily*.json,*.lock}.
 # The default key retains daily.json; other counters use a hash of the key path.
 # Each job stores its account key-file path and cleanup confirmation mode,
