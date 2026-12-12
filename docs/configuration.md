@@ -1452,12 +1452,13 @@ The text is static and never executed or expanded; secondmate charters never tak
 
 Ship workers can run secret-free heavy commands on task-local reusable Boat VMs, with optional Upstash Box fallback, through [`bin/fm-boat-run.sh`](../bin/fm-boat-run.sh).
 The adapter's header and `--help` own prerequisites, Upstash SDK and credential setup, provider eligibility and limits, source selection, result and artifact paths, ordered account selection, per-account caps, reuse ownership and isolation limits, idle and absolute expiry, cleanup records, reaping, and explicit local fallback.
-The optional `config/boat-keys` lists key-file paths and per-account `live_cap`, `pending_cap`, `daily_cap`, optional `paid_daily_usd`, `environment`, `cleanup_confirmation`, and `types=` fields in the format owned by that help.
+The optional `config/boat-keys` lists key-file paths and per-account `live_cap`, `pending_cap`, `daily_cap`, optional `paid_daily_usd`, `environment`, `cleanup_confirmation`, `types=`, and `org=` fields in the format owned by that help.
 Absent `paid_daily_usd` keeps paid starts refused.
 The adapter help owns the UTC-day cap, the recorded spend, and the `paid daily cap reached` refusal.
 That help also owns per-run `--type` machine selection and its `FM_BOAT_TYPE` forwarding through the Test wrapper; the default remains `default`.
 Its `--boat-account` option selects one existing Boat account and refuses account, Upstash, and local fallback; the adapter help owns selection and refusal mechanics.
 Without `config/boat-keys`, Boat retains the single trial account and its existing caps.
+A trusted launcher outside Firstmate that starts its own Boat VMs reserves each start against the same per-account daily ledger and cap through [`bin/fm-boat-reserve.sh`](../bin/fm-boat-reserve.sh), whose header owns the account selection, JSON output, refusals, audit log, and the `state/boat-offload/STOP` marker that halts both paths.
 The help also owns the screened source-file exceptions, the synthetic Git repository a run without selected history receives, strict screened shallow-history transfer, and pinned `--history-input` manifests for complete safe Git snapshots and reviewed or explicitly selected screened env templates.
 Use that input boundary for secret-free queue preflight or tests needing exact historical objects beyond the ancestry depth limit; unavailable or screened inputs fail before allocation.
 It runs outside local heavy slots; authenticated checks keep their existing execution path.

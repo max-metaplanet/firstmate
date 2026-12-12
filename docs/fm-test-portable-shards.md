@@ -41,9 +41,10 @@ A cancelled job's unfinished script has no completed sample, so the hint keeps t
 `tests/fm-heavy-route.test.sh` arrived after the last refresh, so its 12000 ms hint has no CI sample behind it.
 It derives from one local run of 4.55 s scaled against its closest sibling, `tests/fm-boat-run.test.sh`, which runs 54.59 s on the same machine against a 41646 ms measured hint, and then rounded well upward because this table's asymmetry prefers an under-packed runner to a cancelled shard.
 Replace it with the slowest measured `duration_ms` at the next refresh.
+`tests/fm-boat-reserve.test.sh` likewise arrived after the last refresh: its 6000 ms hint is one local 2.0 s run rounded well upward for the same asymmetry, to be replaced the same way.
 
 The native-Windows-only `tests/fm-pi-windows-shell-invocation.test.sh` retains its separate 5121 ms measurement from 2026-09-06T21:02Z instead of a portable capability skip, because the portable shards skip it.
-Apart from the new heavy-route hint above, it is the only remaining exception: the 2026-11-02 refresh replaced the provisional local and macOS-host measurements the polytoken adapter, pool-prune, treehouse-lease, orgs-lib and session-start entries had been carrying with Ubuntu CI measurements.
+Apart from the new heavy-route and boat-reserve hints above, it is the only remaining exception: the 2026-11-02 refresh replaced the provisional local and macOS-host measurements the polytoken adapter, pool-prune, treehouse-lease, orgs-lib and session-start entries had been carrying with Ubuntu CI measurements.
 
 ## Parallel lanes
 
