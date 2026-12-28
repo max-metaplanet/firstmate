@@ -1656,6 +1656,65 @@ for mode in ('streaming', 'blocking'):
     empty(state)
 print('ok - streaming and blocking Boat responses keep stdout and stderr separate')
 
+support_warning = b'unread support response'
+for command, code, expected in (('printf out; printf err >&2', 0, b'outerr'),
+                                ('printf out; printf err >&2; exit 9', 9, b'outerr'),
+                                ("printf 'a\\377b'", 0, 'a\ufffdb'.encode())):
+    p, state, env = case('support-warning-' + str(code) + '-' + str(len(expected)), {'stream': 'none'})
+    r = launch(p, env, command)
+    assert r.returncode == code, (command, r.stderr)
+    assert (result(p)['kind'], result(p)['remote_exit']) == ('completed', code), result(p)
+    assert (p / 'output/command.log').read_bytes() == expected, command
+    assert support_warning in (p / 'output/boat-cli.log').read_bytes(), command
+    empty(state)
+print('ok - a Boat CLI warning on stderr keeps the output and the exact remote exit')
+
+for fault in ('warning-in-output', 'cut-short', 'no-result', 'two-results', 'output-after-result',
+              'two-processes', 'lost-output', 'lost-total', 'signal',
+              'false-status', 'null-output', 'bad-process'):
+    p, state, env = case('stream-' + fault, {'stream': fault})
+    r = launch(p, env, 'printf output')
+    assert r.returncode == 74, (fault, r.returncode, r.stderr)
+    assert result(p)['kind'] == 'execution-unknown', (fault, result(p))
+    assert result(p)['remote_exit'] is None, (fault, result(p))
+    assert [json.loads(line)[0] for line in (state / 'calls.jsonl').read_text().splitlines()].count('new') == 1, fault
+    empty(state)
+print('ok - a malformed, partial, repeated or mismatched Boat response is never a result')
+
+# Property: any split of the output round-trips, and losing any output or result frame is refused.
+api = runpy.run_path(str(repo / 'bin/fm-boat-run.py'))
+
+def decode(frames):
+    boat = api['Boat'](base, base, None)
+    boat.call = lambda *args, **kwargs: ''.join(json.dumps(frame) + '\n' for frame in frames).encode()
+    return boat.command('vm_fixture', ['true'])
+
+for seed in range(100):
+    rng = random.Random(seed)
+    chunks = [''.join(rng.choice('a\n"\u00e9\u2028\U0001f6a2') for _ in range(rng.randint(1, 8)))
+              for _ in range(rng.randint(1, 6))]
+    frames, sent = [{'type': 'attached', 'processId': 7}], 0
+    for chunk in chunks:
+        sent += len(chunk.encode())
+        frames.append({'type': 'stdout', 'data': chunk, 'nextOffset': sent})
+    frames.append({'type': 'exit', 'exitCode': 0, 'stdoutOffset': sent, 'stderrOffset': 0})
+    assert decode(frames) == ''.join(chunks).encode(), (seed, frames)
+    lost = rng.randrange(1, len(frames))
+    try:
+        decode(frames[:lost] + frames[lost + 1:])
+    except api['Failure']:
+        continue
+    raise AssertionError(('accepted a response missing a frame', seed, lost, frames))
+print('ok - split Boat output round-trips and a response missing any frame is refused')
+
+for marker in ('', 'x', '256', '0\n1'):
+    p, state, env = case('exit-marker-' + str(len(marker)) + marker[:1], {'stream': 'none', 'exit_marker': marker})
+    r = launch(p, env, 'printf output')
+    assert r.returncode == 74, (marker, r.returncode, r.stderr)
+    assert result(p)['kind'] == 'execution-unknown' and result(p)['remote_exit'] is None, (marker, result(p))
+    empty(state)
+print('ok - a zero wrapper exit never stands in for a missing or invalid command status')
+
 p, state, env = case('unsafe-return', {'unsafe_artifact': True})
 r = launch(p, env, 'mkdir report; echo proof > report/log', ('--artifact', 'report'))
 assert r.returncode == 2, r.stderr
