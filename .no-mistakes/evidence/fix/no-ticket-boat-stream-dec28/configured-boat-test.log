@@ -1,0 +1,12 @@
+$ bash tests/fm-boat-run.test.sh
+Traceback (most recent call last):
+  File "<stdin>", line 37, in <module>
+  File "<stdin>", line 34, in python39
+RuntimeError: Python 3.9 is required for the boat import probe
+exit: 1
+
+$ python3 --version
+Python 3.14.4
+
+$ command -v python3.9
+exit: 1

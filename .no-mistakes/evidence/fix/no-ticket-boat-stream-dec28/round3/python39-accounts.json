@@ -1,0 +1,15 @@
+{
+  "python": "3.9.20 (main, Oct 16 2024, 03:24:13) \n[GCC 6.3.0 20170516]",
+  "unpaid": {
+    "types": [
+      "default"
+    ],
+    "paid_daily_usd": null
+  },
+  "priced": {
+    "types": [
+      "default"
+    ],
+    "paid_daily_usd": "1.25"
+  }
+}

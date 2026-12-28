@@ -1,0 +1,41 @@
+{
+  "command": "printf output",
+  "replacement_user_command_response": {
+    "type": "unexpected",
+    "exitCode": 0
+  },
+  "expected": {
+    "adapter_exit": 74,
+    "kind": "execution-unknown",
+    "remote_exit": null
+  },
+  "observed": {
+    "name": "unknown-typed-bare-result",
+    "command": "printf output",
+    "adapter_exit": 0,
+    "result": {
+      "kind": "completed",
+      "remote_exit": 0,
+      "cleanup": "deleted",
+      "swap_gib": 0,
+      "provider": "boat",
+      "requested_type": "default",
+      "actual_size": "default",
+      "history": "synthetic",
+      "source_head": "15e2b86946a89edf9742f53b7c7f7842c4978afe",
+      "source_sha256": "20eec2d8e6c76c9774709b2d02192ea27ac6def9e451d07dfa7dfe1eb3f59d5c",
+      "upload_bytes": 208,
+      "push_timeout_seconds": 300,
+      "vm_id": "bx_fixture0",
+      "reused": false,
+      "creates": 1,
+      "upload_recovered": false,
+      "adapter_exit": 0
+    },
+    "command_log": "",
+    "boat_cli_log": "warning: unread support response. Read it with: boat support --list\n",
+    "creates": 1,
+    "stdout": "",
+    "stderr": "boat-offload: excluded allowlisted file with credential-looking content: .npmrc\n"
+  }
+}

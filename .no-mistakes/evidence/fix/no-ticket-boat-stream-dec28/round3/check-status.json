@@ -1,0 +1,10 @@
+{
+  "head": "f2397fbc854c4b7f8ebf53a2a37ffa85bed8e270",
+  "adapter_suite_exit": 0,
+  "wrapper_suite_exit": 0,
+  "command_scenarios_exit": 0,
+  "offset_scenarios_exit": 0,
+  "python39_probe_exit": 0,
+  "live_boat_calls": false,
+  "source_changes": false
+}

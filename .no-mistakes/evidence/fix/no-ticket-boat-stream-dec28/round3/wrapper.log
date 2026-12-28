@@ -1,0 +1,19 @@
+ok - reuse-only forwards admission policy and refuses local fallback without retry
+ok - ambient home/task without frozen launch evidence cannot validate retained results
+ok - completed remote exits and output propagate; no local rerun or heavy slot
+ok - only 69/75 unavailable falls back, preserving cwd, environment, exit and heavy lock
+ok - Boat-only retries unavailable 69/75 with fresh evidence and never runs locally
+ok - Boat-only fails after the unavailable bound without local side effects
+ok - Boat-only completed remote 75 propagates without retry
+ok - retry cannot reuse stale unavailable evidence or retry adapter failures
+ok - any fallback setting except 0 preserves local execution and ignores retry settings
+ok - invalid input, transport, cleanup, signals and uncertain outcomes fail loudly
+ok - missing, malformed or incomplete success evidence fails closed
+ok - unavailable exit alone, malformed evidence and mismatched exit cannot rerun locally
+ok - command must be one nonempty argument
+ok - explicit timeout reaches the adapter without changing the command interface
+ok - explicit history input reaches the adapter as one exact path
+ok - FM_BOAT_TYPE forwards one exact argument for adapter validation
+ok - real adapter filters secrets; synthetic history makes all source changed without local metadata
+ok - wrapper opt-in preserves real Git tips and sets the real contract base
+ok - wrapper refuses credential-bearing selected history before command execution or further provider calls without local fallback

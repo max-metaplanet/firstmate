@@ -1,0 +1,2 @@
+���ok��ok��okok - both streams validate raw byte offsets and final totals after lossy decoding
+ok - split Boat output round-trips and a response missing any frame is refused

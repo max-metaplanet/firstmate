@@ -1,0 +1,11 @@
+ok - an included start is granted, counted in the shared ledger and audited
+ok - a paid start charges its price and reports remaining paid headroom
+ok - a configured key-file path resolves to the same account
+ok - exhausted paid headroom refuses without charging and is audited
+ok - an unknown start cost refuses
+ok - unknown and missing orgs refuse and are audited
+ok - missing and corrupt ledgers refuse without rewriting them
+ok - an implicit FM_HOME refuses
+ok - the stop marker refuses both reserve and fresh run admission
+ok - a held admission lock times out into a refusal without charging
+ok - eight concurrent reservations grant exactly the three starts of headroom
