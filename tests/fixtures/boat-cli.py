@@ -170,10 +170,10 @@ if command == 'exec':
         sys.stdout.write(text[:-10] if fault == 'cut-short' else text)
     elif '--stream' in args and not fixture.get('blocking_exec'):
         print(json.dumps({'type': 'started', 'commandId': 'cmd_fixture'}))
-        print(json.dumps({'type': 'stdout', 'data': out.decode()}))
-        print(json.dumps({'type': 'stderr', 'data': err.decode()}))
+        print(json.dumps({'type': 'stdout', 'data': out.decode(), 'nextOffset': len(out)}))
+        print(json.dumps({'type': 'stderr', 'data': err.decode(), 'nextOffset': len(err)}))
         if not fixture.get('missing_terminal'):
-            print(json.dumps(dict(terminal, type='exit')))
+            print(json.dumps(dict(terminal, type='exit', stdoutOffset=len(out), stderrOffset=len(err))))
     else:
         print(json.dumps(dict(terminal, stdout=out.decode(), stderr=err.decode())))
     sys.exit(proc.returncode)

@@ -1659,7 +1659,7 @@ print('ok - streaming and blocking Boat responses keep stdout and stderr separat
 support_warning = b'unread support response'
 for command, code, expected in (('printf out; printf err >&2', 0, b'outerr'),
                                 ('printf out; printf err >&2; exit 9', 9, b'outerr'),
-                                ("printf 'a\\377b'", 0, 'a\ufffdb'.encode())):
+                                ("printf 'a\\357\\277\\275b'", 0, 'a\ufffdb'.encode())):
     p, state, env = case('support-warning-' + str(code) + '-' + str(len(expected)), {'stream': 'none'})
     r = launch(p, env, command)
     assert r.returncode == code, (command, r.stderr)
@@ -1668,6 +1668,13 @@ for command, code, expected in (('printf out; printf err >&2', 0, b'outerr'),
     assert support_warning in (p / 'output/boat-cli.log').read_bytes(), command
     empty(state)
 print('ok - a Boat CLI warning on stderr keeps the output and the exact remote exit')
+
+p, state, env = case('invalid-utf8-stream', {'stream': 'none'})
+r = launch(p, env, "printf 'a\\377b'")
+assert r.returncode == 74, (r.returncode, r.stderr)
+assert result(p)['kind'] == 'execution-unknown' and result(p)['remote_exit'] is None, result(p)
+empty(state)
+print('ok - lossy stream decoding cannot establish a completed result')
 
 for fault in ('warning-in-output', 'cut-short', 'no-result', 'two-results', 'output-after-result',
               'two-processes', 'lost-output', 'lost-total', 'signal',
@@ -1688,6 +1695,34 @@ def decode(frames):
     boat = api['Boat'](base, base, None)
     boat.call = lambda *args, **kwargs: ''.join(json.dumps(frame) + '\n' for frame in frames).encode()
     return boat.command('vm_fixture', ['true'])
+
+for name in ('stdout', 'stderr'):
+    frames = [{'type': name, 'data': '\ufffd', 'nextOffset': 3},
+              {'type': 'exit', 'exitCode': 0, 'stdoutOffset': 0, 'stderrOffset': 0}]
+    frames[-1][name + 'Offset'] = 3
+    assert decode(frames) == ('\ufffd'.encode() if name == 'stdout' else b'')
+    invalid = []
+    for index, field in ((0, 'nextOffset'), (1, 'stdoutOffset'), (1, 'stderrOffset')):
+        for value in (None, False, True, 0.0, 3.0, '3', -1, 7):
+            changed = [dict(frame) for frame in frames]
+            changed[index][field] = value
+            invalid.append(changed)
+        changed = [dict(frame) for frame in frames]
+        del changed[index][field]
+        invalid.append(changed)
+    changed = [dict(frame) for frame in frames]
+    changed[0]['nextOffset'] = 7
+    changed[1][name + 'Offset'] = 7
+    invalid.append(changed)
+    for changed in invalid:
+        try:
+            decode(changed)
+        except api['Failure']:
+            continue
+        raise AssertionError(('accepted unproven stream continuity', name, changed))
+assert decode([{'type': 'exit', 'exitCode': 0, 'stdoutOffset': 0, 'stderrOffset': 0}]) == b''
+assert decode([{'exitCode': 0, 'stdout': 'blocking', 'stderr': ''}]) == b'blocking'
+print('ok - both streams require exact integer chunk offsets and final totals after U+FFFD')
 
 for seed in range(100):
     rng = random.Random(seed)

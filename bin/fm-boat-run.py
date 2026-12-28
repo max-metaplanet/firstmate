@@ -1144,21 +1144,20 @@ def exec_frames(payload):
     if len({frame['processId'] for frame in frames if 'processId' in frame}) > 1:
         raise Failure('Boat command response mixes processes')
     received = {'stdout': 0, 'stderr': 0}
-    replaced = set()
+    streamed = any(frame.get('type') in ('stdout', 'stderr', 'exit') for frame in frames)
     for frame in frames:
         name = frame.get('type')
         if name in received:
             if not isinstance(frame.get('data'), str):
                 raise Failure('Boat command response has a frame without data')
             received[name] += len(frame['data'].encode())
-            # Bytes that are not UTF-8 arrive as U+FFFD, so their count cannot match.
-            if '\ufffd' in frame['data']:
-                replaced.add(name)
-            if name not in replaced and frame.get('nextOffset', received[name]) != received[name]:
+            offset = frame.get('nextOffset')
+            if type(offset) is not int or offset != received[name]:
                 raise Failure('Boat command response lost part of its output')
-        elif 'exitCode' in frame:
+        elif 'exitCode' in frame and streamed:
             for name, count in received.items():
-                if name not in replaced and frame.get(name + 'Offset', count) != count:
+                offset = frame.get(name + 'Offset')
+                if type(offset) is not int or offset != count:
                     raise Failure('Boat command response lost part of its output')
     return frames
 
