@@ -166,6 +166,8 @@ if command == 'exec':
             frames[0]['processId'] = [7]
         elif fault == 'bare-result':
             frames = [{'exitCode': 0}]
+        elif fault == 'unknown-result-type':
+            frames = [{'type': 'unexpected', 'exitCode': 0}]
         elif fault in ('blocking-no-stdout', 'blocking-no-stderr'):
             frames = [dict(terminal, stdout=out.decode(), stderr=err.decode())]
             del frames[0][fault.removeprefix('blocking-no-')]

@@ -1674,7 +1674,7 @@ print('ok - a Boat CLI warning on stderr keeps the output and the exact remote e
 for fault in ('warning-in-output', 'cut-short', 'no-result', 'two-results', 'output-after-result',
               'two-processes', 'lost-output', 'lost-total', 'signal',
               'false-status', 'null-output', 'bad-process',
-              'bare-result', 'blocking-no-stdout', 'blocking-no-stderr'):
+              'bare-result', 'blocking-no-stdout', 'blocking-no-stderr', 'unknown-result-type'):
     p, state, env = case('stream-' + fault, {'stream': fault})
     r = launch(p, env, 'printf output')
     assert r.returncode == 74, (fault, r.returncode, r.stderr)

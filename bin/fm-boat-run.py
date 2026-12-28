@@ -1132,6 +1132,8 @@ def exec_frames(payload, require_output=False):
             raise Failure('Boat command response is not JSON') from exc
         if not isinstance(frame, dict):
             raise Failure('Boat command response is not a JSON object')
+        if 'type' in frame and frame['type'] not in ('started', 'attached', 'stdout', 'stderr', 'exit'):
+            raise Failure('Boat command response has an unknown frame type')
         if 'exitCode' in frame:
             default_output = None if require_output and 'type' not in frame else ''
             if type(frame['exitCode']) is not int or any(
