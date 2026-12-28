@@ -137,12 +137,50 @@ if command == 'exec':
     out, err = proc.communicate()
     terminal = {'exitCode': proc.returncode, 'stdoutTruncated': False,
                 'stderrTruncated': False, 'success': proc.returncode == 0}
-    if '--stream' in args and not fixture.get('blocking_exec'):
+    if 'exit_marker' in fixture and argv[0] == 'cat' and argv[1].endswith('/fm-job/exit'):
+        out = fixture['exit_marker'].encode()
+    if '--stream' in args and 'stream' in fixture:
+        # The frames Boat 1.0.207 prints, with one fault applied.
+        fault = fixture['stream']
+        cut = 1 if fault == 'lost-output' else 0
+        frames = [{'type': 'attached', 'processId': 7, 'stdoutOffset': 0, 'stderrOffset': 0},
+                  {'type': 'stdout', 'data': out.decode(errors='replace')[cut:], 'nextOffset': len(out)},
+                  {'type': 'stderr', 'data': err.decode(errors='replace'), 'nextOffset': len(err)},
+                  {'type': 'exit', 'exitCode': 0, 'signal': 'SIGKILL' if fault == 'signal' else None,
+                   'status': 'exited', 'stdoutOffset': len(out), 'stderrOffset': len(err)}]
+        if fault == 'no-result':
+            frames.pop()
+        elif fault == 'two-results':
+            frames.append(frames[-1])
+        elif fault == 'output-after-result':
+            frames.append({'type': 'stdout', 'data': 'late', 'nextOffset': len(out) + 4})
+        elif fault == 'two-processes':
+            frames.insert(1, {'type': 'attached', 'processId': 8, 'stdoutOffset': 0, 'stderrOffset': 0})
+        elif fault == 'lost-total':
+            del frames[1]
+        elif fault == 'false-status':
+            frames[-1]['exitCode'] = False
+        elif fault == 'null-output':
+            frames[-1]['stdout'] = None
+        elif fault == 'bad-process':
+            frames[0]['processId'] = [7]
+        elif fault == 'bare-result':
+            frames = [{'exitCode': 0}]
+        elif fault == 'unknown-result-type':
+            frames = [{'type': 'unexpected', 'exitCode': 0}]
+        elif fault in ('blocking-no-stdout', 'blocking-no-stderr'):
+            frames = [dict(terminal, stdout=out.decode(), stderr=err.decode())]
+            del frames[0][fault.removeprefix('blocking-no-')]
+        text = ''.join(json.dumps(frame) + '\n' for frame in frames)
+        warning = 'warning: unread support response. Read it with: boat support --list'
+        print(warning, file=sys.stdout if fault == 'warning-in-output' else sys.stderr, flush=True)
+        sys.stdout.write(text[:-10] if fault == 'cut-short' else text)
+    elif '--stream' in args and not fixture.get('blocking_exec'):
         print(json.dumps({'type': 'started', 'commandId': 'cmd_fixture'}))
-        print(json.dumps({'type': 'stdout', 'data': out.decode()}))
-        print(json.dumps({'type': 'stderr', 'data': err.decode()}))
+        print(json.dumps({'type': 'stdout', 'data': out.decode(), 'nextOffset': len(out)}))
+        print(json.dumps({'type': 'stderr', 'data': err.decode(), 'nextOffset': len(err)}))
         if not fixture.get('missing_terminal'):
-            print(json.dumps(dict(terminal, type='exit')))
+            print(json.dumps(dict(terminal, type='exit', stdoutOffset=len(out), stderrOffset=len(err))))
     else:
         print(json.dumps(dict(terminal, stdout=out.decode(), stderr=err.decode())))
     sys.exit(proc.returncode)

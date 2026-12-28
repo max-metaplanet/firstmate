@@ -1648,6 +1648,7 @@ for mode in ('streaming', 'blocking'):
     p, state, env = case('streams-' + mode, {'blocking_exec': mode == 'blocking'})
     r = launch(p, env, 'printf \'{"ok":true}\'; printf diagnostic >&2')
     assert r.returncode == 0, (mode, r.stderr)
+    assert (result(p)['kind'], result(p)['remote_exit']) == ('completed', 0), result(p)
     assert r.stdout == b'{"ok":true}', (mode, r.stdout)
     assert r.stderr.endswith(b'diagnostic'), (mode, r.stderr)
     assert b'{"ok":true}' not in r.stderr, (mode, r.stderr)
@@ -1655,6 +1656,118 @@ for mode in ('streaming', 'blocking'):
     assert b'{"ok":true}' in log and b'diagnostic' in log, log
     empty(state)
 print('ok - streaming and blocking Boat responses keep stdout and stderr separate')
+
+support_warning = b'unread support response'
+for index, (command, code, expected) in enumerate((('printf out; printf err >&2', 0, b'outerr'),
+                                ('printf out; printf err >&2; exit 9', 9, b'outerr'),
+                                ("printf 'a\\357\\277\\275b'", 0, 'a\ufffdb'.encode()),
+                                ("printf 'a\\377b'", 0, 'a\ufffdb'.encode()))):
+    p, state, env = case('support-warning-' + str(index), {'stream': 'none'})
+    r = launch(p, env, command)
+    assert r.returncode == code, (command, r.stderr)
+    assert (result(p)['kind'], result(p)['remote_exit']) == ('completed', code), result(p)
+    assert (p / 'output/command.log').read_bytes() == expected, command
+    assert support_warning in (p / 'output/boat-cli.log').read_bytes(), command
+    empty(state)
+print('ok - a Boat CLI warning on stderr keeps the output and the exact remote exit')
+
+for fault in ('warning-in-output', 'cut-short', 'no-result', 'two-results', 'output-after-result',
+              'two-processes', 'lost-output', 'lost-total', 'signal',
+              'false-status', 'null-output', 'bad-process',
+              'bare-result', 'blocking-no-stdout', 'blocking-no-stderr', 'unknown-result-type'):
+    p, state, env = case('stream-' + fault, {'stream': fault})
+    r = launch(p, env, 'printf output')
+    assert r.returncode == 74, (fault, r.returncode, r.stderr)
+    assert result(p)['kind'] == 'execution-unknown', (fault, result(p))
+    assert result(p)['remote_exit'] is None, (fault, result(p))
+    assert [json.loads(line)[0] for line in (state / 'calls.jsonl').read_text().splitlines()].count('new') == 1, fault
+    empty(state)
+print('ok - a malformed, partial, repeated or mismatched Boat response is never a result')
+
+# Property: any split of the output round-trips, and losing any output or result frame is refused.
+api = runpy.run_path(str(repo / 'bin/fm-boat-run.py'))
+
+def decode(frames):
+    boat = api['Boat'](base, base, None)
+    boat.call = lambda *args, **kwargs: ''.join(json.dumps(frame) + '\n' for frame in frames).encode()
+    return boat.command('vm_fixture', ['true'])
+
+for name in ('stdout', 'stderr'):
+    frames = [{'type': name, 'data': '\ufffd', 'nextOffset': 3},
+              {'type': 'exit', 'exitCode': 0, 'stdoutOffset': 0, 'stderrOffset': 0}]
+    frames[-1][name + 'Offset'] = 3
+    assert decode(frames) == ('\ufffd'.encode() if name == 'stdout' else b'')
+    for raw_size in (1, 2, 3):
+        raw_frames = [dict(frame) for frame in frames]
+        raw_frames[0]['nextOffset'] = raw_size
+        raw_frames[1][name + 'Offset'] = raw_size
+        assert decode(raw_frames) == ('\ufffd'.encode() if name == 'stdout' else b'')
+        raw_frames.insert(1, {'type': name, 'data': 'ok', 'nextOffset': raw_size + 2})
+        raw_frames[-1][name + 'Offset'] = raw_size + 2
+        assert decode(raw_frames) == ('\ufffdok'.encode() if name == 'stdout' else b'')
+    invalid = []
+    for index, field in ((0, 'nextOffset'), (1, 'stdoutOffset'), (1, 'stderrOffset')):
+        for value in (None, False, True, 0.0, 3.0, '3', -1, 7):
+            changed = [dict(frame) for frame in frames]
+            changed[index][field] = value
+            invalid.append(changed)
+        changed = [dict(frame) for frame in frames]
+        del changed[index][field]
+        invalid.append(changed)
+    changed = [dict(frame) for frame in frames]
+    changed[0]['nextOffset'] = 7
+    changed[1][name + 'Offset'] = 7
+    invalid.append(changed)
+    changed = [dict(frame) for frame in frames]
+    changed[0]['nextOffset'] = 0
+    invalid.append(changed)
+    for raw_size in (1, 3):
+        changed = [dict(frame) for frame in frames]
+        changed[0]['nextOffset'] = raw_size
+        changed[1][name + 'Offset'] = raw_size + 4
+        invalid.append(changed)
+        changed = [dict(frame) for frame in frames]
+        changed[0]['nextOffset'] = raw_size
+        changed[1][name + 'Offset'] = raw_size + 6
+        changed.insert(1, {'type': name, 'data': 'ok', 'nextOffset': raw_size + 6})
+        invalid.append(changed)
+    for changed in invalid:
+        try:
+            decode(changed)
+        except api['Failure']:
+            continue
+        raise AssertionError(('accepted unproven stream continuity', name, changed))
+assert decode([{'type': 'exit', 'exitCode': 0, 'stdoutOffset': 0, 'stderrOffset': 0}]) == b''
+assert decode([{'exitCode': 0, 'stdout': 'blocking', 'stderr': ''}]) == b'blocking'
+assert decode([{'exitCode': 0}]) == b''
+assert decode([{'exitCode': 0, 'stdout': '0'}]) == b'0'
+print('ok - both streams validate raw byte offsets and final totals after lossy decoding')
+
+for seed in range(100):
+    rng = random.Random(seed)
+    chunks = [''.join(rng.choice('a\n"\u00e9\u2028\U0001f6a2') for _ in range(rng.randint(1, 8)))
+              for _ in range(rng.randint(1, 6))]
+    frames, sent = [{'type': 'attached', 'processId': 7}], 0
+    for chunk in chunks:
+        sent += len(chunk.encode())
+        frames.append({'type': 'stdout', 'data': chunk, 'nextOffset': sent})
+    frames.append({'type': 'exit', 'exitCode': 0, 'stdoutOffset': sent, 'stderrOffset': 0})
+    assert decode(frames) == ''.join(chunks).encode(), (seed, frames)
+    lost = rng.randrange(1, len(frames))
+    try:
+        decode(frames[:lost] + frames[lost + 1:])
+    except api['Failure']:
+        continue
+    raise AssertionError(('accepted a response missing a frame', seed, lost, frames))
+print('ok - split Boat output round-trips and a response missing any frame is refused')
+
+for marker in ('', 'x', '256', '0\n1'):
+    p, state, env = case('exit-marker-' + str(len(marker)) + marker[:1], {'stream': 'none', 'exit_marker': marker})
+    r = launch(p, env, 'printf output')
+    assert r.returncode == 74, (marker, r.returncode, r.stderr)
+    assert result(p)['kind'] == 'execution-unknown' and result(p)['remote_exit'] is None, (marker, result(p))
+    empty(state)
+print('ok - a zero wrapper exit never stands in for a missing or invalid command status')
 
 p, state, env = case('unsafe-return', {'unsafe_artifact': True})
 r = launch(p, env, 'mkdir report; echo proof > report/log', ('--artifact', 'report'))

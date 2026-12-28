@@ -1116,6 +1116,58 @@ def accounts(home):
     return parsed
 
 
+def exec_frames(payload, require_output=False):
+    """Decode one Boat exec response, refusing any that cannot be exactly one command's result.
+
+    Boat prints one JSON object per line on stdout. A streamed response counts the
+    bytes of each stream in nextOffset and repeats the totals in its final exit frame.
+    """
+    frames = []
+    for line in payload.splitlines():
+        if not line.strip():
+            continue
+        try:
+            frame = json.loads(line)
+        except ValueError as exc:
+            raise Failure('Boat command response is not JSON') from exc
+        if not isinstance(frame, dict):
+            raise Failure('Boat command response is not a JSON object')
+        if 'type' in frame and frame['type'] not in ('started', 'attached', 'stdout', 'stderr', 'exit'):
+            raise Failure('Boat command response has an unknown frame type')
+        if 'exitCode' in frame:
+            default_output = None if require_output and 'type' not in frame else ''
+            if type(frame['exitCode']) is not int or any(
+                    not isinstance(frame.get(name, default_output), str) for name in ('stdout', 'stderr')):
+                raise Failure('Boat command response has an invalid result')
+        if type(frame.get('processId', 0)) not in (int, str):
+            raise Failure('Boat command response has an invalid process')
+        frames.append(frame)
+    ends = [index for index, frame in enumerate(frames) if 'exitCode' in frame]
+    if len(ends) > 1 or ends and ends[0] != len(frames) - 1:
+        raise Failure('Boat command response has more than one result')
+    if len({frame['processId'] for frame in frames if 'processId' in frame}) > 1:
+        raise Failure('Boat command response mixes processes')
+    received = {'stdout': 0, 'stderr': 0}
+    streamed = any(frame.get('type') in ('stdout', 'stderr', 'exit') for frame in frames)
+    for frame in frames:
+        name = frame.get('type')
+        if name in received:
+            if not isinstance(frame.get('data'), str):
+                raise Failure('Boat command response has a frame without data')
+            size = len(frame['data'].encode())
+            minimum = size - 2 * frame['data'].count('\ufffd')
+            offset = frame.get('nextOffset')
+            if type(offset) is not int or not minimum <= offset - received[name] <= size:
+                raise Failure('Boat command response lost part of its output')
+            received[name] = offset
+        elif 'exitCode' in frame and streamed:
+            for name, count in received.items():
+                offset = frame.get(name + 'Offset')
+                if type(offset) is not int or offset != count:
+                    raise Failure('Boat command response lost part of its output')
+    return frames
+
+
 class Boat:
     def __init__(self, state, cli_home, account):
         self.account = account
@@ -1136,15 +1188,13 @@ class Boat:
                'XDG_CONFIG_HOME': str(self.cli_home / '.config'),
                'BOAT_NO_UPDATE': '1', 'BOAT_API_KEY': key}
         process = None
-        out = b''
+        out = err = b''
         try:
             process = subprocess.Popen([self.binary, *args], env=env, stdin=subprocess.DEVNULL,
-                                       stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT if capture_path else subprocess.PIPE,
+                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                        start_new_session=True)
             ACTIVE_CHILD = process
             out, err = process.communicate(timeout=max(1, timeout))
-            err = err or b''
             if process.returncode:
                 # CLI errors can contain credentials or terminal control data.
                 detail = (err or out).decode(errors='replace').replace(key, '[REDACTED]')[-2000:]
@@ -1170,10 +1220,13 @@ class Boat:
             if process is not None and process.poll() is None:
                 with contextlib.suppress(ProcessLookupError):
                     os.killpg(process.pid, signal.SIGKILL)
-                out, _ = process.communicate()
+                out, err = process.communicate()
             ACTIVE_CHILD = None
             if capture_path is not None:
-                capture_path.write_bytes(out.replace(key.encode(), b'[REDACTED]'))
+                redacted = [part.replace(key.encode(), b'[REDACTED]') for part in (out, err)]
+                capture_path.write_bytes(b''.join(redacted))
+                if redacted[1]:
+                    capture_path.with_name('boat-cli.log').write_bytes(redacted[1])
 
     def listing(self):
         data = self.call('list', '--all', '--json')
@@ -1202,7 +1255,7 @@ class Boat:
             args.append('--stream')
         payload = self.call('exec', *args, '--', *argv, timeout=timeout, raw=True,
                             capture_path=capture_path)
-        frames = [json.loads(line) for line in payload.splitlines() if line.strip()]
+        frames = exec_frames(payload, require_output=capture_path is not None)
         output = bytearray()
         streams = {'stdout': bytearray(), 'stderr': bytearray()}
         terminal = None
@@ -1226,7 +1279,7 @@ class Boat:
                                                   'timedOut', 'launcherFailed', 'oomKilled')):
             raise RemoteCommandFailed('Boat command failed')
         if terminal is None or terminal.get('exitCode') != 0 or any(
-                terminal.get(field) for field in ('stdoutTruncated', 'stderrTruncated',
+                terminal.get(field) for field in ('stdoutTruncated', 'stderrTruncated', 'signal',
                                                   'timedOut', 'launcherFailed', 'oomKilled')):
             raise Failure('Boat command result missing, failed or truncated')
         return bytes(streams['stdout'])
