@@ -1648,6 +1648,7 @@ for mode in ('streaming', 'blocking'):
     p, state, env = case('streams-' + mode, {'blocking_exec': mode == 'blocking'})
     r = launch(p, env, 'printf \'{"ok":true}\'; printf diagnostic >&2')
     assert r.returncode == 0, (mode, r.stderr)
+    assert (result(p)['kind'], result(p)['remote_exit']) == ('completed', 0), result(p)
     assert r.stdout == b'{"ok":true}', (mode, r.stdout)
     assert r.stderr.endswith(b'diagnostic'), (mode, r.stderr)
     assert b'{"ok":true}' not in r.stderr, (mode, r.stderr)
@@ -1657,10 +1658,11 @@ for mode in ('streaming', 'blocking'):
 print('ok - streaming and blocking Boat responses keep stdout and stderr separate')
 
 support_warning = b'unread support response'
-for command, code, expected in (('printf out; printf err >&2', 0, b'outerr'),
+for index, (command, code, expected) in enumerate((('printf out; printf err >&2', 0, b'outerr'),
                                 ('printf out; printf err >&2; exit 9', 9, b'outerr'),
-                                ("printf 'a\\357\\277\\275b'", 0, 'a\ufffdb'.encode())):
-    p, state, env = case('support-warning-' + str(code) + '-' + str(len(expected)), {'stream': 'none'})
+                                ("printf 'a\\357\\277\\275b'", 0, 'a\ufffdb'.encode()),
+                                ("printf 'a\\377b'", 0, 'a\ufffdb'.encode()))):
+    p, state, env = case('support-warning-' + str(index), {'stream': 'none'})
     r = launch(p, env, command)
     assert r.returncode == code, (command, r.stderr)
     assert (result(p)['kind'], result(p)['remote_exit']) == ('completed', code), result(p)
@@ -1669,16 +1671,10 @@ for command, code, expected in (('printf out; printf err >&2', 0, b'outerr'),
     empty(state)
 print('ok - a Boat CLI warning on stderr keeps the output and the exact remote exit')
 
-p, state, env = case('invalid-utf8-stream', {'stream': 'none'})
-r = launch(p, env, "printf 'a\\377b'")
-assert r.returncode == 74, (r.returncode, r.stderr)
-assert result(p)['kind'] == 'execution-unknown' and result(p)['remote_exit'] is None, result(p)
-empty(state)
-print('ok - lossy stream decoding cannot establish a completed result')
-
 for fault in ('warning-in-output', 'cut-short', 'no-result', 'two-results', 'output-after-result',
               'two-processes', 'lost-output', 'lost-total', 'signal',
-              'false-status', 'null-output', 'bad-process'):
+              'false-status', 'null-output', 'bad-process',
+              'bare-result', 'blocking-no-stdout', 'blocking-no-stderr'):
     p, state, env = case('stream-' + fault, {'stream': fault})
     r = launch(p, env, 'printf output')
     assert r.returncode == 74, (fault, r.returncode, r.stderr)
@@ -1701,6 +1697,14 @@ for name in ('stdout', 'stderr'):
               {'type': 'exit', 'exitCode': 0, 'stdoutOffset': 0, 'stderrOffset': 0}]
     frames[-1][name + 'Offset'] = 3
     assert decode(frames) == ('\ufffd'.encode() if name == 'stdout' else b'')
+    for raw_size in (1, 2, 3):
+        raw_frames = [dict(frame) for frame in frames]
+        raw_frames[0]['nextOffset'] = raw_size
+        raw_frames[1][name + 'Offset'] = raw_size
+        assert decode(raw_frames) == ('\ufffd'.encode() if name == 'stdout' else b'')
+        raw_frames.insert(1, {'type': name, 'data': 'ok', 'nextOffset': raw_size + 2})
+        raw_frames[-1][name + 'Offset'] = raw_size + 2
+        assert decode(raw_frames) == ('\ufffdok'.encode() if name == 'stdout' else b'')
     invalid = []
     for index, field in ((0, 'nextOffset'), (1, 'stdoutOffset'), (1, 'stderrOffset')):
         for value in (None, False, True, 0.0, 3.0, '3', -1, 7):
@@ -1714,6 +1718,19 @@ for name in ('stdout', 'stderr'):
     changed[0]['nextOffset'] = 7
     changed[1][name + 'Offset'] = 7
     invalid.append(changed)
+    changed = [dict(frame) for frame in frames]
+    changed[0]['nextOffset'] = 0
+    invalid.append(changed)
+    for raw_size in (1, 3):
+        changed = [dict(frame) for frame in frames]
+        changed[0]['nextOffset'] = raw_size
+        changed[1][name + 'Offset'] = raw_size + 4
+        invalid.append(changed)
+        changed = [dict(frame) for frame in frames]
+        changed[0]['nextOffset'] = raw_size
+        changed[1][name + 'Offset'] = raw_size + 6
+        changed.insert(1, {'type': name, 'data': 'ok', 'nextOffset': raw_size + 6})
+        invalid.append(changed)
     for changed in invalid:
         try:
             decode(changed)
@@ -1722,7 +1739,9 @@ for name in ('stdout', 'stderr'):
         raise AssertionError(('accepted unproven stream continuity', name, changed))
 assert decode([{'type': 'exit', 'exitCode': 0, 'stdoutOffset': 0, 'stderrOffset': 0}]) == b''
 assert decode([{'exitCode': 0, 'stdout': 'blocking', 'stderr': ''}]) == b'blocking'
-print('ok - both streams require exact integer chunk offsets and final totals after U+FFFD')
+assert decode([{'exitCode': 0}]) == b''
+assert decode([{'exitCode': 0, 'stdout': '0'}]) == b'0'
+print('ok - both streams validate raw byte offsets and final totals after lossy decoding')
 
 for seed in range(100):
     rng = random.Random(seed)

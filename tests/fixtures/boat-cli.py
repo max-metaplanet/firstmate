@@ -164,6 +164,11 @@ if command == 'exec':
             frames[-1]['stdout'] = None
         elif fault == 'bad-process':
             frames[0]['processId'] = [7]
+        elif fault == 'bare-result':
+            frames = [{'exitCode': 0}]
+        elif fault in ('blocking-no-stdout', 'blocking-no-stderr'):
+            frames = [dict(terminal, stdout=out.decode(), stderr=err.decode())]
+            del frames[0][fault.removeprefix('blocking-no-')]
         text = ''.join(json.dumps(frame) + '\n' for frame in frames)
         warning = 'warning: unread support response. Read it with: boat support --list'
         print(warning, file=sys.stdout if fault == 'warning-in-output' else sys.stderr, flush=True)

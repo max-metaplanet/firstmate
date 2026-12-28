@@ -1116,7 +1116,7 @@ def accounts(home):
     return parsed
 
 
-def exec_frames(payload):
+def exec_frames(payload, require_output=False):
     """Decode one Boat exec response, refusing any that cannot be exactly one command's result.
 
     Boat prints one JSON object per line on stdout. A streamed response counts the
@@ -1132,9 +1132,11 @@ def exec_frames(payload):
             raise Failure('Boat command response is not JSON') from exc
         if not isinstance(frame, dict):
             raise Failure('Boat command response is not a JSON object')
-        if 'exitCode' in frame and (type(frame['exitCode']) is not int or any(
-                not isinstance(frame.get(name, ''), str) for name in ('stdout', 'stderr'))):
-            raise Failure('Boat command response has an invalid result')
+        if 'exitCode' in frame:
+            default_output = None if require_output and 'type' not in frame else ''
+            if type(frame['exitCode']) is not int or any(
+                    not isinstance(frame.get(name, default_output), str) for name in ('stdout', 'stderr')):
+                raise Failure('Boat command response has an invalid result')
         if type(frame.get('processId', 0)) not in (int, str):
             raise Failure('Boat command response has an invalid process')
         frames.append(frame)
@@ -1150,10 +1152,12 @@ def exec_frames(payload):
         if name in received:
             if not isinstance(frame.get('data'), str):
                 raise Failure('Boat command response has a frame without data')
-            received[name] += len(frame['data'].encode())
+            size = len(frame['data'].encode())
+            minimum = size - 2 * frame['data'].count('\ufffd')
             offset = frame.get('nextOffset')
-            if type(offset) is not int or offset != received[name]:
+            if type(offset) is not int or not minimum <= offset - received[name] <= size:
                 raise Failure('Boat command response lost part of its output')
+            received[name] = offset
         elif 'exitCode' in frame and streamed:
             for name, count in received.items():
                 offset = frame.get(name + 'Offset')
@@ -1249,7 +1253,7 @@ class Boat:
             args.append('--stream')
         payload = self.call('exec', *args, '--', *argv, timeout=timeout, raw=True,
                             capture_path=capture_path)
-        frames = exec_frames(payload)
+        frames = exec_frames(payload, require_output=capture_path is not None)
         output = bytearray()
         streams = {'stdout': bytearray(), 'stderr': bytearray()}
         terminal = None
