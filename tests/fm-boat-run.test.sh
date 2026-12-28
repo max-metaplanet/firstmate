@@ -1668,6 +1668,7 @@ for index, (command, code, expected) in enumerate((('printf out; printf err >&2'
     assert (result(p)['kind'], result(p)['remote_exit']) == ('completed', code), result(p)
     assert (p / 'output/command.log').read_bytes() == expected, command
     assert support_warning in (p / 'output/boat-cli.log').read_bytes(), command
+    assert r.stderr.count(support_warning) == 1 and support_warning not in r.stdout, (command, r.stderr)
     empty(state)
 print('ok - a Boat CLI warning on stderr keeps the output and the exact remote exit')
 
@@ -1680,9 +1681,25 @@ for fault in ('warning-in-output', 'cut-short', 'no-result', 'two-results', 'out
     assert r.returncode == 74, (fault, r.returncode, r.stderr)
     assert result(p)['kind'] == 'execution-unknown', (fault, result(p))
     assert result(p)['remote_exit'] is None, (fault, result(p))
+    captured = 'command.log' if fault == 'warning-in-output' else 'boat-cli.log'
+    assert support_warning in (p / 'output' / captured).read_bytes(), fault
+    if fault != 'warning-in-output':
+        assert support_warning in r.stderr, (fault, r.stderr)
     assert [json.loads(line)[0] for line in (state / 'calls.jsonl').read_text().splitlines()].count('new') == 1, fault
     empty(state)
 print('ok - a malformed, partial, repeated or mismatched Boat response is never a result')
+
+p, state, env = case('key-in-warning', {'stream': 'key-in-warning'})
+r = launch(p, env, 'printf output')
+assert r.returncode == 74 and result(p)['kind'] == 'execution-unknown', (r.stderr, result(p))
+assert b'credential material' in r.stderr and support_warning in r.stderr, r.stderr
+for name in ('command.log', 'boat-cli.log'):
+    captured = (p / 'output' / name).read_bytes()
+    assert support_warning in captured and b'[REDACTED]' in captured, (name, captured)
+for text in (r.stdout, r.stderr, *(f.read_bytes() for f in (p / 'output').iterdir() if f.is_file())):
+    assert b'boat_fixture_secret' not in text, text
+empty(state)
+print('ok - a key value in a Boat CLI warning refuses the run and is redacted everywhere')
 
 # Property: any split of the output round-trips, and losing any output or result frame is refused.
 api = runpy.run_path(str(repo / 'bin/fm-boat-run.py'))

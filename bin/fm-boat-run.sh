@@ -291,7 +291,10 @@
 # --swap-gib defaults to 0; an explicit 1..4 adds that much remote swap using
 # passwordless sudo on the disposable VM. It never changes the local host.
 # Remote GNU timeout and a host deadline bound execution; output is captured
-# in OUTPUT/command.log and printed on completion. Artifacts are copied under
+# in OUTPUT/command.log and printed on completion. The Boat CLI's own stderr,
+# such as a warning, is never parsed as a result: it is printed to stderr and
+# saved in OUTPUT/boat-cli.log. Any non-JSON line on the CLI's stdout leaves the
+# outcome unknown (exit 74). Artifacts are copied under
 # OUTPUT/artifacts even after command failure. Missing/unsafe artifacts fail.
 # Boat copies the prepared source.tar.gz with native single-file scp, without
 # Git directory selection or another tar stream. Exact size and SHA256 verification

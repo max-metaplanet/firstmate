@@ -1227,6 +1227,9 @@ class Boat:
                 capture_path.write_bytes(b''.join(redacted))
                 if redacted[1]:
                     capture_path.with_name('boat-cli.log').write_bytes(redacted[1])
+                    # repr keeps terminal control data out of the caller's terminal.
+                    print('boat-offload: Boat CLI stderr: ' +
+                          repr(redacted[1].decode(errors='replace').strip()[-2000:]), file=sys.stderr, flush=True)
 
     def listing(self):
         data = self.call('list', '--all', '--json')
