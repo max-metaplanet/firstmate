@@ -173,6 +173,8 @@ if command == 'exec':
             del frames[0][fault.removeprefix('blocking-no-')]
         text = ''.join(json.dumps(frame) + '\n' for frame in frames)
         warning = 'warning: unread support response. Read it with: boat support --list'
+        if fault == 'key-in-warning':
+            warning += ' ' + os.environ['BOAT_API_KEY']
         print(warning, file=sys.stdout if fault == 'warning-in-output' else sys.stderr, flush=True)
         sys.stdout.write(text[:-10] if fault == 'cut-short' else text)
     elif '--stream' in args and not fixture.get('blocking_exec'):
