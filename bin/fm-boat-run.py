@@ -302,6 +302,7 @@ LOCK_STALE_SECONDS = 30
 LOCK_WAIT_SECONDS = 45
 REPORT_SECONDS = 30
 ARCHIVE_MARKER = re.compile(r'archive-([0-9]+)-[0-9a-f]{8}')
+CAPPED_MARKER = re.compile(r'capped-[012]-[0-9]{15}-([0-9]+)-[0-9a-f]{8}')
 ARCHIVE_LIMIT = 6
 UPLOAD_SETUP_SECONDS = 180
 ADMISSION_HOLD_SECONDS = 60
@@ -377,6 +378,7 @@ class UploadTicket:
     pid: int
     held: bool
     label: str
+    direct: bool = False
 
     def describe(self):
         stamp = int(self.name[2:17])
@@ -397,6 +399,7 @@ class UploadSlot:
         self.name = f'{UPLOAD_RANK[priority]}-{stamp:015d}-{os.getpid()}-{os.urandom(4).hex()}'
         self.path = self.directory / self.name
         self.archive = self.directory / f'archive-{os.getpid()}-{os.urandom(4).hex()}'
+        self.capped = self.directory / f'capped-{self.name}'
         self.start = None
         self.created = False
         self.held = False
@@ -472,7 +475,8 @@ class UploadSlot:
             return True
 
     def scan(self):
-        """Delete dead entries; return the live tickets in line order and archive count."""
+        """Delete dead entries; return the live tickets in line order, the archive count,
+        the pids that own an archive and the ticket names of runs waiting out of line for the cap."""
         now = time.time()
         found = []
         for name in os.listdir(self.directory):
@@ -481,9 +485,10 @@ class UploadSlot:
                 shutil.rmtree(path, ignore_errors=True)
                 continue
             ticket = UPLOAD_TICKET.fullmatch(name)
-            archive = ARCHIVE_MARKER.fullmatch(name)
+            marker = ARCHIVE_MARKER.fullmatch(name) or CAPPED_MARKER.fullmatch(name)
+            kind = 'ticket' if ticket else name.split('-')[0]
             try:
-                if not (ticket or archive):
+                if not (ticket or marker):
                     if name.endswith('.tmp') and now - path.stat().st_mtime > WAITING_STALE_SECONDS:
                         path.unlink()
                     continue
@@ -492,34 +497,37 @@ class UploadSlot:
                 continue
             tokens = text.split(' ')
             held = bool(ticket) and text.endswith('held')
-            if archive:
-                ours = len(tokens) == 4 and tokens[3] == 'archive'
+            if marker:
+                ours = len(tokens) == 4 and tokens[3] == kind
             else:
                 ours = len(tokens) == 5 if held else len(tokens) == 4 and tokens[3] == 'waiting'
             start = (tokens[2] if held else tokens[1]) if ours else None
             label = (tokens[3] if held else tokens[2]) if ours else 'heavy-run'
-            pid = int((ticket or archive)[3 if ticket else 1])
-            found.append((name, path, pid, held, bool(archive), ours, start, label, tokens, modified))
-        mine = (self.name, self.archive.name)
+            pid = int(ticket[3] if ticket else marker[1])
+            found.append((name, path, pid, held, kind, ours, start, label, tokens, modified))
+        mine = (self.name, self.archive.name, self.capped.name)
         checked = [entry[2] for entry in found
                    if entry[5] and entry[0] not in mine and process_alive(entry[2])]
         info = process_info(checked) if checked else {}
-        live, archives = [], 0
-        for name, path, pid, held, archive, ours, start, label, tokens, modified in found:
+        live, archives, owners, capped = [], 0, set(), []
+        for name, path, pid, held, kind, ours, start, label, tokens, modified in found:
             if name not in mine:
                 reused = start is not None and pid in info and info[pid][1] != start
-                if (not process_alive(pid) or reused or (archive and not ours) or
-                        (not archive and not held and now - modified > WAITING_STALE_SECONDS)):
+                if (not process_alive(pid) or reused or (kind != 'ticket' and not ours) or
+                        (kind == 'ticket' and not held and now - modified > WAITING_STALE_SECONDS)):
                     path.unlink(missing_ok=True)
                     continue
                 with contextlib.suppress(ValueError):
                     if held and now * 1000 - float(tokens[1]) > HELD_MAX_MS:
                         continue
-            if archive:
-                archives += name != self.archive.name
-            else:
-                live.append(UploadTicket(name, pid, held, label))
-        return sorted(live, key=lambda ticket: ticket.name), archives
+            if kind == 'archive' and name != self.archive.name:
+                archives += 1
+                owners.add(pid)
+            elif kind == 'capped' and name != self.capped.name:
+                capped.append(name[len('capped-'):])
+            elif kind == 'ticket':
+                live.append(UploadTicket(name, pid, held, label, ours))
+        return sorted(live, key=lambda ticket: ticket.name), archives, owners, capped
 
     def parent_holds(self):
         marker = os.environ.get(UPLOAD_MARKER)
@@ -573,45 +581,60 @@ class UploadSlot:
         finally:
             self.waited += time.monotonic() - began
 
-    def reserve_archive(self):
-        """Wait while ARCHIVE_LIMIT archives are built or waiting to upload, then count ours."""
-        if self.parent_holds():
-            return
-
-        def step():
-            _, archives = self.scan()
-            if self.priority != 'live-fix' and archives >= ARCHIVE_LIMIT:
-                return f'{archives} archives waiting to upload; waiting before building'
-            self.write(f'{os.getpid()} {self.start} {self.label} archive', self.archive)
-            return True
-        self.gated(step)
-
     def drop_archive(self):
         with contextlib.suppress(OSError):
             self.archive.unlink(missing_ok=True)
 
-    def acquire(self, deadline=None):
-        """Take a slot; without a deadline this is the wait before any sandbox starts."""
+    def held_text(self):
+        return f'{os.getpid()} {int(time.time() * 1000)} {self.start} {self.label} held'
+
+    def acquire(self, deadline=None, build=False):
+        """Take a slot; build is the wait before the archive is built and any sandbox starts."""
         self.keep()
         if self.held:
+            def refresh():
+                # The upload starts now, so heavy-run's 20-minute holder limit starts now too.
+                self.held_line = self.held_text()
+                self.write(self.held_line)
+                return True
+            self.gated(refresh)
             return
         if self.parent_holds():
             print('boat-offload: using the upload slot held by parent pid ' +
                   Path(os.environ[UPLOAD_MARKER]).name.split('-')[2], file=sys.stderr, flush=True)
             return
-        stage = ' before starting the sandbox' if deadline is None else ''
+        stage = ' before starting the sandbox' if build else ''
         began, queued = time.monotonic(), []
 
         def step():
+            live, archives, owners, capped = self.scan()
+            if build and self.priority != 'live-fix':
+                ahead = sum(name < self.name for name in capped) + sum(
+                    ticket.direct and not ticket.held and ticket.pid not in owners and
+                    ticket.name < self.name for ticket in live)
+                if archives + ahead >= ARCHIVE_LIMIT:
+                    # Wait out of line so no upload waits behind us; the capped marker
+                    # keeps our place, so no later run builds first.
+                    if self.created:
+                        self.path.unlink(missing_ok=True)
+                        self.created = False
+                    if not self.capped.exists():
+                        self.write(f'{os.getpid()} {self.start} {self.label} capped', self.capped)
+                    queued.append(True)
+                    return (f'{archives} archives waiting to upload' +
+                            (f' and {ahead} earlier runs waiting to build' if ahead else '') +
+                            '; waiting before building')
             if not self.path.exists():
                 self.write(self.waiting_text())
-            live, _ = self.scan()
             holders = [ticket for ticket in live if ticket.held]
-            place = [ticket.name for ticket in live if not ticket.held].index(self.name)
+            place = sum(not ticket.held and ticket.name < self.name for ticket in live)
             if place < self.slots - len(holders):
                 self.held = True
-                self.held_line = f'{os.getpid()} {int(time.time() * 1000)} {self.start} {self.label} held'
+                self.held_line = self.held_text()
                 self.write(self.held_line)
+                if build:
+                    self.write(f'{os.getpid()} {self.start} {self.label} archive', self.archive)
+                    self.capped.unlink(missing_ok=True)
                 return True
             if deadline is not None and time.time() >= deadline:
                 raise UploadSlotTimeout(
@@ -683,6 +706,8 @@ class UploadSlot:
         if os.environ.get(UPLOAD_MARKER) == str(self.path):
             del os.environ[UPLOAD_MARKER]
         self.held = False
+        with contextlib.suppress(OSError):
+            self.capped.unlink(missing_ok=True)
 
     def finish(self):
         self.keep()
@@ -2826,8 +2851,7 @@ def run(args, boats):
         upload.mkdir()
         claim = claim_upload(boat.state, upload)
         key_files = {upstash_key_file(), *(b.account.key_file for b in boats)}
-        slot.reserve_archive()
-        slot.acquire()
+        slot.acquire(build=True)
         result['upload_wait_before_sandbox_seconds'] = round(slot.waited, 1)
         head, digest, history_result = source(
             root, args.input, upload / 'source.tar.gz', key_files, args.history_depth, args.history_input)
@@ -2950,6 +2974,7 @@ def run(args, boats):
                 # the durable job record and bounded provider TTL.
                 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                     signal.signal(sig, signal.SIG_IGN)
+                slot.finish()
                 try:
                     if job.get('account_key_file') and job.get('provider') == 'boat':
                         boat = next(b for b in boats if str(b.account.key_file) == job['account_key_file'])

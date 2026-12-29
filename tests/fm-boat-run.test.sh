@@ -393,6 +393,16 @@ def upload_slot_cases():
     def archives(gate):
         return sorted(m for m in os.listdir(gate) if m.startswith('archive-')) if gate.exists() else []
 
+    def capped(gate):
+        return sorted(m for m in os.listdir(gate) if m.startswith('capped-')) if gate.exists() else []
+
+    def built(gate, count):
+        owner, start = sleeper()
+        gate.mkdir()
+        for i in range(count):
+            (gate / f'archive-{owner.pid}-0000000{i}').write_text(f'{owner.pid} {start} built archive')
+        return owner
+
     def provider_calls(state):
         path = state / 'calls.jsonl'
         return [json.loads(line)[0] for line in path.read_text().splitlines()] if path.exists() else []
@@ -582,8 +592,74 @@ def upload_slot_cases():
         owner.kill()
         owner.wait()
         assert finished(waiting) == 0, (p_wait / 'stderr.log').read_text()
-        assert archives(gate) == [] and tickets(gate) == []
+        assert archives(gate) == [] and tickets(gate) == [] and capped(gate) == []
         print('ok - upload gate: six waiting archives hold back new builds; live fixes and dead owners do not')
+
+        # At the archive cap a push run still builds before other runs that queued first.
+        world, gate, marks, gate_env = gate_world('cap-order', 1)
+        owner = built(gate, 5)
+        blocker, start = sleeper()
+        ticket(gate, blocker.pid, start, 'blocker', '2')
+        p_first, first = direct(world, 'other-1', gate_env)
+        until(lambda: len(tickets(gate)) == 2, what='first other run in line')
+        p_second, second = direct(world, 'other-2', gate_env)
+        until(lambda: b'5 archives waiting to upload and 1 earlier runs waiting to build' in
+              (p_second / 'stderr.log').read_bytes(), what='second other run held at the cap')
+        assert len(tickets(gate)) == 2 and len(capped(gate)) == 1, (tickets(gate), capped(gate))
+        p_push, push = direct(world, 'push', gate_env, priority='push')
+        until(lambda: len(tickets(gate)) == 3, what='push run in line')
+        assert tickets(gate)[0].startswith('0-'), tickets(gate)
+        blocker.kill()
+        blocker.wait()
+        for p, child in ((p_push, push), (p_first, first), (p_second, second)):
+            assert finished(child) == 0, (p / 'stderr.log').read_text()
+        assert (marks / 'order.log').read_text().split() == ['push', 'other-1', 'other-2']
+        assert b'archives waiting to upload' not in (p_push / 'stderr.log').read_bytes()
+        assert len(archives(gate)) == 5 and capped(gate) == [] and tickets(gate) == []
+        owner.kill()
+        owner.wait()
+        print('ok - upload gate: at the archive cap a push run builds before earlier other runs')
+
+        # A run held at the cap waits out of line, so it never blocks the upload that frees an archive.
+        world, gate, marks, gate_env = gate_world('cap-no-deadlock', 1)
+        owner = built(gate, 5)
+        p_slow, slow = direct(world, 'slow-start', gate_env, settings={'new_seconds': 5},
+                              extra={'FM_TEST_SEAM': '1', 'FM_BOAT_TEST_ADMISSION_HOLD_SECONDS': '1'})
+        until(lambda: b'gave up the upload slot' in (p_slow / 'stderr.log').read_bytes(), what='slot given up')
+        p_push, push = direct(world, 'push', gate_env, priority='push')
+        until(lambda: b'6 archives waiting to upload; waiting before building' in
+              (p_push / 'stderr.log').read_bytes(), what='push run held at the cap')
+        assert tickets(gate) == [] and len(capped(gate)) == 1
+        assert finished(slow) == 0, (p_slow / 'stderr.log').read_text()
+        assert finished(push) == 0, (p_push / 'stderr.log').read_text()
+        assert (marks / 'order.log').read_text().split() == ['slow-start', 'push']
+        assert len(archives(gate)) == 5 and capped(gate) == [] and tickets(gate) == []
+        owner.kill()
+        owner.wait()
+        print('ok - upload gate: a run held at the archive cap never blocks the upload that frees one')
+
+        # A slot kept from the archive build restarts its held time when the upload starts.
+        world, gate, marks, gate_env = gate_world('held-refresh', 1)
+        saved = {key: os.environ.get(key) for key in gate_env}
+        os.environ.update(gate_env)
+        try:
+            slot = adapter.UploadSlot('other', 'refresh')
+            slot.acquire(build=True)
+            built_at = int((gate / slot.name).read_text().split(' ')[1])
+            time.sleep(.05)
+            slot.hold_through_admission()
+            slot.acquire(time.time() + 600)
+            text = (gate / slot.name).read_text()
+            assert text.endswith(' held') and int(text.split(' ')[1]) > built_at, (built_at, text)
+            assert slot.held and slot.yielder is None
+            slot.finish()
+            assert tickets(gate) == [] and archives(gate) == []
+        finally:
+            for key, value in saved.items():
+                os.environ.pop(key, None)
+                if value is not None:
+                    os.environ[key] = value
+        print('ok - upload gate: a slot kept through a quick start restarts its held time at the upload')
 
         # A live pid whose start time differs from the ticket is a reused pid.
         world, gate, marks, gate_env = gate_world('pid-reuse', 1)
