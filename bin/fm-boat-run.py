@@ -304,6 +304,7 @@ REPORT_SECONDS = 30
 ARCHIVE_MARKER = re.compile(r'archive-([0-9]+)-[0-9a-f]{8}')
 ARCHIVE_LIMIT = 6
 UPLOAD_SETUP_SECONDS = 180
+ADMISSION_HOLD_SECONDS = 60
 
 
 def upload_priority(requested, command):
@@ -403,6 +404,7 @@ class UploadSlot:
         self.waited = 0.0
         self.beat = None
         self.stop = threading.Event()
+        self.yielder = None
 
     def refuse(self, what, cause=None):
         raise UploadGateError(f'upload gate {self.directory} {what}; refusing to upload without '
@@ -589,12 +591,16 @@ class UploadSlot:
             self.archive.unlink(missing_ok=True)
 
     def acquire(self, deadline=None):
+        """Take a slot; without a deadline this is the wait before any sandbox starts."""
+        self.keep()
         if self.held:
             return
         if self.parent_holds():
             print('boat-offload: using the upload slot held by parent pid ' +
                   Path(os.environ[UPLOAD_MARKER]).name.split('-')[2], file=sys.stderr, flush=True)
             return
+        stage = ' before starting the sandbox' if deadline is None else ''
+        began, queued = time.monotonic(), []
 
         def step():
             if not self.path.exists():
@@ -612,15 +618,50 @@ class UploadSlot:
                     'no upload slot before the sandbox TTL left only the transfer and command '
                     'budget; refusing to upload without the upload limit')
             os.utime(self.path)
-            return (f'waiting for an upload slot ({self.priority}): place {place + 1} in line; '
+            queued.append(True)
+            return (f'waiting for an upload slot{stage} ({self.priority}): place {place + 1} in line; '
                     f'{len(holders)}/{self.slots} slots held' +
                     ''.join((': ' if i == 0 else ', ') + ticket.describe()
                             for i, ticket in enumerate(holders)))
         self.gated(step)
+        if queued:
+            print(f'boat-offload: took an upload slot{stage} after waiting '
+                  f'{time.monotonic() - began:.0f} s', file=sys.stderr, flush=True)
         os.environ[UPLOAD_MARKER] = str(self.path)
         self.stop.clear()
         self.beat = threading.Thread(target=self.heartbeat, daemon=True)
         self.beat.start()
+
+    def hold_through_admission(self):
+        """Keep the slot while the sandbox starts; past the limit give it up but keep the ticket name."""
+        if not self.held:
+            return
+        seconds = ADMISSION_HOLD_SECONDS
+        if os.environ.get('FM_TEST_SEAM') == '1' and os.environ.get('FM_BOAT_TEST_ADMISSION_HOLD_SECONDS'):
+            seconds = float(os.environ['FM_BOAT_TEST_ADMISSION_HOLD_SECONDS'])
+        self.yielder = threading.Timer(seconds, self.give_way, (seconds,))
+        self.yielder.daemon = True
+        self.yielder.start()
+
+    def keep(self):
+        """Stop a pending give_way; after this the main thread alone owns the slot state."""
+        if self.yielder is not None:
+            self.yielder.cancel()
+            self.yielder.join()
+            self.yielder = None
+
+    def give_way(self, seconds):
+        # Runs on the timer thread while the main thread waits in admission; it
+        # leaves os.environ alone because the main thread may be starting processes.
+        self.stop.set()
+        self.beat.join()
+        self.beat = None
+        with contextlib.suppress(OSError):
+            self.path.unlink(missing_ok=True)
+        self.created = False
+        self.held = False
+        print(f'boat-offload: sandbox start took over {seconds:.0f} s; gave up the upload slot and '
+              'kept this run\'s place in line for the upload', file=sys.stderr, flush=True)
 
     def heartbeat(self):
         while not self.stop.wait(5):
@@ -644,6 +685,7 @@ class UploadSlot:
         self.held = False
 
     def finish(self):
+        self.keep()
         self.release()
         self.drop_archive()
 
@@ -2786,9 +2828,10 @@ def run(args, boats):
         key_files = {upstash_key_file(), *(b.account.key_file for b in boats)}
         slot.reserve_archive()
         slot.acquire()
+        result['upload_wait_before_sandbox_seconds'] = round(slot.waited, 1)
         head, digest, history_result = source(
             root, args.input, upload / 'source.tar.gz', key_files, args.history_depth, args.history_input)
-        slot.release()
+        slot.hold_through_admission()
         result.update(history_result)
         upload_kept, upload_reason = classify_upload(claim, root, head, args.input, digest, key_files)
         result.update(upload_kept=upload_kept, upload_reason=upload_reason)

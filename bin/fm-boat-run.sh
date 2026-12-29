@@ -361,9 +361,17 @@
 # when result.json kind is unavailable; remote commands can also exit 69/75.
 # Upload slots: building source.tar.gz and each upload attempt hold one slot
 # of the upload gate heavy-run uses (mp-ai tools/heavy-run/lib/gate.js), so
-# direct runs and heavy-run jobs together never exceed the limit. The slot is
-# released as soon as the archive is built and again as soon as the upload
-# ends; sandbox admission, verification and the command hold none. The gate is
+# direct runs and heavy-run jobs together never exceed the limit. A run waits
+# for its slot before it builds the archive, so before any sandbox exists, its
+# TTL starts or Boat time is spent; that wait has no deadline of its own (the
+# caller's timeout or a signal ends it) and prints "waiting for an upload slot
+# before starting the sandbox", then "took an upload slot before starting the
+# sandbox after waiting N s". The run keeps the slot through sandbox admission
+# and straight on to the upload. If admission and machine start take over 60
+# seconds, it gives the slot up ("gave up the upload slot and kept this run's
+# place in line") and later rejoins under the same ticket name, so it sorts
+# ahead of everyone who queued after it. The slot is released as soon as the
+# upload ends; verification and the command hold none. The gate is
 # HEAVY_RUN_UPLOAD_GATE_DIR, else ~/.local/state/heavy-run/upload-gate in the
 # home of the account's passwd entry (inside Lima, the VM's own home, so the
 # VM has its own gate and limit). HEAVY_RUN_UPLOAD_SLOTS sets the limit,
@@ -394,12 +402,15 @@
 # PID, label and priority to stderr at once and then every 30 seconds.
 # A gate folder that cannot be created, read or written, a lock held for 45
 # seconds, or unreadable process start times stop the run before any upload
-# with exit 73 and result.json kind=upload-gate-error. A sandbox's upload
-# waits only until its TTL leaves the transfer deadline, the command timeout
-# and 180 seconds of setup; then the run deletes the sandbox and exits 73 with
+# with exit 73 and result.json kind=upload-gate-error. Only a run that gave up
+# its slot during a slow sandbox start waits again after the sandbox exists,
+# and only until its TTL leaves the transfer deadline, the command timeout and
+# 180 seconds of setup; then the run deletes the sandbox and exits 73 with
 # kind=upload-slot-timeout. check-result reports both as adapter-failure, so
 # no caller falls back to local execution.
-# result.json records upload_priority and upload_wait_seconds.
+# result.json records upload_priority, upload_wait_seconds (every slot and
+# archive wait in the run) and upload_wait_before_sandbox_seconds (the part of
+# it spent before any sandbox was admitted).
 # Never wrap this adapter in fm-build-lock.py: remote work consumes no local
 # heavy slot. Only a deliberate local fallback goes through that wrapper.
 # Budget guard: only explicitly permitted machine types, no snapshots. Pending reservations
