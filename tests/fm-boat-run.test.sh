@@ -1162,12 +1162,23 @@ def snapshot(p, kind):
         git(work, 'commit', '-qam', 'unpushed')
 
 def age(state, days=8):
-    """Backdate each indexed run's in-directory claim, which starts its retention clock."""
+    """Backdate each unsalvaged indexed run's in-directory claim, which starts its retention clock."""
     stamp = time.time() - days * 86400
     for index in claims(state):
-        claim = Path(json.loads(index.read_text())['output']) / 'upload/.fm-boat-claim'
-        if claim.exists():
-            os.utime(claim, (stamp, stamp))
+        record = json.loads(index.read_text())
+        if record.get('salvaged'):
+            continue
+        claim = Path(record['output']) / 'upload/.fm-boat-claim'
+        assert claim.exists(), (index, record)
+        os.utime(claim, (stamp, stamp))
+
+def publish(p, *refspecs):
+    """Push to a bare remote at p/remote.git, which restore_bundle clones as the only other copy."""
+    remote = p / 'remote.git'
+    if not remote.exists():
+        git(p, 'init', '-q', '--bare', str(remote))
+    git(p / 'work', 'push', '-q', str(remote), *refspecs)
+    return remote
 
 def held_report(state):
     report = state / 'salvage-held.json'
@@ -1203,19 +1214,22 @@ def salvaged(p, state, output=None):
         ['MANIFEST.json'] + (['files'] if manifest['files'] else []) + (['commits.bundle'] if manifest['bundle'] else []))
     return manifest, destination
 
-def restore_bundle(p, destination, manifest, base_ref):
-    """Unbundle into a fresh repository that holds only the pushed base, as a remote clone would."""
+def restore_bundle(p, destination, manifest):
+    """Unbundle into a clone of the bare remote, or an empty repository when nothing was pushed."""
     restore = p / 'restore.git'
-    git(p, 'init', '-q', '--bare', str(restore))
-    if base_ref:
-        git(restore, 'fetch', '-q', str(p / 'work'), base_ref + ':refs/heads/base')
+    if (p / 'remote.git').exists():
+        git(p, 'clone', '-q', '--bare', str(p / 'remote.git'), str(restore))
+    else:
+        git(p, 'init', '-q', '--bare', str(restore))
     bundle = str(destination / 'commits.bundle')
     git(restore, 'bundle', 'verify', '-q', bundle)
     git(restore, 'fetch', '-q', bundle, 'refs/fm-boat/*:refs/fm-boat/*')
     restored = git(restore, 'rev-parse', 'refs/fm-boat/source-head').stdout.decode().strip()
     assert restored == manifest['source_head'] == manifest['bundle']['refs']['refs/fm-boat/source-head']
     git(restore, 'fsck', '--no-dangling')
+    git(restore, 'cat-file', '-e', manifest['source_head'] + '^{tree}')
     assert git(p / 'work', 'for-each-ref', 'refs/fm-boat').stdout == b''
+    return restore
 
 def run_to(p, env, output, command='exit 0', options=()):
     return subprocess.run(['bash', str(repo / 'bin/fm-boat-run.sh'), 'run', '--worktree', str(p / 'work'),
@@ -1410,8 +1424,33 @@ for path, entry in saved.items():
 assert (destination / 'files/deleted.txt').read_text() == 'hidden edit\n'
 assert saved['script.sh']['mode'] == '100755' and manifest['bundle'] is None
 assert manifest['source_head'] == result(p)['source_head']
-assert manifest['absent_from_upload'] == ['.env', '.npmrc'], manifest['absent_from_upload']
+assert (manifest['deleted'], manifest['not_uploaded']) == ([], ['.env', '.npmrc']), manifest
 print('ok - expired uncommitted, hidden, staged and untracked-input edits are saved with a manifest and the archive deleted')
+
+p, state, env = case('upload-salvage-deletions')
+work = p / 'work'
+(work / 'sparse.txt').write_text('outside the sparse checkout\n')
+(work / 'link').symlink_to('tracked.txt')
+git(work, 'add', 'sparse.txt', 'link')
+git(work, 'commit', '-qm', 'sparse file and link')
+git(work, 'update-index', '--skip-worktree', 'sparse.txt')
+(work / 'sparse.txt').unlink()
+(work / 'link').unlink()
+(work / 'link').symlink_to('input.txt')
+r = launch(p, env, options=('--input', 'input.txt'))
+assert r.returncode == 0 and result(p)['upload_reason'] == 'uncommitted-edits', (r.stderr, result(p))
+claim = json.loads((p / 'output/upload/.fm-boat-claim').read_text())
+assert claim['withheld'] == ['sparse.txt'], claim
+age(state)
+assert reap(env).returncode == 0
+manifest, destination = salvaged(p, state)
+assert manifest['deleted'] == ['deleted.txt'], manifest
+assert manifest['not_uploaded'] == ['.env', '.npmrc', 'sparse.txt'], manifest
+saved = {entry['path']: entry for entry in manifest['files']}
+assert sorted(saved) == ['input.txt', 'link', 'tracked.txt'], saved
+assert (saved['link']['mode'], saved['link']['reason']) == ('120000', 'content-differs'), saved['link']
+assert not (destination / 'files/link').is_symlink() and (destination / 'files/link').read_text() == 'input.txt'
+print('ok - a salvage lists real deletions apart from paths never uploaded and saves a retargeted symlink as text')
 
 p, state, env = case('upload-salvage-unpushed')
 snapshot(p, 'unpushed-commit')
@@ -1420,8 +1459,45 @@ age(state)
 assert reap(env).returncode == 0
 manifest, destination = salvaged(p, state)
 assert manifest['files'] == [] and manifest['bundle']['commits'] == 1, manifest
-restore_bundle(p, destination, manifest, 'refs/remotes/origin/main')
+publish(p, 'refs/remotes/origin/main:refs/heads/main')
+main = git(p / 'work', 'rev-parse', 'refs/remotes/origin/main').stdout.decode().strip()
+assert manifest['bundle']['base'] == dict(ref='refs/remotes/origin/main', commit=main), manifest['bundle']
+restore_bundle(p, destination, manifest)
 print('ok - an expired unpushed commit is saved as a verified bundle that restores on the pushed base')
+
+p, state, env = case('upload-salvage-history-unpushed', clean_history=True)
+snapshot(p, 'unpushed-commit')
+publish(p, 'refs/remotes/origin/main:refs/heads/main')
+r = launch(p, env, options=('--history-depth', '2'))
+assert r.returncode == 0 and result(p)['upload_reason'] == 'unpushed-commit', (r.stderr, result(p))
+age(state)
+r = reap(env)
+assert r.returncode == 0 and r.stderr == b'', r.stderr
+manifest, destination = salvaged(p, state)
+assert held_report(state) == [] and manifest['bundle']['refs'] == {
+    'refs/fm-boat/source-head': result(p)['source_head']}, manifest['bundle']
+restore_bundle(p, destination, manifest)
+print('ok - an expired unpushed upload made with --history-depth is bundled, not held')
+
+p, state, env = case('upload-salvage-stale-tracking-ref')
+snapshot(p, 'clean-pushed')
+work = p / 'work'
+publish(p, 'refs/remotes/origin/main:refs/heads/main')
+git(work, 'checkout', '-q', '-b', 'topic')
+(work / 'tracked.txt').write_text('merged by squash\n')
+git(work, 'commit', '-qam', 'topic')
+publish(p, 'topic:refs/heads/topic')
+git(work, 'update-ref', 'refs/remotes/origin/topic', 'topic')
+git(p / 'remote.git', 'update-ref', '-d', 'refs/heads/topic')
+(work / 'tracked.txt').write_text('edit on the topic\n')
+assert launch(p, env).returncode == 0 and result(p)['upload_reason'] == 'uncommitted-edits'
+age(state)
+assert reap(env).returncode == 0
+manifest, destination = salvaged(p, state)
+assert manifest['bundle']['refs'] == {'refs/fm-boat/source-head': manifest['source_head']}, manifest
+restored = restore_bundle(p, destination, manifest)
+assert git(restored, 'show', manifest['source_head'] + ':tracked.txt').stdout == b'merged by squash\n'
+print('ok - a commit only a stale remote-tracking ref holds is bundled and restores from a clone of the remote')
 
 p, state, env = case('upload-salvage-both')
 snapshot(p, 'clean-pushed')
@@ -1442,7 +1518,8 @@ manifest, destination = salvaged(p, state)
 assert [(e['path'], e['reason']) for e in manifest['files']] == [('tracked.txt', 'content-differs')]
 assert (destination / 'files/tracked.txt').read_text() == 'edit on top\n'
 assert manifest['git_dir'] == str((p / 'work/.git').resolve())
-restore_bundle(p, destination, manifest, 'refs/remotes/origin/main')
+publish(p, 'refs/remotes/origin/main:refs/heads/main')
+restore_bundle(p, destination, manifest)
 print('ok - edits on an unpushed commit from a since-removed worktree save both the files and a bundle')
 
 p, state, env = case('upload-salvage-survives')
@@ -1450,7 +1527,7 @@ assert launch(p, env).returncode == 0
 age(state)
 assert reap(env).returncode == 0
 manifest, destination = salvaged(p, state)
-restore_bundle(p, destination, manifest, None)
+restore_bundle(p, destination, manifest)
 before = {path: path.read_bytes() for path in destination.rglob('*') if path.is_file()}
 for days in (8, 400):
     age(state, days)
@@ -1476,6 +1553,35 @@ salvaged(p, state)
 assert held_report(state) == []
 print('ok - a salvage that cannot write keeps the upload, lists it, and succeeds on a later sweep')
 
+p, state, env = case('upload-salvage-hash-mismatch')
+assert launch(p, env).returncode == 0
+claim = p / 'output/upload/.fm-boat-claim'
+record = json.loads(claim.read_text())
+claim.write_text(json.dumps(dict(record, sha256='0' * 64)))
+[index] = claims(state)
+partial = state / 'salvaged' / ('.' + record['id'] + '.partial')
+partial.mkdir(parents=True)
+(partial / 'files').mkdir()
+(partial / 'files/left-by-a-crash').write_text('x')
+age(state)
+r = reap(env)
+assert r.returncode == 0 and b'no longer matches the sha256' in r.stderr, r.stderr
+assert (p / 'output/upload/source.tar.gz').exists() and not partial.exists()
+[entry] = held_report(state)
+assert 'no longer matches the sha256' in entry['reason'] and entry['retry_after'] > time.time() + 5 * 3600, entry
+assert json.loads(index.read_text())['retry_after'] == entry['retry_after']
+claim.write_text(json.dumps(record))
+age(state)
+r = reap(env)
+assert r.returncode == 0 and r.stderr == b'' and held_report(state) == [entry], (r.stderr, held_report(state))
+assert (p / 'output/upload/source.tar.gz').exists() and list((state / 'salvaged').iterdir()) == []
+indexed = json.loads(index.read_text())
+index.write_text(json.dumps(dict(indexed, retry_after=time.time() - 1)))
+assert reap(env).returncode == 0
+salvaged(p, state)
+assert held_report(state) == [] and 'retry_after' not in json.loads(index.read_text())
+print('ok - an archive that no longer matches its hash is held, not reread for six hours, then salvaged; a crashed .partial is replaced')
+
 p, state, env = case('upload-salvage-no-space')
 assert launch(p, env).returncode == 0
 age(state)
@@ -1493,7 +1599,7 @@ assert 'not enough free space' in held_report(state)[0]['reason']
 assert not (state / 'salvaged').exists() or list((state / 'salvaged').iterdir()) == []
 print('ok - a salvage without free space beyond the reserve keeps the upload')
 
-for kind in ('snapshot-unknown', 'legacy-claim', 'repository-gone'):
+for kind in ('snapshot-unknown', 'legacy-claim', 'legacy-claim-unclassified', 'repository-gone'):
     p, state, env = case('upload-salvage-held-' + kind)
     run_env = env
     if kind == 'snapshot-unknown':
@@ -1505,8 +1611,9 @@ for kind in ('snapshot-unknown', 'legacy-claim', 'repository-gone'):
         run_env = dict(env, PATH=str(shim) + os.pathsep + env['PATH'])
     assert launch(p, run_env).returncode == 0
     claim = p / 'output/upload/.fm-boat-claim'
-    if kind == 'legacy-claim':
-        claim.write_text(json.dumps(dict(id=json.loads(claim.read_text())['id'], keep=True)))
+    if kind.startswith('legacy-claim'):
+        claim.write_text(json.dumps(dict(id=json.loads(claim.read_text())['id'],
+                                         keep=True if kind == 'legacy-claim' else None)))
     if kind == 'repository-gone':
         shutil.rmtree(p / 'work')
     age(state)
@@ -1517,9 +1624,16 @@ for kind in ('snapshot-unknown', 'legacy-claim', 'repository-gone'):
     assert entry['upload'] == str(p / 'output/upload'), entry
     assert {'snapshot-unknown': 'upload kept as snapshot-unknown',
             'legacy-claim': 'upload kept as unrecorded (claim predates salvage)',
+            'legacy-claim-unclassified': 'claim never classified (run ended before #271 recorded it)',
             'repository-gone': 'is not readable in'}[kind] in entry['reason'], (kind, entry)
     assert not (state / 'salvaged').exists() and len(claims(state)) == 1, kind
-print('ok - an expired snapshot-unknown, pre-salvage or repository-less upload is kept and listed')
+    if kind == 'legacy-claim':
+        [index] = claims(state)
+        with index.open() as locked:
+            fcntl.flock(locked, fcntl.LOCK_EX)
+            assert reap(env).returncode == 0
+        assert held_report(state) == [entry], held_report(state)
+print('ok - an expired snapshot-unknown, unclassified, pre-salvage or repository-less upload is kept and listed, also while another sweeper holds its index')
 
 def start_held(p, state, env, output):
     """Start a run whose command waits; markers sit in the fake VM's job directory.

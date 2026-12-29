@@ -328,19 +328,28 @@
 # indexed id, never via symlink. After seven days a kept upload is salvaged,
 # never deleted whole: the claim names the commit, archive sha256 and shared
 # Git directory, which outlives a removed worktree. Archive files that differ
-# from source_head (edits, hidden edits, staged additions, --input files) go
-# to FM_HOME/state/boat-offload/salvaged/<id>/files/, and commits that no
-# remote-tracking ref contains go to commits.bundle (refs/fm-boat/source-head;
-# restore with git fetch BUNDLE 'refs/fm-boat/*:refs/fm-boat/*' in a clone of
-# the remote). MANIFEST.json lists each saved path with its mode, sha256 and
-# reason, HEAD paths absent from the archive, and the bundle's refs. Saved
-# files are re-hashed and the bundle verified and test-unbundled before the
-# archive is deleted; upload/salvaged.json and the uploads/ index then name
-# the salvage directory, which nothing expires. An unreadable or pre-salvage
-# claim, snapshot-unknown, a missing commit, an unexpected archive member, a
-# write failure or less than 1 GiB free after saving keeps upload/ as it is;
-# each sweep lists those in FM_HOME/state/boat-offload/salvage-held.json and
-# on stderr and retries.
+# from source_head (edits, hidden edits, staged additions, --input files;
+# a symlink is saved as a file holding its target, mode 120000) go to
+# FM_HOME/state/boat-offload/salvaged/<id>/files/. Only the default branch
+# (origin/HEAD's target, else origin/main or origin/master) counts as pushed:
+# source_head and archived history tips it lacks go to commits.bundle
+# (refs/fm-boat/source-head; restore with git fetch BUNDLE
+# 'refs/fm-boat/*:refs/fm-boat/*' in a clone of the remote). MANIFEST.json
+# lists each saved path with its mode, sha256 and reason, deleted (tracked
+# files the archive lacks and would have carried), not_uploaded (tracked
+# paths left out by design: credential names, skipped symlinks, key files,
+# sparse-absent files; never apply these as deletions) and the bundle's refs
+# and base. Saved files are re-hashed and the bundle verified and
+# test-unbundled before the archive is deleted; upload/salvaged.json and the
+# uploads/ index then name the salvage directory, which nothing expires. An
+# unreadable, unclassified or pre-salvage claim, snapshot-unknown, a missing
+# commit, an archive that no longer matches its sha256, an unexpected archive
+# member, a write or Git failure or less than 1 GiB free beyond the files,
+# spool or twice the bundle keeps upload/ as it is; each sweep lists those in
+# FM_HOME/state/boat-offload/salvage-held.json and on stderr and retries. A
+# hold after the archive was read is retried no sooner than six hours later
+# (retry_after in the index and report); an index another sweeper has
+# locked keeps its previous report entry.
 # Unavailable request errors name timeout, OS error or bad response and the exception class,
 # without exception messages or output that could contain credentials.
 # A remote exit code is returned unchanged; 124 is the remote command timeout.
