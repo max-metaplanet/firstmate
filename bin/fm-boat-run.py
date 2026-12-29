@@ -13,6 +13,7 @@ import io
 import json
 import math
 import os
+import pwd
 import re
 import shlex
 import shutil
@@ -22,6 +23,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import threading
 import time
 import uuid
 from dataclasses import dataclass
@@ -278,7 +280,315 @@ git update-ref refs/remotes/origin/main "$base"
 '''
 
 
-def prepare_source(boat, job, args, upload, digest, push_timeout, reused):
+# The upload gate shares heavy-run's ticket folder and protocol
+# (mp-ai tools/heavy-run/lib/gate.js); fm-boat-run.sh --help documents it.
+UPLOAD_GATE_EXIT = 73
+UPLOAD_TICKET = re.compile(r'([012])-([0-9]{15})-([0-9]+)-[0-9a-f]{8}')
+UPLOAD_RANK = {'live-fix': 0, 'push': 0, 'preflight': 1, 'other': 2}
+UPLOAD_MARKER = 'FM_BOAT_UPLOAD_SLOT'
+LIVE_FIX_SHIFT_MS = 10 ** 12
+WAITING_STALE_SECONDS = 60
+HELD_MAX_MS = 20 * 60000
+LOCK_STALE_SECONDS = 30
+LOCK_WAIT_SECONDS = 45
+REPORT_SECONDS = 30
+
+
+def upload_priority(requested, command):
+    if requested:
+        return requested
+    joined = ' '.join(command)
+    if re.search(r'boat-pre-push|affected-tests', joined):
+        return 'push'
+    return 'preflight' if 'queue-preflight' in joined else 'other'
+
+
+def upload_gate_dir():
+    configured = os.environ.get('HEAVY_RUN_UPLOAD_GATE_DIR')
+    if configured:
+        return Path(configured)
+    try:
+        home = pwd.getpwuid(os.getuid()).pw_dir
+    except KeyError:
+        home = os.path.expanduser('~')
+    return Path(home) / '.local/state/heavy-run/upload-gate'
+
+
+def upload_slots():
+    value = os.environ.get('HEAVY_RUN_UPLOAD_SLOTS', '2')
+    return int(value) if re.fullmatch(r'[1-9][0-9]{0,2}', value) else 2
+
+
+def process_alive(pid):
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    return True
+
+
+def process_info(pids):
+    """Map each live pid to (parent pid, start-time token)."""
+    pids = sorted({pid for pid in pids if pid > 0})
+    found = {}
+    if Path('/proc/self/stat').exists():
+        for pid in pids:
+            try:
+                fields = Path('/proc', str(pid), 'stat').read_text().rsplit(')', 1)[1].split()
+                found[pid] = (int(fields[1]), fields[19])
+            except (OSError, IndexError, ValueError):
+                continue
+        return found
+    try:
+        listed = subprocess.run(['ps', '-o', 'pid=,ppid=,lstart=', '-p', ','.join(map(str, pids))],
+                                capture_output=True, text=True, timeout=20,
+                                env={'PATH': '/bin:/usr/bin', 'LC_ALL': 'C'})
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Failure('upload gate cannot read process start times', UPLOAD_GATE_EXIT) from exc
+    if listed.returncode not in (0, 1):
+        raise Failure('upload gate cannot read process start times', UPLOAD_GATE_EXIT)
+    for line in listed.stdout.splitlines():
+        fields = line.split()
+        if len(fields) > 2 and fields[0].isdigit() and fields[1].isdigit():
+            found[int(fields[0])] = (int(fields[1]), ''.join(fields[2:]))
+    return found
+
+
+@dataclass
+class UploadTicket:
+    name: str
+    pid: int
+    held: bool
+    label: str
+
+    def describe(self):
+        stamp = int(self.name[2:17])
+        priority = ('live-fix' if self.name[0] == '0' and stamp < LIVE_FIX_SHIFT_MS else
+                    {'0': 'push', '1': 'preflight', '2': 'other'}[self.name[0]])
+        return f'pid {self.pid} ({self.label}, {priority})'
+
+
+class UploadSlot:
+    """One run's place in the shared upload gate, for archive building and upload."""
+
+    def __init__(self, priority, label):
+        self.priority = priority
+        self.label = re.sub(r'[^A-Za-z0-9._-]', '-', label)[:40] or 'worktree'
+        self.directory = upload_gate_dir()
+        self.slots = upload_slots()
+        stamp = int(time.time() * 1000) - (LIVE_FIX_SHIFT_MS if priority == 'live-fix' else 0)
+        self.name = f'{UPLOAD_RANK[priority]}-{stamp:015d}-{os.getpid()}-{os.urandom(4).hex()}'
+        self.path = self.directory / self.name
+        self.start = None
+        self.created = False
+        self.held = False
+        self.inherited = False
+        self.waited = 0.0
+        self.beat = None
+        self.stop = threading.Event()
+
+    def refuse(self, what, cause=None):
+        raise Failure(f'upload gate {self.directory} {what}; refusing to upload without the '
+                      'upload limit', UPLOAD_GATE_EXIT) from cause
+
+    def write(self, text):
+        staged = self.directory / f'{self.name}.{os.urandom(4).hex()}.tmp'
+        descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, 'w') as handle:
+            handle.write(text)
+        os.replace(staged, self.path)
+        self.created = True
+
+    def held_text(self):
+        return f'{os.getpid()} {int(time.time() * 1000)} {self.start} {self.label} held'
+
+    def waiting_text(self):
+        return f'{os.getpid()} {self.start} {self.label} waiting'
+
+    @contextlib.contextmanager
+    def locked(self):
+        lock_dir = self.directory / 'lock'
+        token = f'{os.getpid()} {os.urandom(8).hex()}'
+        deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        while True:
+            try:
+                lock_dir.mkdir()
+            except FileExistsError:
+                if self.lock_dead(lock_dir):
+                    aside = self.directory / ('lock.stale-' + os.urandom(4).hex())
+                    with contextlib.suppress(OSError):
+                        lock_dir.rename(aside)
+                        if not self.lock_dead(aside):
+                            aside.rename(lock_dir)
+                    continue
+                if time.monotonic() > deadline:
+                    self.refuse(f'lock stayed taken for {LOCK_WAIT_SECONDS} s')
+                time.sleep(0.01)
+                continue
+            try:
+                (lock_dir / 'owner').write_text(token)
+            except OSError:
+                shutil.rmtree(lock_dir, ignore_errors=True)
+                raise
+            break
+        try:
+            yield
+        finally:
+            with contextlib.suppress(OSError):
+                if (lock_dir / 'owner').read_text() == token:
+                    shutil.rmtree(lock_dir, ignore_errors=True)
+
+    @staticmethod
+    def lock_dead(lock_dir):
+        try:
+            if time.time() - lock_dir.stat().st_mtime > LOCK_STALE_SECONDS:
+                return True
+            owner = (lock_dir / 'owner').read_text()
+        except OSError:
+            return False
+        if not owner:
+            return False
+        try:
+            return not process_alive(int(owner.split(' ')[0]))
+        except ValueError:
+            return True
+
+    def tickets(self):
+        now = time.time()
+        found = []
+        for name in os.listdir(self.directory):
+            path = self.directory / name
+            if name.startswith('lock.stale-'):
+                shutil.rmtree(path, ignore_errors=True)
+                continue
+            match = UPLOAD_TICKET.fullmatch(name)
+            try:
+                if not match:
+                    if name.endswith('.tmp') and now - path.stat().st_mtime > WAITING_STALE_SECONDS:
+                        path.unlink()
+                    continue
+                found.append((name, path, int(match[3]), path.read_text(), path.stat().st_mtime))
+            except FileNotFoundError:
+                continue
+        info = process_info([os.getpid(), *(f[2] for f in found)])
+        if os.getpid() not in info:
+            self.refuse('cannot read process start times')
+        live = []
+        for name, path, pid, text, modified in found:
+            tokens = text.split(' ')
+            held = text.endswith('held')
+            ours = len(tokens) == 5 if held else len(tokens) == 4 and tokens[3] == 'waiting'
+            start = (tokens[2] if held else tokens[1]) if ours else None
+            label = (tokens[3] if held else tokens[2]) if ours else 'heavy-run'
+            if name != self.name:
+                reused = start is not None and pid in info and info[pid][1] != start
+                if (not process_alive(pid) or reused or
+                        (not held and now - modified > WAITING_STALE_SECONDS)):
+                    path.unlink(missing_ok=True)
+                    continue
+                with contextlib.suppress(ValueError):
+                    if held and now * 1000 - float(tokens[1]) > HELD_MAX_MS:
+                        continue
+            live.append(UploadTicket(name, pid, held, label))
+        return sorted(live, key=lambda ticket: ticket.name)
+
+    def parent_holds(self):
+        marker = os.environ.get(UPLOAD_MARKER)
+        if not marker:
+            return False
+        path = Path(marker)
+        match = UPLOAD_TICKET.fullmatch(path.name)
+        try:
+            if not match or path.parent.resolve() != self.directory.resolve():
+                return False
+            tokens = path.read_text().split(' ')
+        except OSError:
+            return False
+        if len(tokens) != 5 or tokens[4] != 'held' or tokens[0] != match[3]:
+            return False
+        holder, current = int(match[3]), os.getpid()
+        for _ in range(64):
+            parent = process_info([current]).get(current, (0, None))[0]
+            if parent <= 1:
+                return False
+            if parent == holder:
+                return process_info([holder]).get(holder, (0, None))[1] == tokens[2]
+            current = parent
+        return False
+
+    def acquire(self):
+        if self.held or self.inherited:
+            return
+        if self.parent_holds():
+            self.inherited = True
+            print('boat-offload: using the upload slot held by parent pid ' +
+                  Path(os.environ[UPLOAD_MARKER]).name.split('-')[2], file=sys.stderr, flush=True)
+            return
+        began = time.monotonic()
+        told = None
+        try:
+            self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.start = process_info([os.getpid()]).get(os.getpid(), (0, None))[1]
+            if self.start is None:
+                self.refuse('cannot read process start times')
+            self.write(self.waiting_text())
+            while True:
+                with self.locked():
+                    if not self.path.exists():
+                        self.write(self.waiting_text())
+                    live = self.tickets()
+                    holders = [ticket for ticket in live if ticket.held]
+                    line = [ticket.name for ticket in live if not ticket.held]
+                    place = line.index(self.name)
+                    if place < self.slots - len(holders):
+                        self.held = True
+                        self.write(self.held_text())
+                        break
+                    os.utime(self.path)
+                if told is None or time.monotonic() - told >= REPORT_SECONDS:
+                    print(f'boat-offload: waiting for an upload slot ({self.priority}): place '
+                          f'{place + 1} in line; {len(holders)}/{self.slots} slots held' +
+                          ''.join((': ' if i == 0 else ', ') + ticket.describe()
+                                  for i, ticket in enumerate(holders)),
+                          file=sys.stderr, flush=True)
+                    told = time.monotonic()
+                time.sleep(1)
+        except OSError as exc:
+            self.release()
+            self.refuse('is not readable and writable', exc)
+        except Failure:
+            self.release()
+            raise
+        self.waited += time.monotonic() - began
+        os.environ[UPLOAD_MARKER] = str(self.path)
+        self.stop.clear()
+        self.beat = threading.Thread(target=self.heartbeat, daemon=True)
+        self.beat.start()
+
+    def heartbeat(self):
+        while not self.stop.wait(5):
+            with contextlib.suppress(OSError):
+                self.write(self.held_text())
+
+    def release(self):
+        if self.beat is not None:
+            self.stop.set()
+            self.beat.join()
+            self.beat = None
+        if self.created:
+            with contextlib.suppress(OSError):
+                self.path.unlink(missing_ok=True)
+            self.created = False
+        if os.environ.get(UPLOAD_MARKER) == str(self.path):
+            del os.environ[UPLOAD_MARKER]
+        self.held = False
+
+
+def prepare_source(boat, job, args, upload, digest, push_timeout, reused, slot):
     vm = job['vm_id']
     if job.get('owner') and job.get('provider') == 'boat':
         try:
@@ -286,6 +596,7 @@ def prepare_source(boat, job, args, upload, digest, push_timeout, reused):
         except RemoteCommandFailed as exc:
             raise ResetUnsupported(str(exc), exc.code) from exc
     upload_timeout = None
+    slot.acquire()
     try:
         boat.upload(vm, upload, push_timeout)
     except UploadTimedOut as exc:
@@ -294,6 +605,8 @@ def prepare_source(boat, job, args, upload, digest, push_timeout, reused):
                 or time.time() + 90 >= job['hard_expires']):
             raise
         upload_timeout = exc
+    finally:
+        slot.release()
     try:
         boat.command(vm, ['bash', '-c',
                      f'test "$(stat -c %s {REMOTE_ROOT}/source.tar.gz)" = '
@@ -2002,7 +2315,9 @@ def run(args, boats):
         raise Failure('--output must be a new writable directory', 2) from exc
     result = {'kind': 'invalid', 'remote_exit': None, 'cleanup': 'not-created',
               'swap_gib': args.swap_gib, 'provider': 'boat',
-              'requested_type': args.type, 'actual_size': args.type}
+              'requested_type': args.type, 'actual_size': args.type,
+              'upload_priority': args.upload_priority}
+    slot = UploadSlot(args.upload_priority, root.name)
     job = None
     claim = None
     code = 2
@@ -2026,10 +2341,12 @@ def run(args, boats):
         upload = output / 'upload'
         upload.mkdir()
         claim = claim_upload(boat.state, upload)
+        slot.acquire()
         head, digest, history_result = source(
             root, args.input, upload / 'source.tar.gz',
             {upstash_key_file(), *(b.account.key_file for b in boats)}, args.history_depth,
             args.history_input)
+        slot.release()
         result.update(history_result)
         upload_kept, upload_reason = classify_upload(claim, root, head, args.input)
         result.update(upload_kept=upload_kept, upload_reason=upload_reason)
@@ -2082,7 +2399,7 @@ def run(args, boats):
                 remote_root = REMOTE_ROOT
                 try:
                     result['upload_recovered'] = prepare_source(
-                        boat, job, args, upload, digest, push_timeout, reused)
+                        boat, job, args, upload, digest, push_timeout, reused, slot)
                 except Failure as exc:
                     if (args.reuse_only or not reused or not job.get('owner') or job.get('provider') != 'boat'
                             or not binding.current()):
@@ -2098,7 +2415,7 @@ def run(args, boats):
                     result.update(vm_id=vm, kind='adapter-error', reused=False,
                                   creates=result['creates'] + 1, reuse_fallback=True)
                     result['upload_recovered'] = prepare_source(
-                        boat, job, args, upload, digest, push_timeout, False)
+                        boat, job, args, upload, digest, push_timeout, False, slot)
                 command = shlex.join(args.command)
                 remote = (f'cd {remote_root}/source || exit 125; '
                           f'env -i PATH="$PATH" HOME={str(PurePosixPath(remote_root).parent)} CI=1 '
@@ -2178,6 +2495,8 @@ def run(args, boats):
     except Failure as exc:
         result['error'] = str(exc)
         code = exc.code
+        if code == UPLOAD_GATE_EXIT:
+            result['kind'] = 'upload-gate-error'
         if (isinstance(exc, UploadRejected) and result['provider'] == 'upstash' and
                 result['kind'] == 'adapter-error' and job and job.get('vm_id') and
                 result['cleanup'] == 'deleted'):
@@ -2189,6 +2508,8 @@ def run(args, boats):
         result.update(kind='adapter-error', error=type(exc).__name__)
         code = 74
     finally:
+        slot.release()
+        result['upload_wait_seconds'] = round(slot.waited, 1)
         if args.boat_account and result['kind'] == 'unavailable':
             result['kind'] = 'refused'
         result['adapter_exit'] = code
@@ -2341,6 +2662,7 @@ def main():
     runner.add_argument('--swap-gib', type=int, choices=range(5), default=0)
     runner.add_argument('--history-depth', type=int, default=None)
     runner.add_argument('--history-input', default=None)
+    runner.add_argument('--upload-priority', default=os.environ.get('FM_BOAT_UPLOAD_PRIORITY') or None)
     runner.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
     home = Path(os.environ.get('FM_HOME', ''))
@@ -2382,6 +2704,10 @@ def main():
         args.command.pop(0)
     if args.action == 'run' and (not args.command or not 1 <= args.timeout <= 2700):
         raise Failure('command required; timeout must be 1..2700 seconds', 2)
+    if args.action == 'run':
+        if args.upload_priority not in (None, *UPLOAD_RANK):
+            raise Failure('upload priority must be one of ' + ', '.join(UPLOAD_RANK), 2)
+        args.upload_priority = upload_priority(args.upload_priority, args.command)
     if args.action == 'run' and args.history_depth is not None and not 1 <= args.history_depth <= 1000:
         raise Failure('history depth must be 1..1000', 2)
     if args.action == 'run' and args.history_input and args.history_depth is not None:
