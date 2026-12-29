@@ -377,12 +377,20 @@ def upload_slot_cases():
     def finished(child, seconds=60):
         return child.wait(timeout=seconds)
 
-    def ticket(gate, pid, start, label, rank='0'):
+    def ticket(gate, pid, start, label, rank='0', held_at=None):
         gate.mkdir(parents=True, exist_ok=True)
         now = int(time.time() * 1000)
         path = gate / f'{rank}-{now:015d}-{pid}-0badc0de'
-        path.write_text(f'{pid} {now} {start} {label} held')
+        path.write_text(f'{pid} {held_at or now} {start} {label} held')
         return path
+
+    def sleeper():
+        child = subprocess.Popen(['sleep', '120'])
+        children.append(child)
+        return child, adapter.process_info([child.pid])[child.pid][1]
+
+    def archives(gate):
+        return sorted(m for m in os.listdir(gate) if m.startswith('archive-')) if gate.exists() else []
 
     def provider_calls(state):
         path = state / 'calls.jsonl'
@@ -445,6 +453,81 @@ def upload_slot_cases():
         assert tickets(gate) == []
         print('ok - upload gate: a SIGKILLed holder frees its slot for the next run')
 
+        # The held text never changes, so heavy-run's 20-minute cutoff still applies.
+        world, gate, marks, gate_env = gate_world('signals', 1)
+        p, child = direct(world, 'terminated', gate_env, seconds=60)
+        until(lambda: any(m.startswith('direct-') for m in os.listdir(marks)), what='held upload')
+        mine, = tickets(gate)
+        first, first_mtime = (gate / mine).read_text(), (gate / mine).stat().st_mtime
+        time.sleep(6)
+        assert (gate / mine).read_text() == first and (gate / mine).stat().st_mtime > first_mtime
+        fake, = (m for m in os.listdir(marks) if m.startswith('direct-'))
+        child.send_signal(signal.SIGTERM)
+        assert finished(child) == 143, (p / 'stderr.log').read_text()
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(fake.split('-')[1]), signal.SIGKILL)
+        (marks / fake).unlink(missing_ok=True)
+        assert tickets(gate) == [] and archives(gate) == []
+        blocker, start = sleeper()
+        ticket(gate, blocker.pid, start, 'blocker')
+        p, child = direct(world, 'interrupted', gate_env)
+        until(lambda: b'waiting for an upload slot' in (p / 'stderr.log').read_bytes(), what='waiter')
+        child.send_signal(signal.SIGINT)
+        assert finished(child) == 130, (p / 'stderr.log').read_text()
+        assert len(tickets(gate)) == 1 and archives(gate) == []
+        blocker.kill()
+        blocker.wait()
+        stuck, start = sleeper()
+        old = ticket(gate, stuck.pid, start, 'stuck', held_at=int(time.time() * 1000) - 21 * 60000)
+        p, child = direct(world, 'after-held-max', gate_env)
+        assert finished(child) == 0, (p / 'stderr.log').read_text()
+        assert old.exists() and result(p)['upload_wait_seconds'] < 5
+        stuck.kill()
+        stuck.wait()
+        print('ok - upload gate: SIGTERM and SIGINT free slots; held text is fixed and ignored after 20 minutes')
+
+        # An upload wait stops before it eats the sandbox's transfer and command TTL.
+        world, gate, marks, gate_env = gate_world('ttl', 1)
+        holder, start = sleeper()
+        now = int(time.time() * 1000)
+        block = gate / f'2-{now:015d}-{holder.pid}-0badc0de'
+        p, state, env = case('gate-ttl-home', {'gate_block_on_new': {
+            'path': str(block), 'text': f'{holder.pid} {now} {start} late-holder held'}})
+        env.update(gate_env, FM_TEST_SEAM='1', FM_BOAT_TEST_UPLOAD_WAIT_SECONDS='1')
+        r = launch(p, env)
+        assert r.returncode == adapter.UPLOAD_GATE_EXIT, (r.returncode, r.stderr)
+        assert result(p)['kind'] == 'upload-slot-timeout' and result(p)['cleanup'] == 'deleted', result(p)
+        assert b'no upload slot before the sandbox TTL' in r.stderr
+        assert 'scp' not in provider_calls(state) and 'new' in provider_calls(state)
+        empty(state)
+        check = subprocess.run(['bash', str(repo / 'bin/fm-boat-run.sh'), 'check-result',
+                                '--worktree', str(p / 'work'), '--result', str(p / 'output/result.json'),
+                                '--exit', str(r.returncode)], env=env, capture_output=True, text=True)
+        assert check.stdout.strip() == 'adapter-failure', check
+        assert tickets(gate) == [block.name] and archives(gate) == []
+        holder.kill()
+        holder.wait()
+        print('ok - upload gate: a capped upload wait deletes the sandbox and forbids local fallback')
+
+        # Six archives waiting to upload hold back new builds, except live fixes.
+        world, gate, marks, gate_env = gate_world('archives', 2)
+        owner, start = sleeper()
+        gate.mkdir()
+        for i in range(6):
+            (gate / f'archive-{owner.pid}-0000000{i}').write_text(f'{owner.pid} {start} built archive')
+        p_wait, waiting = direct(world, 'held-back', gate_env)
+        until(lambda: b'6 archives waiting to upload; waiting before building' in
+              (p_wait / 'stderr.log').read_bytes(), what='archive wait')
+        p_live, live = direct(world, 'live', gate_env, priority='live-fix')
+        assert finished(live) == 0, (p_live / 'stderr.log').read_text()
+        assert waiting.poll() is None and not (p_wait / 'output/upload/source.tar.gz').exists()
+        assert len(archives(gate)) == 6
+        owner.kill()
+        owner.wait()
+        assert finished(waiting) == 0, (p_wait / 'stderr.log').read_text()
+        assert archives(gate) == [] and tickets(gate) == []
+        print('ok - upload gate: six waiting archives hold back new builds; live fixes and dead owners do not')
+
         # A live pid whose start time differs from the ticket is a reused pid.
         world, gate, marks, gate_env = gate_world('pid-reuse', 1)
         reused = ticket(gate, os.getpid(), 'not-this-start', 'reused')
@@ -474,7 +557,7 @@ def upload_slot_cases():
                             '--output', str(p / 'output'), '--', 'bash', '-c', 'exit 0'],
                            env=env, capture_output=True, timeout=60)
         assert r.returncode == 0, r.stderr
-        assert r.stderr.count(b'using the upload slot held by parent pid') == 1, r.stderr
+        assert r.stderr.count(b'using the upload slot held by parent pid') == 2, r.stderr
         assert b'waiting for an upload slot' not in r.stderr
         assert tickets(gate) == []
         # The same marker from a process outside this tree is not inherited.

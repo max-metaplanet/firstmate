@@ -52,6 +52,10 @@ with (root / 'fake.lock').open('a') as handle:
         if fixture.get('required_environment'):
             assert args[args.index('--environment') + 1] == fixture['required_environment']
         name = args[args.index('--name') + 1]
+        if fixture.get('gate_block_on_new'):
+            # Upload-gate case: another holder takes the slot once the VM exists.
+            block = fixture['gate_block_on_new']
+            Path(block['path']).write_text(block['text'])
         state.append({'id': 'bx_fixture' + str(len(state)), 'name': name})
         state_path.write_text(json.dumps(state))
         if fixture.get('lost_create'):

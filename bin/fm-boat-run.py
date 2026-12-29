@@ -54,6 +54,15 @@ class RemoteCommandFailed(Failure):
     pass
 
 
+class UploadGateError(Failure):
+    def __init__(self, message):
+        super().__init__(message, UPLOAD_GATE_EXIT)
+
+
+class UploadSlotTimeout(UploadGateError):
+    pass
+
+
 class _Terminated(BaseException):
     def __init__(self, code):
         self.code = code
@@ -292,6 +301,9 @@ HELD_MAX_MS = 20 * 60000
 LOCK_STALE_SECONDS = 30
 LOCK_WAIT_SECONDS = 45
 REPORT_SECONDS = 30
+ARCHIVE_MARKER = re.compile(r'archive-([0-9]+)-[0-9a-f]{8}')
+ARCHIVE_LIMIT = 6
+UPLOAD_SETUP_SECONDS = 180
 
 
 def upload_priority(requested, command):
@@ -348,9 +360,9 @@ def process_info(pids):
                                 capture_output=True, text=True, timeout=20,
                                 env={'PATH': '/bin:/usr/bin', 'LC_ALL': 'C'})
     except (OSError, subprocess.SubprocessError) as exc:
-        raise Failure('upload gate cannot read process start times', UPLOAD_GATE_EXIT) from exc
+        raise UploadGateError('upload gate cannot read process start times') from exc
     if listed.returncode not in (0, 1):
-        raise Failure('upload gate cannot read process start times', UPLOAD_GATE_EXIT)
+        raise UploadGateError('upload gate cannot read process start times')
     for line in listed.stdout.splitlines():
         fields = line.split()
         if len(fields) > 2 and fields[0].isdigit() and fields[1].isdigit():
@@ -383,28 +395,28 @@ class UploadSlot:
         stamp = int(time.time() * 1000) - (LIVE_FIX_SHIFT_MS if priority == 'live-fix' else 0)
         self.name = f'{UPLOAD_RANK[priority]}-{stamp:015d}-{os.getpid()}-{os.urandom(4).hex()}'
         self.path = self.directory / self.name
+        self.archive = self.directory / f'archive-{os.getpid()}-{os.urandom(4).hex()}'
         self.start = None
         self.created = False
         self.held = False
-        self.inherited = False
+        self.held_line = None
         self.waited = 0.0
         self.beat = None
         self.stop = threading.Event()
 
     def refuse(self, what, cause=None):
-        raise Failure(f'upload gate {self.directory} {what}; refusing to upload without the '
-                      'upload limit', UPLOAD_GATE_EXIT) from cause
+        raise UploadGateError(f'upload gate {self.directory} {what}; refusing to upload without '
+                              'the upload limit') from cause
 
-    def write(self, text):
-        staged = self.directory / f'{self.name}.{os.urandom(4).hex()}.tmp'
+    def write(self, text, path=None):
+        path = path or self.path
+        staged = self.directory / f'{path.name}.{os.urandom(4).hex()}.tmp'
         descriptor = os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         with os.fdopen(descriptor, 'w') as handle:
             handle.write(text)
-        os.replace(staged, self.path)
-        self.created = True
-
-    def held_text(self):
-        return f'{os.getpid()} {int(time.time() * 1000)} {self.start} {self.label} held'
+        os.replace(staged, path)
+        if path == self.path:
+            self.created = True
 
     def waiting_text(self):
         return f'{os.getpid()} {self.start} {self.label} waiting'
@@ -457,7 +469,8 @@ class UploadSlot:
         except ValueError:
             return True
 
-    def tickets(self):
+    def scan(self):
+        """Delete dead entries; return the live tickets in line order and archive count."""
         now = time.time()
         found = []
         for name in os.listdir(self.directory):
@@ -465,36 +478,46 @@ class UploadSlot:
             if name.startswith('lock.stale-'):
                 shutil.rmtree(path, ignore_errors=True)
                 continue
-            match = UPLOAD_TICKET.fullmatch(name)
+            ticket = UPLOAD_TICKET.fullmatch(name)
+            archive = ARCHIVE_MARKER.fullmatch(name)
             try:
-                if not match:
+                if not (ticket or archive):
                     if name.endswith('.tmp') and now - path.stat().st_mtime > WAITING_STALE_SECONDS:
                         path.unlink()
                     continue
-                found.append((name, path, int(match[3]), path.read_text(), path.stat().st_mtime))
+                text, modified = path.read_text(), path.stat().st_mtime
             except FileNotFoundError:
                 continue
-        info = process_info([os.getpid(), *(f[2] for f in found)])
-        if os.getpid() not in info:
-            self.refuse('cannot read process start times')
-        live = []
-        for name, path, pid, text, modified in found:
             tokens = text.split(' ')
-            held = text.endswith('held')
-            ours = len(tokens) == 5 if held else len(tokens) == 4 and tokens[3] == 'waiting'
+            held = bool(ticket) and text.endswith('held')
+            if archive:
+                ours = len(tokens) == 4 and tokens[3] == 'archive'
+            else:
+                ours = len(tokens) == 5 if held else len(tokens) == 4 and tokens[3] == 'waiting'
             start = (tokens[2] if held else tokens[1]) if ours else None
             label = (tokens[3] if held else tokens[2]) if ours else 'heavy-run'
-            if name != self.name:
+            pid = int((ticket or archive)[3 if ticket else 1])
+            found.append((name, path, pid, held, bool(archive), ours, start, label, tokens, modified))
+        mine = (self.name, self.archive.name)
+        checked = [entry[2] for entry in found
+                   if entry[5] and entry[0] not in mine and process_alive(entry[2])]
+        info = process_info(checked) if checked else {}
+        live, archives = [], 0
+        for name, path, pid, held, archive, ours, start, label, tokens, modified in found:
+            if name not in mine:
                 reused = start is not None and pid in info and info[pid][1] != start
-                if (not process_alive(pid) or reused or
-                        (not held and now - modified > WAITING_STALE_SECONDS)):
+                if (not process_alive(pid) or reused or (archive and not ours) or
+                        (not archive and not held and now - modified > WAITING_STALE_SECONDS)):
                     path.unlink(missing_ok=True)
                     continue
                 with contextlib.suppress(ValueError):
                     if held and now * 1000 - float(tokens[1]) > HELD_MAX_MS:
                         continue
-            live.append(UploadTicket(name, pid, held, label))
-        return sorted(live, key=lambda ticket: ticket.name)
+            if archive:
+                archives += name != self.archive.name
+            else:
+                live.append(UploadTicket(name, pid, held, label))
+        return sorted(live, key=lambda ticket: ticket.name), archives
 
     def parent_holds(self):
         marker = os.environ.get(UPLOAD_MARKER)
@@ -520,41 +543,23 @@ class UploadSlot:
             current = parent
         return False
 
-    def acquire(self):
-        if self.held or self.inherited:
-            return
-        if self.parent_holds():
-            self.inherited = True
-            print('boat-offload: using the upload slot held by parent pid ' +
-                  Path(os.environ[UPLOAD_MARKER]).name.split('-')[2], file=sys.stderr, flush=True)
-            return
+    def gated(self, step):
+        """Run step under the gate lock once per second until it returns True."""
         began = time.monotonic()
-        told = None
         try:
             self.directory.mkdir(parents=True, exist_ok=True, mode=0o700)
-            self.start = process_info([os.getpid()]).get(os.getpid(), (0, None))[1]
+            if self.start is None:
+                self.start = process_info([os.getpid()]).get(os.getpid(), (0, None))[1]
             if self.start is None:
                 self.refuse('cannot read process start times')
-            self.write(self.waiting_text())
+            told = None
             while True:
                 with self.locked():
-                    if not self.path.exists():
-                        self.write(self.waiting_text())
-                    live = self.tickets()
-                    holders = [ticket for ticket in live if ticket.held]
-                    line = [ticket.name for ticket in live if not ticket.held]
-                    place = line.index(self.name)
-                    if place < self.slots - len(holders):
-                        self.held = True
-                        self.write(self.held_text())
-                        break
-                    os.utime(self.path)
+                    report = step()
+                if report is True:
+                    return
                 if told is None or time.monotonic() - told >= REPORT_SECONDS:
-                    print(f'boat-offload: waiting for an upload slot ({self.priority}): place '
-                          f'{place + 1} in line; {len(holders)}/{self.slots} slots held' +
-                          ''.join((': ' if i == 0 else ', ') + ticket.describe()
-                                  for i, ticket in enumerate(holders)),
-                          file=sys.stderr, flush=True)
+                    print('boat-offload: ' + report, file=sys.stderr, flush=True)
                     told = time.monotonic()
                 time.sleep(1)
         except OSError as exc:
@@ -563,7 +568,55 @@ class UploadSlot:
         except Failure:
             self.release()
             raise
-        self.waited += time.monotonic() - began
+        finally:
+            self.waited += time.monotonic() - began
+
+    def reserve_archive(self):
+        """Wait while ARCHIVE_LIMIT archives are built or waiting to upload, then count ours."""
+        if self.parent_holds():
+            return
+
+        def step():
+            _, archives = self.scan()
+            if self.priority != 'live-fix' and archives >= ARCHIVE_LIMIT:
+                return f'{archives} archives waiting to upload; waiting before building'
+            self.write(f'{os.getpid()} {self.start} {self.label} archive', self.archive)
+            return True
+        self.gated(step)
+
+    def drop_archive(self):
+        with contextlib.suppress(OSError):
+            self.archive.unlink(missing_ok=True)
+
+    def acquire(self, deadline=None):
+        if self.held:
+            return
+        if self.parent_holds():
+            print('boat-offload: using the upload slot held by parent pid ' +
+                  Path(os.environ[UPLOAD_MARKER]).name.split('-')[2], file=sys.stderr, flush=True)
+            return
+
+        def step():
+            if not self.path.exists():
+                self.write(self.waiting_text())
+            live, _ = self.scan()
+            holders = [ticket for ticket in live if ticket.held]
+            place = [ticket.name for ticket in live if not ticket.held].index(self.name)
+            if place < self.slots - len(holders):
+                self.held = True
+                self.held_line = f'{os.getpid()} {int(time.time() * 1000)} {self.start} {self.label} held'
+                self.write(self.held_line)
+                return True
+            if deadline is not None and time.time() >= deadline:
+                raise UploadSlotTimeout(
+                    'no upload slot before the sandbox TTL left only the transfer and command '
+                    'budget; refusing to upload without the upload limit')
+            os.utime(self.path)
+            return (f'waiting for an upload slot ({self.priority}): place {place + 1} in line; '
+                    f'{len(holders)}/{self.slots} slots held' +
+                    ''.join((': ' if i == 0 else ', ') + ticket.describe()
+                            for i, ticket in enumerate(holders)))
+        self.gated(step)
         os.environ[UPLOAD_MARKER] = str(self.path)
         self.stop.clear()
         self.beat = threading.Thread(target=self.heartbeat, daemon=True)
@@ -572,7 +625,10 @@ class UploadSlot:
     def heartbeat(self):
         while not self.stop.wait(5):
             with contextlib.suppress(OSError):
-                self.write(self.held_text())
+                if self.path.exists():
+                    os.utime(self.path)
+                else:
+                    self.write(self.held_line)
 
     def release(self):
         if self.beat is not None:
@@ -587,6 +643,10 @@ class UploadSlot:
             del os.environ[UPLOAD_MARKER]
         self.held = False
 
+    def finish(self):
+        self.release()
+        self.drop_archive()
+
 
 def prepare_source(boat, job, args, upload, digest, push_timeout, reused, slot):
     vm = job['vm_id']
@@ -596,7 +656,13 @@ def prepare_source(boat, job, args, upload, digest, push_timeout, reused, slot):
         except RemoteCommandFailed as exc:
             raise ResetUnsupported(str(exc), exc.code) from exc
     upload_timeout = None
-    slot.acquire()
+    # Waiting may not eat the sandbox TTL that the transfer and command need.
+    expires = min(job['hard_expires'], job['expires'] - 180)
+    deadline = expires - push_timeout - args.timeout - UPLOAD_SETUP_SECONDS
+    if os.environ.get('FM_TEST_SEAM') == '1' and os.environ.get('FM_BOAT_TEST_UPLOAD_WAIT_SECONDS'):
+        deadline = min(deadline, time.time() + float(os.environ['FM_BOAT_TEST_UPLOAD_WAIT_SECONDS']))
+    slot.acquire(deadline)
+    slot.drop_archive()
     try:
         boat.upload(vm, upload, push_timeout)
     except UploadTimedOut as exc:
@@ -2341,6 +2407,7 @@ def run(args, boats):
         upload = output / 'upload'
         upload.mkdir()
         claim = claim_upload(boat.state, upload)
+        slot.reserve_archive()
         slot.acquire()
         head, digest, history_result = source(
             root, args.input, upload / 'source.tar.gz',
@@ -2402,7 +2469,7 @@ def run(args, boats):
                         boat, job, args, upload, digest, push_timeout, reused, slot)
                 except Failure as exc:
                     if (args.reuse_only or not reused or not job.get('owner') or job.get('provider') != 'boat'
-                            or not binding.current()):
+                            or isinstance(exc, UploadGateError) or not binding.current()):
                         raise
                     boat.cleanup(job, record)
                     if not binding.current():
@@ -2495,8 +2562,9 @@ def run(args, boats):
     except Failure as exc:
         result['error'] = str(exc)
         code = exc.code
-        if code == UPLOAD_GATE_EXIT:
-            result['kind'] = 'upload-gate-error'
+        if isinstance(exc, UploadGateError):
+            result['kind'] = ('upload-slot-timeout' if isinstance(exc, UploadSlotTimeout)
+                              else 'upload-gate-error')
         if (isinstance(exc, UploadRejected) and result['provider'] == 'upstash' and
                 result['kind'] == 'adapter-error' and job and job.get('vm_id') and
                 result['cleanup'] == 'deleted'):
@@ -2508,7 +2576,7 @@ def run(args, boats):
         result.update(kind='adapter-error', error=type(exc).__name__)
         code = 74
     finally:
-        slot.release()
+        slot.finish()
         result['upload_wait_seconds'] = round(slot.waited, 1)
         if args.boat_account and result['kind'] == 'unavailable':
             result['kind'] = 'refused'
