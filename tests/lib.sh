@@ -427,6 +427,11 @@ printf '%s\n' "$FM_PR_MERGE_LINE_ROOT" >> "$FM_TEST_CLEANUP_REGISTRY"
 FM_SEAT_QUOTA_CACHE_ROOT=$(fm_test_tmproot fm-test-seat-quota-cache)
 export FM_SEAT_QUOTA_CACHE_ROOT
 
+# The Boat upload gate (bin/fm-boat-run.py, shared with heavy-run) is
+# machine-wide in production; fixture runs queue only behind each other.
+HEAVY_RUN_UPLOAD_GATE_DIR=$(fm_test_tmproot fm-test-upload-gate)
+export HEAVY_RUN_UPLOAD_GATE_DIR
+
 trap fm_test_cleanup EXIT
 trap 'fm_test_cleanup; exit 130' INT
 trap 'fm_test_cleanup; exit 143' TERM
