@@ -207,8 +207,8 @@ With `state/.afk` absent the daemon lock proves nothing and the strict watcher p
 ### Guard grace and the poll cadence
 
 `bin/fm-watch.sh` touches `state/.last-watcher-beat` once per cycle, immediately before its terminal wait (`event_wait_or_sleep`) as well as at the top of the next cycle.
-It also touches it inside a cycle, each time a bounded step such as a remote secondmate probe or a state check has just finished, and never from a timer.
-A healthy watcher's beacon can therefore legitimately age up to `FM_POLL` seconds between touches, or as long as its longest single bounded step.
+It also touches it inside a cycle, when a bounded step such as a remote secondmate probe or a state check has just finished and the last touch is at least 10 seconds old, and never from a timer.
+A healthy watcher's beacon can therefore legitimately age up to `FM_POLL` seconds between touches, or up to 10 seconds more than its longest single bounded step.
 
 A fixed 300-second grace default stops correctly bounding staleness once a home's `FM_POLL` reaches or exceeds it.
 A perfectly healthy watcher mid-wait would then read stale at the edge of every full poll cycle by definition.

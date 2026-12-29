@@ -3583,8 +3583,9 @@ test_slow_remote_probes_keep_the_beacon_and_other_wakes() {
   local dir state pid out id
   dir=$(make_slow_remote_case liveness-slow-remote rsm1 rsm2 rsm3)
   state="$dir/state"
+  # Longer than the 10 s under which a mid-cycle beat is skipped.
   run_liveness_leg "$dir" slow FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log" \
-    FM_FAKE_BEAT="$state/.last-watcher-beat" FM_REMOTE_PROBE_TIMEOUT=2
+    FM_FAKE_BEAT="$state/.last-watcher-beat" FM_REMOTE_PROBE_TIMEOUT=11
   pid=$LIVENESS_PID
   wait_ssh_calls "$dir" "$pid" 1 || fail "the first slow probe never started: $(cat "$dir/watch-slow.err")"
   # Another source reports while the mates are still being probed.
@@ -3600,7 +3601,7 @@ test_slow_remote_probes_keep_the_beacon_and_other_wakes() {
   for id in rsm1 rsm2 rsm3; do
     [ ! -e "$state/.secondmate-relaunch-$id" ] || fail "a timed-out probe relaunched $id"
   done
-  assert_contains "$(cat "$state/.watch-triage.log")" "probe exceeded 2s; endpoint state unknown" \
+  assert_contains "$(cat "$state/.watch-triage.log")" "probe exceeded 11s; endpoint state unknown" \
     "a timed-out probe was not logged as unknown"
   pass "watch liveness: slow remote probes keep the beacon moving, never relaunch, and let other wakes through"
 }
@@ -3710,7 +3711,7 @@ test_locked_quiet_home_gives_its_turn_to_the_next() {
   wait_for_exit "$LIVENESS_PID" 300 || fail "the first look at the status files did not surface"
   drain_liveness_wakes "$dir"
   lock="$state/.secondmate-liveness-rsm1.lock"
-  ( STATE="$state" bash -c '. "$1" && fm_lock_acquire_wait "$2" && sleep 60' \
+  ( STATE="$state" bash -c '. "$1" && fm_lock_acquire_wait "$2" && exec sleep 60' \
       _ "$ROOT/bin/fm-wake-lib.sh" "$lock" ) &
   holder=$!
   local i=0

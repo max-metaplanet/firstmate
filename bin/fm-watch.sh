@@ -3474,8 +3474,12 @@ watcher_beat() {
 # step has just finished, never from a timer, so a watcher stuck inside a step
 # still goes stale. A watcher that lost the singleton lock mid-cycle must not
 # refresh its successor's beacon; the top of the loop then retires it.
+# A beacon under 10 s old is left alone, so a quick cycle still beats only at its
+# top and wait, and one more beat keeps meaning one more cycle.
 watcher_progress_beat() {
-  local lock_pid
+  local lock_pid now
+  fm_epoch_seconds_to now
+  [ "$((now - watcher_beat_epoch))" -ge 10 ] || return 0
   fm_read_file_to lock_pid "$WATCH_LOCK/pid" || return 0
   [ "$lock_pid" = "$WATCHER_PID" ] || return 0
   watcher_beat
