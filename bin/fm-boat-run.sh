@@ -311,6 +311,22 @@
 # history=synthetic|screened. Synthetic mode applies only without selected history.
 # upload_bytes and push_timeout_seconds record the transfer budget.
 # upload_recovered=true records successful archive verification after scp timeout.
+# When the run ends, OUTPUT/upload/ is deleted except history-exclusions.json
+# if the snapshot was HEAD with no tracked, staged, untracked --input,
+# assume-unchanged or skip-worktree edits and HEAD is reachable from a
+# remote-tracking ref. That ref is the local view and can be stale after a
+# force-push or branch deletion; the commit stays in the local repository.
+# Otherwise, or if that cannot be determined, upload/ is kept for seven days.
+# A run that exits deletes only after result.json is written, and keeps
+# upload/ if that write fails; a killed run's upload is deleted by the next
+# sweep under the same rules. result.json records upload_kept and
+# upload_reason (clean-pushed, uncommitted-edits, unpushed-commit or
+# snapshot-unknown); source_sha256 and upload_bytes stay. A live run holds a
+# lock on upload/.fm-boat-claim and indexes it in
+# FM_HOME/state/boat-offload/uploads/; reap and each new run delete an ended
+# or killed run's upload when its policy allows, its claim is unlocked and
+# carries the indexed id (an unreadable claim expires after seven days),
+# never via symlink.
 # Unavailable request errors name timeout, OS error or bad response and the exception class,
 # without exception messages or output that could contain credentials.
 # A remote exit code is returned unchanged; 124 is the remote command timeout.
@@ -327,7 +343,7 @@
 # The home lock serializes admission/create; uncertain creates are never retried.
 # While FM_HOME/state/boat-offload/STOP exists, fresh Boat admission refuses
 # with "Boat stop marker present" (exit 75); owned idle lease reuse is unaffected.
-# State owner: FM_HOME/state/boat-offload/{jobs/<uuid>|task-<hash>.json,daily*.json,*.lock}.
+# State owner: FM_HOME/state/boat-offload/{jobs/<uuid>|task-<hash>.json,daily*.json,*.lock,uploads/*.json}.
 # The default key retains daily.json; other counters use a hash of the key path.
 # Each job stores its account key-file path and cleanup confirmation mode,
 # never its key value. Cleanup/reap

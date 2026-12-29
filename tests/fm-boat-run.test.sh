@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import random
+import re
 from decimal import Decimal
 import runpy
 from pathlib import Path
@@ -1022,7 +1023,7 @@ if sys.platform.startswith('linux'):
             assert evidence['kind'] == 'completed' and evidence['remote_exit'] == 0, evidence
             assert evidence['upload_recovered'] and evidence['cleanup'] == 'retained', evidence
             assert commands == (2 if ownership == 'reused' else 1), recorded_calls
-            archive = p / 'output/upload/source.tar.gz'
+            archive = state / 'pushed.tar.gz'
             assert archive.stat().st_size == evidence['upload_bytes']
             assert hashlib.sha256(archive.read_bytes()).hexdigest() == evidence['source_sha256']
             assert cleanup_task(env).returncode == 0
@@ -1068,7 +1069,7 @@ for history_mode in (False, True):
         options = ('--history-depth', '1') if history_mode else ()
         r = launch(p, env, options=options)
         assert r.returncode == 0, (selection, history_mode, r.stderr)
-        with tarfile.open(p / 'output/upload/source.tar.gz') as archive:
+        with tarfile.open(state / 'pushed.tar.gz') as archive:
             names = set(archive.getnames())
             expected = {'tracked.txt'} | (set(files) if selection != 'untracked' else set())
             actual = {name for name in names if name != '.git' and not name.startswith('.git/')}
@@ -1079,7 +1080,7 @@ for history_mode in (False, True):
                     assert archive.extractfile(name).read() == data, name
         assert result(p)['source_head'] == head
         assert result(p)['history'] == ('screened' if history_mode else 'synthetic')
-        assert hashlib.sha256((p / 'output/upload/source.tar.gz').read_bytes()).hexdigest() == result(p)['source_sha256']
+        assert hashlib.sha256((state / 'pushed.tar.gz').read_bytes()).hexdigest() == result(p)['source_sha256']
         empty(state)
         print('ok - actual archive source selection and bytes for ' + selection +
               ', history=' + str(history_mode), flush=True)
@@ -1104,7 +1105,7 @@ for history_mode in (False, True):
     options = ('--history-depth', '1') if history_mode else ()
     r = launch(p, env, options=options)
     assert r.returncode == 0, r.stderr
-    with tarfile.open(p / 'output/upload/source.tar.gz') as archive:
+    with tarfile.open(state / 'pushed.tar.gz') as archive:
         names = {name for name in archive.getnames() if name != '.git' and not name.startswith('.git/')}
         assert names == {'renamed.txt', 'deleted.txt', 'input.txt', 'unselected.txt'}, names
         assert archive.extractfile('deleted.txt').read() == b'restored after staged deletion\n'
@@ -1125,7 +1126,7 @@ for history_mode in (False, True):
         r = launch(p, env, options=options)
         assert r.returncode == (0 if accepted else 2), (label, r.stderr)
         if accepted:
-            with tarfile.open(p / 'output/upload/source.tar.gz') as archive:
+            with tarfile.open(state / 'pushed.tar.gz') as archive:
                 assert archive.getmember('link').issym()
                 assert archive.getmember('link').linkname == target
             empty(state)
@@ -1141,10 +1142,318 @@ assert hashlib.sha256((p / 'work/payload').read_bytes()).hexdigest().encode() in
 assert b'working edit' in r.stdout
 assert result(p)['kind'] == 'completed' and result(p)['remote_exit'] == 0
 assert result(p)['upload_bytes'] >= 8 * 1024 * 1024
-assert hashlib.sha256((p / 'output/upload/source.tar.gz').read_bytes()).hexdigest() == result(p)['source_sha256']
+assert hashlib.sha256((state / 'pushed.tar.gz').read_bytes()).hexdigest() == result(p)['source_sha256']
 assert json.loads((state / 'uploaded.json').read_text()) == ['payload', 'tracked.txt']
 empty(state)
 print('ok - prepared source reaches execution when directory synchronization is unavailable')
+
+def claims(state):
+    return sorted((state / 'uploads').glob('*.json'))
+
+def snapshot(p, kind):
+    """Shape the case's checkout; case() itself leaves uncommitted edits."""
+    work = p / 'work'
+    if kind == 'dirty':
+        return
+    git(work, 'checkout', '--', '.')
+    git(work, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+    if kind == 'unpushed-commit':
+        (work / 'tracked.txt').write_text('unpushed commit\n')
+        git(work, 'commit', '-qam', 'unpushed')
+
+def age(state, days=8):
+    """Backdate each indexed run's in-directory claim, which starts its retention clock."""
+    stamp = time.time() - days * 86400
+    for index in claims(state):
+        os.utime(Path(json.loads(index.read_text())['output']) / 'upload/.fm-boat-claim', (stamp, stamp))
+
+def run_to(p, env, output, command='exit 0', options=()):
+    return subprocess.run(['bash', str(repo / 'bin/fm-boat-run.sh'), 'run', '--worktree', str(p / 'work'),
+                           '--output', str(output), *options, '--', 'bash', '-c', command],
+                          env=env, capture_output=True, timeout=30)
+
+for outcome, settings in (('pass', None), ('push-failure', {'push_failed': True}),
+                          ('transport-failure', {'transport_failed': True})):
+    p, state, env = case('upload-clean-pushed-' + outcome, settings)
+    snapshot(p, 'clean-pushed')
+    r = launch(p, env, 'echo ran')
+    evidence = result(p)
+    assert r.returncode == (0 if outcome == 'pass' else 74), (outcome, r.stderr, evidence)
+    assert (evidence['upload_kept'], evidence['upload_reason']) == (False, 'clean-pushed'), evidence
+    assert evidence['source_sha256'] and evidence['upload_bytes'] > 0, evidence
+    assert not (p / 'output/upload').exists() and claims(state) == [], outcome
+    assert (p / 'output/result.json').exists()
+    if outcome == 'pass':
+        assert hashlib.sha256((state / 'pushed.tar.gz').read_bytes()).hexdigest() == evidence['source_sha256']
+        assert (p / 'output/command.log').exists()
+    empty(state)
+print('ok - a clean pushed snapshot deletes upload/ after result.json on pass and failure')
+
+for kind, options, reason in (('dirty', (), 'uncommitted-edits'),
+                              ('clean-pushed', ('--input', 'input.txt'), 'uncommitted-edits'),
+                              ('unpushed-commit', (), 'unpushed-commit')):
+    for outcome, settings in (('pass', None), ('transport-failure', {'transport_failed': True})):
+        p, state, env = case('upload-kept-' + kind + '-' + str(len(options)) + '-' + outcome, settings)
+        snapshot(p, kind)
+        r = launch(p, env, options=options)
+        evidence = result(p)
+        assert r.returncode == (0 if outcome == 'pass' else 74), (kind, outcome, r.stderr, evidence)
+        assert (evidence['upload_kept'], evidence['upload_reason']) == (True, reason), evidence
+        archive = p / 'output/upload/source.tar.gz'
+        assert hashlib.sha256(archive.read_bytes()).hexdigest() == evidence['source_sha256']
+        assert len(claims(state)) == 1
+        assert reap(env).returncode == 0 and archive.exists() and len(claims(state)) == 1
+        empty(state)
+print('ok - uncommitted edits, an untracked input and an unpushed commit keep upload/')
+
+for bit, change, reason in (('--assume-unchanged', 'edit', 'uncommitted-edits'),
+                            ('--assume-unchanged', 'absent', 'uncommitted-edits'),
+                            ('--assume-unchanged', 'none', 'clean-pushed'),
+                            ('--skip-worktree', 'edit', 'uncommitted-edits'),
+                            ('--skip-worktree', 'absent', 'clean-pushed')):
+    p, state, env = case('upload-hidden' + bit + '-' + change)
+    snapshot(p, 'clean-pushed')
+    work = p / 'work'
+    git(work, 'update-index', bit, 'tracked.txt')
+    if change == 'edit':
+        (work / 'tracked.txt').write_text('hidden edit\n')
+    elif change == 'absent':
+        (work / 'tracked.txt').unlink()
+    assert git(work, 'status', '--porcelain', '--untracked-files=no').stdout == b''
+    r = launch(p, env)
+    evidence = result(p)
+    assert r.returncode == 0, (bit, change, r.stderr)
+    assert evidence['upload_reason'] == reason, (bit, change, evidence)
+    assert (p / 'output/upload').exists() == (reason != 'clean-pushed'), (bit, change)
+    empty(state)
+print('ok - assume-unchanged and skip-worktree edits keep upload/; a sparse absent file does not')
+
+for kind, reason in (('clean-pushed', 'clean-pushed'), ('unpushed-commit', 'unpushed-commit')):
+    p, state, env = case('upload-detached-' + kind)
+    snapshot(p, kind)
+    git(p / 'work', 'checkout', '-q', '--detach')
+    r = launch(p, env)
+    assert r.returncode == 0 and result(p)['upload_reason'] == reason, (kind, r.stderr, result(p))
+    assert (p / 'output/upload').exists() == (reason != 'clean-pushed')
+    empty(state)
+print('ok - a detached HEAD is classified by its commit like a branch')
+
+real_git = shutil.which('git')
+for fault in ('git-fails', 'head-moves', 'bad-object-format'):
+    p, state, env = case('upload-unknown-' + fault)
+    snapshot(p, 'clean-pushed')
+    shim = p / 'git-shim'
+    shim.mkdir()
+    action = ('exit 1' if fault == 'git-fails' else
+              shlex.join([real_git, '-C', str(p / 'work'), '-c', 'user.name=Fixture', '-c',
+                          'user.email=fixture@example.invalid', 'commit', '-q', '--allow-empty',
+                          '-m', 'moved']) + ' || exit 1')
+    if fault == 'bad-object-format':
+        git(p / 'work', 'update-index', '--assume-unchanged', 'tracked.txt')
+        trigger, action = '--show-object-format', 'echo sha999; exit 0'
+    else:
+        trigger = '--ignore-submodules=none'
+    (shim / 'git').write_text('#!/bin/bash\ncase " $* " in *" ' + trigger + ' "*) ' +
+                              action + ' ;; esac\nexec ' + shlex.quote(real_git) + ' "$@"\n')
+    (shim / 'git').chmod(0o755)
+    r = launch(p, dict(env, PATH=str(shim) + os.pathsep + env['PATH']))
+    evidence = result(p)
+    assert r.returncode == 0, (fault, r.stderr)
+    assert (evidence['upload_kept'], evidence['upload_reason']) == (True, 'snapshot-unknown'), evidence
+    assert (p / 'output/upload/source.tar.gz').exists()
+    moved = git(p / 'work', 'rev-parse', 'HEAD').stdout.decode().strip() != evidence['source_head']
+    assert moved == (fault == 'head-moves'), (fault, evidence)
+    empty(state)
+print('ok - a git failure, a HEAD that moves or an unknown object format keeps upload/ as snapshot-unknown')
+
+unrecorded = subprocess.run([sys.executable, '-c', '''import importlib.util, json, pathlib, sys
+spec = importlib.util.spec_from_file_location('adapter', sys.argv[1])
+adapter = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = adapter
+spec.loader.exec_module(adapter)
+base = pathlib.Path(sys.argv[2])
+state, upload = base / 'state', base / 'output/upload'
+state.mkdir(parents=True)
+upload.mkdir(parents=True)
+(upload / 'source.tar.gz').write_bytes(b'archive')
+claim = adapter.claim_upload(state, upload)
+claim[2]['keep'] = False
+adapter.release_upload(upload.parent, claim, False)
+assert (upload / 'source.tar.gz').exists()
+assert json.loads((upload / '.fm-boat-claim').read_text())['keep'] is True
+assert len(list((state / 'uploads').glob('*.json'))) == 1
+''', str(repo / 'bin/fm-boat-run.py'), str(base / 'upload-unrecorded')], capture_output=True, text=True)
+assert unrecorded.returncode == 0, unrecorded.stderr
+print('ok - a clean pushed upload is kept for seven days when result.json could not be written')
+
+replaced = subprocess.run([sys.executable, '-c', '''import importlib.util, json, pathlib, shutil, sys
+spec = importlib.util.spec_from_file_location('adapter', sys.argv[1])
+adapter = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = adapter
+spec.loader.exec_module(adapter)
+base = pathlib.Path(sys.argv[2])
+state, upload = base / 'state', base / 'output/upload'
+state.mkdir(parents=True)
+upload.mkdir(parents=True)
+first = adapter.claim_upload(state, upload)
+first[2]['keep'] = False
+shutil.rmtree(upload.parent)
+upload.mkdir(parents=True)
+(upload / 'source.tar.gz').write_bytes(b'second run archive')
+second = adapter.claim_upload(state, upload)
+adapter.release_upload(upload.parent, first, True)
+assert (upload / 'source.tar.gz').read_bytes() == b'second run archive'
+assert json.loads((upload / '.fm-boat-claim').read_text())['id'] == second[2]['id']
+assert [p.stem for p in (state / 'uploads').glob('*.json')] == [second[2]['id']]
+second[0].close()
+''', str(repo / 'bin/fm-boat-run.py'), str(base / 'upload-release-replaced')], capture_output=True, text=True)
+assert replaced.returncode == 0, replaced.stderr
+print('ok - an ending run never deletes a later run upload that replaced its OUTPUT path')
+
+p, state, env = case('upload-kept-expires-by-reap')
+r = launch(p, env)
+assert r.returncode == 0 and result(p)['upload_kept'], r.stderr
+age(state, 6)
+assert reap(env).returncode == 0 and (p / 'output/upload/source.tar.gz').exists()
+age(state, 8)
+assert reap(env).returncode == 0
+assert not (p / 'output/upload').exists() and claims(state) == []
+assert result(p)['upload_reason'] == 'uncommitted-edits'
+
+p, state, env = case('upload-kept-expires-by-run')
+assert launch(p, env).returncode == 0
+age(state)
+r = run_to(p, env, p / 'output-next')
+assert r.returncode == 0, r.stderr
+assert not (p / 'output/upload').exists() and (p / 'output/result.json').exists()
+assert (p / 'output-next/upload/source.tar.gz').exists() and len(claims(state)) == 1
+empty(state)
+print('ok - a kept upload is deleted after seven days by reap or the next run, never sooner')
+
+def start_held(p, state, env, output):
+    """Start a run whose command waits; markers sit in the fake VM's job directory.
+
+    Relative paths keep them independent of the scratch location, which on a
+    Boat VM itself lies under /home/user/fm-job and is rewritten by the fixture.
+    """
+    for stale in state.glob('*/fm-job/started'):
+        stale.unlink()
+    command = 'touch ../started; while [ ! -e ../release ]; do sleep 0.05; done'
+    argv = ['bash', str(repo / 'bin/fm-boat-run.sh'), 'run', '--worktree', str(p / 'work'),
+            '--output', str(output), '--', 'bash', '-c', command]
+    proc = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            start_new_session=True)
+    deadline = time.monotonic() + 20
+    while True:
+        started = list(state.glob('*/fm-job/started'))
+        if started:
+            return proc, started[0].parent / 'release'
+        assert proc.poll() is None and time.monotonic() < deadline, proc.communicate()
+        time.sleep(0.05)
+
+def held_run(name, kind='clean-pushed'):
+    p, state, env = case(name)
+    snapshot(p, kind)
+    proc, release = start_held(p, state, env, p / 'output')
+    return p, state, env, proc, release
+
+def kill(proc, release):
+    """SIGKILL the adapter, then release the fake VM command it leaves running."""
+    os.killpg(proc.pid, signal.SIGKILL)
+    proc.communicate(timeout=30)
+    release.touch()
+
+def upstash_leftover(p):
+    parts = p / 'output/upload/upstash-parts-killed'
+    parts.mkdir()
+    (parts / 'source.part').write_bytes(b'x' * 4096)
+
+p, state, env, proc, release = held_run('upload-kept-while-live')
+archive = p / 'output/upload/source.tar.gz'
+assert archive.exists() and len(claims(state)) == 1
+age(state)
+assert reap(env).returncode == 0
+assert run_to(p, env, p / 'output-other', options=('--type', 'xlarge')).returncode == 2
+assert archive.exists() and len(claims(state)) == 1
+release.touch()
+out, err = proc.communicate(timeout=30)
+assert proc.returncode == 0, err
+assert not (p / 'output/upload').exists() and claims(state) == []
+empty(state)
+print('ok - reap and a concurrent run keep a live run upload even past seven days')
+
+p, state, env, proc, release = held_run('upload-swept-after-kill-clean')
+kill(proc, release)
+upstash_leftover(p)
+assert (p / 'output/upload/source.tar.gz').exists() and len(claims(state)) == 1
+r = reap(env)
+assert r.returncode == 0, r.stderr
+assert not (p / 'output/upload').exists() and claims(state) == []
+
+p, state, env, proc, release = held_run('upload-swept-after-kill-dirty', 'dirty')
+kill(proc, release)
+upstash_leftover(p)
+assert reap(env).returncode == 0
+assert (p / 'output/upload/source.tar.gz').exists() and len(claims(state)) == 1
+age(state)
+assert reap(env).returncode == 0
+assert not (p / 'output/upload').exists() and claims(state) == []
+print('ok - a killed run upload, Upstash parts included, is deleted by reap: clean pushed at once, dirty after seven days')
+
+p, state, env, proc, release = held_run('upload-corrupt-claim', 'clean-pushed')
+kill(proc, release)
+(p / 'output/upload/.fm-boat-claim').write_text('{"id": "trunc')
+assert reap(env).returncode == 0
+assert (p / 'output/upload/source.tar.gz').exists() and len(claims(state)) == 1
+age(state)
+assert reap(env).returncode == 0
+assert not (p / 'output/upload').exists() and claims(state) == []
+print('ok - an unreadable claim of a killed run is kept for seven days, then deleted')
+
+p, state, env, proc, release = held_run('upload-replaced-after-kill')
+kill(proc, release)
+(p / 'output').rename(p / 'output-killed')
+(p / 'output/upload').mkdir(parents=True)
+(p / 'output/upload/source.tar.gz').write_bytes(b'unrelated archive')
+assert reap(env).returncode == 0
+assert (p / 'output/upload/source.tar.gz').read_bytes() == b'unrelated archive'
+assert claims(state) == []
+
+p, state, env, proc, release = held_run('upload-replaced-by-live-run')
+kill(proc, release)
+[stale] = claims(state)
+stale_index = stale.read_text()
+shutil.rmtree(p / 'output')
+proc, release = start_held(p, state, env, p / 'output')
+stale.write_text(stale_index)  # as if a sweeper read it before the new run reused the path
+assert len(claims(state)) == 2
+assert reap(env).returncode == 0
+assert (p / 'output/upload/source.tar.gz').exists() and len(claims(state)) == 2
+release.touch()
+assert proc.wait(timeout=30) == 0
+assert not (p / 'output/upload').exists() and len(claims(state)) == 1
+assert reap(env).returncode == 0 and claims(state) == []
+
+p, state, env, proc, release = held_run('upload-swapped-for-symlink')
+kill(proc, release)
+decoy = p / 'decoy'
+(p / 'output/upload').rename(decoy)
+(p / 'output/upload').symlink_to(decoy)
+age(state)
+assert reap(env).returncode == 0
+assert (decoy / 'source.tar.gz').exists() and claims(state) == []
+print('ok - a stale index never deletes a replacement directory, a live run at the same path, or through a symlink')
+
+p, state, env = case('upload-index-staging-leftovers')
+(state / 'uploads').mkdir()
+old, fresh = state / 'uploads/old.tmp', state / 'uploads/fresh.tmp'
+old.write_text('{}')
+fresh.write_text('{}')
+stamp = time.time() - 7200
+os.utime(old, (stamp, stamp))
+assert reap(env).returncode == 0
+assert not old.exists() and fresh.exists()
+print('ok - reap removes abandoned upload index staging files older than an hour')
 
 p, state, env = case('corrupted-archive-copy', {'corrupt_upload': True})
 r = launch(p, env, 'echo user-command-ran')
@@ -2044,7 +2353,7 @@ for history_mode in (False, True):
             assert 'tracked.txt' in uploaded
             notice = ('boat-offload: skipped in-repo symlink: ' + selected + '\n').encode()
             assert r.stderr.count(notice) == (0 if carried else 1), r.stderr
-            with tarfile.open(p / 'output/upload/source.tar.gz') as archive:
+            with tarfile.open(state / 'pushed.tar.gz') as archive:
                 if carried:
                     member = archive.getmember(selected)
                     assert member.issym() and member.linkname == target
@@ -2617,7 +2926,7 @@ check = f"head_tip={head!r}; base_tip={base_tip!r}; old={old!r}\n" + check
 r = launch(p, env, 'python3 -c ' + shlex.quote(check), ('--history-depth', '2'))
 assert r.returncode == 0, (r.stdout, r.stderr, result(p))
 assert result(p)['history'] == 'screened'
-with tarfile.open(p / 'output/upload/source.tar.gz') as archive:
+with tarfile.open(state / 'pushed.tar.gz') as archive:
     assert any(n.startswith('.git/objects/pack/') for n in archive.getnames())
 empty(state)
 print('ok - real Git preserves both tips, bounded ancestry and tracked edits without unrelated refs/config/reflogs')
@@ -2679,14 +2988,14 @@ for index in range(6):
     oracle.mkdir()
     expected = subprocess.run(
         ['bash', '-c', 'tar xzf "$1" -C "$2" && cd "$2" && bash -c "$3" && bash -c "$4"', 'oracle',
-         str(p / 'output/upload/source.tar.gz'), str(oracle), ORACLE_SYNTHETIC, GIT_VIEW],
+         str(state / 'pushed.tar.gz'), str(oracle), ORACLE_SYNTHETIC, GIT_VIEW],
         capture_output=True, env={**{k: v for k, v in os.environ.items() if not k.startswith('GIT_')},
                                   'HOME': str(p / 'user')})
     assert expected.returncode == 0, expected.stderr
     assert r.stdout == expected.stdout, (seed, index, names, r.stdout, expected.stdout)
     view = r.stdout.decode()
     assert 'oracle host commit' not in view and 'Fixture' not in view, view
-    assert view.count('Boat-test\tboat-test@example.invalid\t2000-01-01T00:00:00Z') == 2, view
+    assert len(re.findall(r'Boat-test\tboat-test@example\.invalid\t2000-01-01T00:00:00(?:Z|\+00:00)\t', view)) == 2, view
     assert 'remotes=[]' in view and 'status=[]' in view, view
     empty(state)
 print('ok - synthetic repository matches the former wrapper bootstrap on generated sources (seed ' +
@@ -2751,7 +3060,7 @@ proof = result(p)['history_input']
 assert proof['sha256'] == hashlib.sha256(path.read_bytes()).hexdigest()
 assert proof['head'] == parent and proof['objects'] == value['objects']
 assert proof['source'] == str(work) and proof['refs'] == value['refs']
-with tarfile.open(p / 'output/upload/source.tar.gz') as archive:
+with tarfile.open(state / 'pushed.tar.gz') as archive:
     assert archive.extractfile('.env.example').read() == (work / '.env.example').read_bytes()
     config = archive.extractfile('.git/config').read()
     assert str(work).encode() not in config and b'url' not in config
@@ -2762,7 +3071,7 @@ print('ok - pinned exact snapshot beyond 1000 preserves source bytes and blank t
 git(work, 'update-ref', 'refs/remotes/origin/main', parent)
 r = next_run(p, env, options=('--history-depth', '1'))
 assert r.returncode == 0, r.stderr
-with tarfile.open(p / 'output/upload/source.tar.gz') as archive:
+with tarfile.open(state / 'pushed.tar.gz') as archive:
     assert '.env.example' in archive.getnames()
 
 # The selected old commit must still pass the ordinary commit/content guards.
