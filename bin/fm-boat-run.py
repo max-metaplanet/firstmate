@@ -792,7 +792,7 @@ def cleanup_job(state, cli_home, job, record):
 
 def terminate(number, _frame):
     if ACTIVE_CHILD is not None:
-        with contextlib.suppress(ProcessLookupError):
+        with contextlib.suppress(ProcessLookupError, PermissionError):
             os.killpg(ACTIVE_CHILD.pid, signal.SIGKILL)
     raise _Terminated(128 + number)
 
@@ -1830,7 +1830,7 @@ class Boat:
                           f' (bad response; {type(exc).__name__})') from exc
         finally:
             if process is not None and process.poll() is None:
-                with contextlib.suppress(ProcessLookupError):
+                with contextlib.suppress(ProcessLookupError, PermissionError):
                     os.killpg(process.pid, signal.SIGKILL)
                 out, err = process.communicate()
             ACTIVE_CHILD = None
