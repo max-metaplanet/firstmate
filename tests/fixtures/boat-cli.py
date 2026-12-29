@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 # Test wrapper supplies its own record root outside the isolated CLI HOME.
@@ -51,6 +52,10 @@ with (root / 'fake.lock').open('a') as handle:
         if fixture.get('required_environment'):
             assert args[args.index('--environment') + 1] == fixture['required_environment']
         name = args[args.index('--name') + 1]
+        if fixture.get('gate_block_on_new'):
+            # Upload-gate case: another holder takes the slot once the VM exists.
+            block = fixture['gate_block_on_new']
+            Path(block['path']).write_text(block['text'])
         state.append({'id': 'bx_fixture' + str(len(state)), 'name': name})
         state_path.write_text(json.dumps(state))
         if fixture.get('lost_create'):
@@ -91,6 +96,14 @@ with (root / 'fake.lock').open('a') as handle:
             source = Path(args[1])
             vm, destination = args[2].split(':', 1)
             assert destination == '/home/user/fm-job/source.tar.gz'
+        if fixture.get('upload_marks'):
+            # Upload-gate cases: mark this upload as active and log its order.
+            marks = Path(fixture['upload_marks'])
+            with (marks / 'order.log').open('a') as order:
+                order.write(fixture.get('upload_label', '') + '\n')
+            (marks / ('direct-' + str(os.getpid()))).write_text(fixture.get('upload_label', ''))
+            time.sleep(fixture.get('upload_seconds', 0))
+            (marks / ('direct-' + str(os.getpid()))).unlink()
         remote = root / vm / 'fm-job'
         remote.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, remote / 'source.tar.gz')
