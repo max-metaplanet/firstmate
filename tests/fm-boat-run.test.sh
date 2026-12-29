@@ -1165,7 +1165,57 @@ def age(state, days=8):
     """Backdate each indexed run's in-directory claim, which starts its retention clock."""
     stamp = time.time() - days * 86400
     for index in claims(state):
-        os.utime(Path(json.loads(index.read_text())['output']) / 'upload/.fm-boat-claim', (stamp, stamp))
+        claim = Path(json.loads(index.read_text())['output']) / 'upload/.fm-boat-claim'
+        if claim.exists():
+            os.utime(claim, (stamp, stamp))
+
+def held_report(state):
+    report = state / 'salvage-held.json'
+    return json.loads(report.read_text())['uploads'] if report.exists() else []
+
+def archive_members(archive):
+    """sha256 and git mode of every file and symlink in a source archive, by path."""
+    members = {}
+    with tarfile.open(archive) as tar:
+        for member in tar:
+            if member.issym():
+                members[member.name] = (hashlib.sha256(member.linkname.encode()).hexdigest(), '120000')
+            elif member.isreg():
+                members[member.name] = (hashlib.sha256(tar.extractfile(member).read()).hexdigest(),
+                                        '100755' if member.mode & 0o100 else '100644')
+    return members
+
+def salvaged(p, state, output=None):
+    """Check a salvaged upload's records agree and its files re-hash; return its manifest."""
+    upload = (output or p / 'output') / 'upload'
+    assert not (upload / 'source.tar.gz').exists() and not (upload / '.fm-boat-claim').exists()
+    note = json.loads((upload / 'salvaged.json').read_text())
+    destination = Path(note['salvaged'])
+    assert destination == state / 'salvaged' / note['id'], note
+    [index] = [json.loads(path.read_text()) for path in claims(state)
+               if json.loads(path.read_text())['id'] == note['id']]
+    assert index['salvaged'] == str(destination), index
+    manifest = json.loads((destination / 'MANIFEST.json').read_text())
+    assert manifest['upload'] == str(upload) and manifest['archive_sha256'] == note['archive_sha256']
+    for entry in manifest['files']:
+        assert hashlib.sha256((destination / 'files' / entry['path']).read_bytes()).hexdigest() == entry['sha256']
+    assert sorted(path.name for path in destination.iterdir()) == sorted(
+        ['MANIFEST.json'] + (['files'] if manifest['files'] else []) + (['commits.bundle'] if manifest['bundle'] else []))
+    return manifest, destination
+
+def restore_bundle(p, destination, manifest, base_ref):
+    """Unbundle into a fresh repository that holds only the pushed base, as a remote clone would."""
+    restore = p / 'restore.git'
+    git(p, 'init', '-q', '--bare', str(restore))
+    if base_ref:
+        git(restore, 'fetch', '-q', str(p / 'work'), base_ref + ':refs/heads/base')
+    bundle = str(destination / 'commits.bundle')
+    git(restore, 'bundle', 'verify', '-q', bundle)
+    git(restore, 'fetch', '-q', bundle, 'refs/fm-boat/*:refs/fm-boat/*')
+    restored = git(restore, 'rev-parse', 'refs/fm-boat/source-head').stdout.decode().strip()
+    assert restored == manifest['source_head'] == manifest['bundle']['refs']['refs/fm-boat/source-head']
+    git(restore, 'fsck', '--no-dangling')
+    assert git(p / 'work', 'for-each-ref', 'refs/fm-boat').stdout == b''
 
 def run_to(p, env, output, command='exit 0', options=()):
     return subprocess.run(['bash', str(repo / 'bin/fm-boat-run.sh'), 'run', '--worktree', str(p / 'work'),
@@ -1182,7 +1232,7 @@ for outcome, settings in (('pass', None), ('push-failure', {'push_failed': True}
     assert (evidence['upload_kept'], evidence['upload_reason']) == (False, 'clean-pushed'), evidence
     assert evidence['source_sha256'] and evidence['upload_bytes'] > 0, evidence
     assert not (p / 'output/upload').exists() and claims(state) == [], outcome
-    assert (p / 'output/result.json').exists()
+    assert (p / 'output/result.json').exists() and not (state / 'salvaged').exists()
     if outcome == 'pass':
         assert hashlib.sha256((state / 'pushed.tar.gz').read_bytes()).hexdigest() == evidence['source_sha256']
         assert (p / 'output/command.log').exists()
@@ -1315,20 +1365,161 @@ r = launch(p, env)
 assert r.returncode == 0 and result(p)['upload_kept'], r.stderr
 age(state, 6)
 assert reap(env).returncode == 0 and (p / 'output/upload/source.tar.gz').exists()
+assert not (state / 'salvaged').exists()
 age(state, 8)
 assert reap(env).returncode == 0
-assert not (p / 'output/upload').exists() and claims(state) == []
-assert result(p)['upload_reason'] == 'uncommitted-edits'
+manifest, destination = salvaged(p, state)
+assert result(p)['upload_reason'] == manifest['reason'] == 'uncommitted-edits'
+assert len(claims(state)) == 1 and held_report(state) == []
 
 p, state, env = case('upload-kept-expires-by-run')
 assert launch(p, env).returncode == 0
 age(state)
 r = run_to(p, env, p / 'output-next')
 assert r.returncode == 0, r.stderr
-assert not (p / 'output/upload').exists() and (p / 'output/result.json').exists()
-assert (p / 'output-next/upload/source.tar.gz').exists() and len(claims(state)) == 1
+salvaged(p, state)
+assert (p / 'output/result.json').exists()
+assert (p / 'output-next/upload/source.tar.gz').exists() and len(claims(state)) == 2
 empty(state)
-print('ok - a kept upload is deleted after seven days by reap or the next run, never sooner')
+print('ok - a kept upload is salvaged after seven days by reap or the next run, never sooner')
+
+p, state, env = case('upload-salvage-edits')
+snapshot(p, 'clean-pushed')
+work = p / 'work'
+(work / 'tracked.txt').write_text('visible edit\n')
+git(work, 'update-index', '--assume-unchanged', 'deleted.txt')
+(work / 'deleted.txt').write_text('hidden edit\n')
+(work / 'added.txt').write_text('staged addition\n')
+git(work, 'add', 'added.txt')
+(work / 'script.sh').write_text('#!/bin/sh\n')
+(work / 'script.sh').chmod(0o755)
+r = launch(p, env, options=('--input', 'input.txt', '--input', 'script.sh'))
+assert r.returncode == 0 and result(p)['upload_reason'] == 'uncommitted-edits', (r.stderr, result(p))
+members = archive_members(p / 'output/upload/source.tar.gz')
+age(state)
+r = reap(env)
+assert r.returncode == 0 and r.stderr == b'', r.stderr
+manifest, destination = salvaged(p, state)
+saved = {entry['path']: entry for entry in manifest['files']}
+assert {path: entry['reason'] for path, entry in saved.items()} == {
+    'tracked.txt': 'content-differs', 'deleted.txt': 'content-differs',
+    'added.txt': 'not-in-source-head', 'input.txt': 'not-in-source-head',
+    'script.sh': 'not-in-source-head'}, saved
+for path, entry in saved.items():
+    assert (entry['sha256'], entry['mode']) == members[path], (path, entry, members[path])
+assert (destination / 'files/deleted.txt').read_text() == 'hidden edit\n'
+assert saved['script.sh']['mode'] == '100755' and manifest['bundle'] is None
+assert manifest['source_head'] == result(p)['source_head']
+assert manifest['absent_from_upload'] == ['.env', '.npmrc'], manifest['absent_from_upload']
+print('ok - expired uncommitted, hidden, staged and untracked-input edits are saved with a manifest and the archive deleted')
+
+p, state, env = case('upload-salvage-unpushed')
+snapshot(p, 'unpushed-commit')
+assert launch(p, env).returncode == 0 and result(p)['upload_reason'] == 'unpushed-commit'
+age(state)
+assert reap(env).returncode == 0
+manifest, destination = salvaged(p, state)
+assert manifest['files'] == [] and manifest['bundle']['commits'] == 1, manifest
+restore_bundle(p, destination, manifest, 'refs/remotes/origin/main')
+print('ok - an expired unpushed commit is saved as a verified bundle that restores on the pushed base')
+
+p, state, env = case('upload-salvage-both')
+snapshot(p, 'clean-pushed')
+git(p / 'work', 'worktree', 'add', '-q', '-b', 'topic', str(p / 'linked'))
+linked = p / 'linked'
+(linked / 'tracked.txt').write_text('unpushed commit\n')
+git(linked, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-qam', 'unpushed')
+(linked / 'tracked.txt').write_text('edit on top\n')
+r = subprocess.run(['bash', str(repo / 'bin/fm-boat-run.sh'), 'run', '--worktree', str(linked),
+                    '--output', str(p / 'output'), '--', 'bash', '-c', 'exit 0'],
+                   env=env, capture_output=True, timeout=30)
+assert r.returncode == 0 and result(p)['upload_reason'] == 'uncommitted-edits', (r.stderr, result(p))
+git(p / 'work', 'worktree', 'remove', '--force', str(linked))
+assert not linked.exists()
+age(state)
+assert reap(env).returncode == 0
+manifest, destination = salvaged(p, state)
+assert [(e['path'], e['reason']) for e in manifest['files']] == [('tracked.txt', 'content-differs')]
+assert (destination / 'files/tracked.txt').read_text() == 'edit on top\n'
+assert manifest['git_dir'] == str((p / 'work/.git').resolve())
+restore_bundle(p, destination, manifest, 'refs/remotes/origin/main')
+print('ok - edits on an unpushed commit from a since-removed worktree save both the files and a bundle')
+
+p, state, env = case('upload-salvage-survives')
+assert launch(p, env).returncode == 0
+age(state)
+assert reap(env).returncode == 0
+manifest, destination = salvaged(p, state)
+restore_bundle(p, destination, manifest, None)
+before = {path: path.read_bytes() for path in destination.rglob('*') if path.is_file()}
+for days in (8, 400):
+    age(state, days)
+    assert reap(env).returncode == 0 and run_to(p, env, p / ('output-' + str(days))).returncode == 0
+    assert {path: path.read_bytes() for path in destination.rglob('*') if path.is_file()} == before
+    assert salvaged(p, state)[0] == manifest
+print('ok - saved files, bundle, manifest and records survive later reaps and runs')
+
+p, state, env = case('upload-salvage-unwritable')
+assert launch(p, env).returncode == 0
+age(state)
+(state / 'salvaged').mkdir()
+(state / 'salvaged').chmod(0o500)
+r = reap(env)
+(state / 'salvaged').chmod(0o700)
+assert r.returncode == 0 and b'kept expired upload' in r.stderr, r.stderr
+assert (p / 'output/upload/source.tar.gz').exists() and (p / 'output/upload/.fm-boat-claim').exists()
+[entry] = held_report(state)
+assert entry['upload'] == str(p / 'output/upload') and 'PermissionError' in entry['reason'], entry
+assert list((state / 'salvaged').iterdir()) == []
+assert reap(env).returncode == 0
+salvaged(p, state)
+assert held_report(state) == []
+print('ok - a salvage that cannot write keeps the upload, lists it, and succeeds on a later sweep')
+
+p, state, env = case('upload-salvage-no-space')
+assert launch(p, env).returncode == 0
+age(state)
+nospace = subprocess.run([sys.executable, '-c', '''import importlib.util, pathlib, sys
+spec = importlib.util.spec_from_file_location('adapter', sys.argv[1])
+adapter = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = adapter
+spec.loader.exec_module(adapter)
+adapter.SALVAGE_RESERVE_BYTES = 1 << 62
+adapter.sweep_uploads(pathlib.Path(sys.argv[2]))
+''', str(repo / 'bin/fm-boat-run.py'), str(state)], capture_output=True, text=True)
+assert nospace.returncode == 0 and 'not enough free space' in nospace.stderr, nospace.stderr
+assert (p / 'output/upload/source.tar.gz').exists()
+assert 'not enough free space' in held_report(state)[0]['reason']
+assert not (state / 'salvaged').exists() or list((state / 'salvaged').iterdir()) == []
+print('ok - a salvage without free space beyond the reserve keeps the upload')
+
+for kind in ('snapshot-unknown', 'legacy-claim', 'repository-gone'):
+    p, state, env = case('upload-salvage-held-' + kind)
+    run_env = env
+    if kind == 'snapshot-unknown':
+        shim = p / 'git-shim'
+        shim.mkdir()
+        (shim / 'git').write_text('#!/bin/bash\ncase " $* " in *" --ignore-submodules=none "*) exit 1 ;; esac\n'
+                                  'exec ' + shlex.quote(real_git) + ' "$@"\n')
+        (shim / 'git').chmod(0o755)
+        run_env = dict(env, PATH=str(shim) + os.pathsep + env['PATH'])
+    assert launch(p, run_env).returncode == 0
+    claim = p / 'output/upload/.fm-boat-claim'
+    if kind == 'legacy-claim':
+        claim.write_text(json.dumps(dict(id=json.loads(claim.read_text())['id'], keep=True)))
+    if kind == 'repository-gone':
+        shutil.rmtree(p / 'work')
+    age(state)
+    r = reap(env)
+    assert r.returncode == 0 and str(p / 'output/upload').encode() in r.stderr, (kind, r.stderr)
+    assert (p / 'output/upload/source.tar.gz').exists() and claim.exists(), kind
+    [entry] = held_report(state)
+    assert entry['upload'] == str(p / 'output/upload'), entry
+    assert {'snapshot-unknown': 'upload kept as snapshot-unknown',
+            'legacy-claim': 'upload kept as unrecorded (claim predates salvage)',
+            'repository-gone': 'is not readable in'}[kind] in entry['reason'], (kind, entry)
+    assert not (state / 'salvaged').exists() and len(claims(state)) == 1, kind
+print('ok - an expired snapshot-unknown, pre-salvage or repository-less upload is kept and listed')
 
 def start_held(p, state, env, output):
     """Start a run whose command waits; markers sit in the fake VM's job directory.
@@ -1368,19 +1559,22 @@ def upstash_leftover(p):
     parts.mkdir()
     (parts / 'source.part').write_bytes(b'x' * 4096)
 
-p, state, env, proc, release = held_run('upload-kept-while-live')
-archive = p / 'output/upload/source.tar.gz'
-assert archive.exists() and len(claims(state)) == 1
-age(state)
-assert reap(env).returncode == 0
-assert run_to(p, env, p / 'output-other', options=('--type', 'xlarge')).returncode == 2
-assert archive.exists() and len(claims(state)) == 1
-release.touch()
-out, err = proc.communicate(timeout=30)
-assert proc.returncode == 0, err
-assert not (p / 'output/upload').exists() and claims(state) == []
-empty(state)
-print('ok - reap and a concurrent run keep a live run upload even past seven days')
+for kind in ('clean-pushed', 'dirty'):
+    p, state, env, proc, release = held_run('upload-kept-while-live-' + kind, kind)
+    archive = p / 'output/upload/source.tar.gz'
+    assert archive.exists() and len(claims(state)) == 1
+    before = archive.read_bytes()
+    age(state)
+    assert reap(env).returncode == 0
+    assert run_to(p, env, p / 'output-other', options=('--type', 'xlarge')).returncode == 2
+    assert archive.read_bytes() == before and len(claims(state)) == 1
+    assert not (state / 'salvaged').exists() and held_report(state) == []
+    release.touch()
+    out, err = proc.communicate(timeout=30)
+    assert proc.returncode == 0, err
+    assert (p / 'output/upload').exists() == (kind == 'dirty') and len(claims(state)) == (kind == 'dirty')
+    empty(state)
+print('ok - reap and a concurrent run neither delete nor salvage a live run upload past seven days')
 
 p, state, env, proc, release = held_run('upload-swept-after-kill-clean')
 kill(proc, release)
@@ -1389,6 +1583,7 @@ assert (p / 'output/upload/source.tar.gz').exists() and len(claims(state)) == 1
 r = reap(env)
 assert r.returncode == 0, r.stderr
 assert not (p / 'output/upload').exists() and claims(state) == []
+assert not (state / 'salvaged').exists()
 
 p, state, env, proc, release = held_run('upload-swept-after-kill-dirty', 'dirty')
 kill(proc, release)
@@ -1397,8 +1592,9 @@ assert reap(env).returncode == 0
 assert (p / 'output/upload/source.tar.gz').exists() and len(claims(state)) == 1
 age(state)
 assert reap(env).returncode == 0
-assert not (p / 'output/upload').exists() and claims(state) == []
-print('ok - a killed run upload, Upstash parts included, is deleted by reap: clean pushed at once, dirty after seven days')
+salvaged(p, state)
+assert sorted(path.name for path in (p / 'output/upload').iterdir()) == ['salvaged.json']
+print('ok - a killed run upload, Upstash parts included, is swept by reap: clean pushed deleted at once, dirty salvaged after seven days')
 
 p, state, env, proc, release = held_run('upload-corrupt-claim', 'clean-pushed')
 kill(proc, release)
@@ -1406,9 +1602,12 @@ kill(proc, release)
 assert reap(env).returncode == 0
 assert (p / 'output/upload/source.tar.gz').exists() and len(claims(state)) == 1
 age(state)
-assert reap(env).returncode == 0
-assert not (p / 'output/upload').exists() and claims(state) == []
-print('ok - an unreadable claim of a killed run is kept for seven days, then deleted')
+r = reap(env)
+assert r.returncode == 0 and b'claim is unreadable' in r.stderr, r.stderr
+assert (p / 'output/upload/source.tar.gz').exists() and len(claims(state)) == 1
+assert [(e['upload'], e['reason']) for e in held_report(state)] == [(str(p / 'output/upload'), 'claim is unreadable')]
+assert not (state / 'salvaged').exists()
+print('ok - an unreadable claim of a killed run is never deleted; once expired it is kept and listed')
 
 p, state, env, proc, release = held_run('upload-replaced-after-kill')
 kill(proc, release)
