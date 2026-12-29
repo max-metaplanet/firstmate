@@ -484,13 +484,16 @@ def hidden_edits(root):
             return True
         if mode == b'120000' and path.is_symlink():
             data = os.fsencode(os.readlink(path))
+            digest = hashlib.new(object_format, b'blob %d\0' % len(data))
+            digest.update(data)
         elif (mode in (b'100644', b'100755') and path.is_file() and not path.is_symlink()
               and bool(path.stat().st_mode & 0o100) == (mode == b'100755')):
-            data = path.read_bytes()
+            with path.open('rb') as handle:
+                digest = hashlib.new(object_format, b'blob %d\0' % os.fstat(handle.fileno()).st_size)
+                for chunk in iter(lambda: handle.read(1 << 20), b''):
+                    digest.update(chunk)
         else:
             return True
-        digest = hashlib.new(object_format, b'blob %d\0' % len(data))
-        digest.update(data)
         if digest.hexdigest().encode() != oid:
             return True
     return False
@@ -519,7 +522,7 @@ def classify_upload(claim, root, head, inputs):
             keep, reason = True, 'unpushed-commit'
         else:
             keep, reason = False, 'clean-pushed'
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, ValueError, subprocess.SubprocessError):
         keep, reason = True, 'snapshot-unknown'
     handle, _, record = claim
     record['keep'] = keep
@@ -582,6 +585,16 @@ def discard_upload(fds):
         os.rmdir('upload', dir_fd=output_fd)
 
 
+def owns_upload(fds, handle):
+    """True when OUTPUT/upload still holds this run's claim, not a later run's replacement."""
+    try:
+        found = os.stat(UPLOAD_CLAIM, dir_fd=fds[1], follow_symlinks=False)
+    except FileNotFoundError:
+        return False
+    held = os.fstat(handle.fileno())
+    return (found.st_dev, found.st_ino) == (held.st_dev, held.st_ino)
+
+
 def release_upload(output, claim, recorded):
     """End the run's claim; delete a clean pushed upload only once result.json is written."""
     handle, index, record = claim
@@ -589,7 +602,7 @@ def release_upload(output, claim, recorded):
         if record['keep'] is False and recorded:
             try:
                 with upload_directory(output) as fds:
-                    if fds:
+                    if fds and owns_upload(fds, handle):
                         discard_upload(fds)
                 index.unlink(missing_ok=True)
             except OSError:

@@ -1238,7 +1238,7 @@ for kind, reason in (('clean-pushed', 'clean-pushed'), ('unpushed-commit', 'unpu
 print('ok - a detached HEAD is classified by its commit like a branch')
 
 real_git = shutil.which('git')
-for fault in ('git-fails', 'head-moves'):
+for fault in ('git-fails', 'head-moves', 'bad-object-format'):
     p, state, env = case('upload-unknown-' + fault)
     snapshot(p, 'clean-pushed')
     shim = p / 'git-shim'
@@ -1247,7 +1247,12 @@ for fault in ('git-fails', 'head-moves'):
               shlex.join([real_git, '-C', str(p / 'work'), '-c', 'user.name=Fixture', '-c',
                           'user.email=fixture@example.invalid', 'commit', '-q', '--allow-empty',
                           '-m', 'moved']) + ' || exit 1')
-    (shim / 'git').write_text('#!/bin/bash\ncase " $* " in *" --ignore-submodules=none "*) ' +
+    if fault == 'bad-object-format':
+        git(p / 'work', 'update-index', '--assume-unchanged', 'tracked.txt')
+        trigger, action = '--show-object-format', 'echo sha999; exit 0'
+    else:
+        trigger = '--ignore-submodules=none'
+    (shim / 'git').write_text('#!/bin/bash\ncase " $* " in *" ' + trigger + ' "*) ' +
                               action + ' ;; esac\nexec ' + shlex.quote(real_git) + ' "$@"\n')
     (shim / 'git').chmod(0o755)
     r = launch(p, dict(env, PATH=str(shim) + os.pathsep + env['PATH']))
@@ -1258,7 +1263,7 @@ for fault in ('git-fails', 'head-moves'):
     moved = git(p / 'work', 'rev-parse', 'HEAD').stdout.decode().strip() != evidence['source_head']
     assert moved == (fault == 'head-moves'), (fault, evidence)
     empty(state)
-print('ok - a git failure or a HEAD that moves during classification keeps upload/ as snapshot-unknown')
+print('ok - a git failure, a HEAD that moves or an unknown object format keeps upload/ as snapshot-unknown')
 
 unrecorded = subprocess.run([sys.executable, '-c', '''import importlib.util, json, pathlib, sys
 spec = importlib.util.spec_from_file_location('adapter', sys.argv[1])
@@ -1279,6 +1284,30 @@ assert len(list((state / 'uploads').glob('*.json'))) == 1
 ''', str(repo / 'bin/fm-boat-run.py'), str(base / 'upload-unrecorded')], capture_output=True, text=True)
 assert unrecorded.returncode == 0, unrecorded.stderr
 print('ok - a clean pushed upload is kept for seven days when result.json could not be written')
+
+replaced = subprocess.run([sys.executable, '-c', '''import importlib.util, json, pathlib, shutil, sys
+spec = importlib.util.spec_from_file_location('adapter', sys.argv[1])
+adapter = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = adapter
+spec.loader.exec_module(adapter)
+base = pathlib.Path(sys.argv[2])
+state, upload = base / 'state', base / 'output/upload'
+state.mkdir(parents=True)
+upload.mkdir(parents=True)
+first = adapter.claim_upload(state, upload)
+first[2]['keep'] = False
+shutil.rmtree(upload.parent)
+upload.mkdir(parents=True)
+(upload / 'source.tar.gz').write_bytes(b'second run archive')
+second = adapter.claim_upload(state, upload)
+adapter.release_upload(upload.parent, first, True)
+assert (upload / 'source.tar.gz').read_bytes() == b'second run archive'
+assert json.loads((upload / '.fm-boat-claim').read_text())['id'] == second[2]['id']
+assert [p.stem for p in (state / 'uploads').glob('*.json')] == [second[2]['id']]
+second[0].close()
+''', str(repo / 'bin/fm-boat-run.py'), str(base / 'upload-release-replaced')], capture_output=True, text=True)
+assert replaced.returncode == 0, replaced.stderr
+print('ok - an ending run never deletes a later run upload that replaced its OUTPUT path')
 
 p, state, env = case('upload-kept-expires-by-reap')
 r = launch(p, env)
@@ -1327,9 +1356,11 @@ def held_run(name, kind='clean-pushed'):
     proc, release = start_held(p, state, env, p / 'output')
     return p, state, env, proc, release
 
-def kill(proc):
+def kill(proc, release):
+    """SIGKILL the adapter, then release the fake VM command it leaves running."""
     os.killpg(proc.pid, signal.SIGKILL)
     proc.communicate(timeout=30)
+    release.touch()
 
 def upstash_leftover(p):
     parts = p / 'output/upload/upstash-parts-killed'
@@ -1351,7 +1382,7 @@ empty(state)
 print('ok - reap and a concurrent run keep a live run upload even past seven days')
 
 p, state, env, proc, release = held_run('upload-swept-after-kill-clean')
-kill(proc)
+kill(proc, release)
 upstash_leftover(p)
 assert (p / 'output/upload/source.tar.gz').exists() and len(claims(state)) == 1
 r = reap(env)
@@ -1359,7 +1390,7 @@ assert r.returncode == 0, r.stderr
 assert not (p / 'output/upload').exists() and claims(state) == []
 
 p, state, env, proc, release = held_run('upload-swept-after-kill-dirty', 'dirty')
-kill(proc)
+kill(proc, release)
 upstash_leftover(p)
 assert reap(env).returncode == 0
 assert (p / 'output/upload/source.tar.gz').exists() and len(claims(state)) == 1
@@ -1369,7 +1400,7 @@ assert not (p / 'output/upload').exists() and claims(state) == []
 print('ok - a killed run upload, Upstash parts included, is deleted by reap: clean pushed at once, dirty after seven days')
 
 p, state, env, proc, release = held_run('upload-corrupt-claim', 'clean-pushed')
-kill(proc)
+kill(proc, release)
 (p / 'output/upload/.fm-boat-claim').write_text('{"id": "trunc')
 assert reap(env).returncode == 0
 assert (p / 'output/upload/source.tar.gz').exists() and len(claims(state)) == 1
@@ -1379,7 +1410,7 @@ assert not (p / 'output/upload').exists() and claims(state) == []
 print('ok - an unreadable claim of a killed run is kept for seven days, then deleted')
 
 p, state, env, proc, release = held_run('upload-replaced-after-kill')
-kill(proc)
+kill(proc, release)
 (p / 'output').rename(p / 'output-killed')
 (p / 'output/upload').mkdir(parents=True)
 (p / 'output/upload/source.tar.gz').write_bytes(b'unrelated archive')
@@ -1388,7 +1419,7 @@ assert (p / 'output/upload/source.tar.gz').read_bytes() == b'unrelated archive'
 assert claims(state) == []
 
 p, state, env, proc, release = held_run('upload-replaced-by-live-run')
-kill(proc)
+kill(proc, release)
 [stale] = claims(state)
 stale_index = stale.read_text()
 shutil.rmtree(p / 'output')
@@ -1403,7 +1434,7 @@ assert not (p / 'output/upload').exists() and len(claims(state)) == 1
 assert reap(env).returncode == 0 and claims(state) == []
 
 p, state, env, proc, release = held_run('upload-swapped-for-symlink')
-kill(proc)
+kill(proc, release)
 decoy = p / 'decoy'
 (p / 'output/upload').rename(decoy)
 (p / 'output/upload').symlink_to(decoy)
