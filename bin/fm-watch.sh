@@ -1252,8 +1252,8 @@ secondmate_liveness_tick() {
   local now meta id kind
   fm_epoch_seconds_to now
   local bound_marker attempts notify_key reason queued err first_reason='' failed=0
-  local quiet_meta=''
-  local -a mates=()
+  local quiet=0
+  local -a mates=() quiet_mates=()
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
     kind=$(fm_meta_get "$meta" kind 2>/dev/null || true)
@@ -1262,22 +1262,24 @@ secondmate_liveness_tick() {
     id=${id%.meta}
     case "$id" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
     if secondmate_is_quiet "$meta" "$id"; then
-      [ -z "$quiet_meta" ] || continue
       [ "$(age_of "$STATE/.secondmate-quiet-probe-$id")" -ge "$SECONDMATE_QUIET_PROBE_SECS" ] || continue
-      quiet_meta=$meta
+      quiet_mates+=("$meta")
     else
       mates+=("$meta")
     fi
   done
-  [ -z "$quiet_meta" ] || mates+=("$quiet_meta")
-  for meta in ${mates[@]+"${mates[@]}"}; do
+  # The empty entry separates the two: everything after it is quiet.
+  for meta in ${mates[@]+"${mates[@]}"} '' ${quiet_mates[@]+"${quiet_mates[@]}"}; do
+    if [ -z "$meta" ]; then
+      quiet=1
+      continue
+    fi
     id=${meta##*/}
     id=${id%.meta}
-    if [ "$meta" = "$quiet_meta" ]; then
-      [ -z "$first_reason" ] || continue
-    fi
+    [ "$quiet" -eq 0 ] || [ -z "$first_reason" ] || break
+    # A quiet mate whose lock is held gives its turn to the next one due.
     fm_secondmate_liveness_lock "$id" || continue
-    if [ "$meta" = "$quiet_meta" ] && ! touch "$STATE/.secondmate-quiet-probe-$id"; then
+    if [ "$quiet" -eq 1 ] && ! touch "$STATE/.secondmate-quiet-probe-$id"; then
       fm_secondmate_liveness_unlock "$id"
       failed=1
       continue
@@ -1340,6 +1342,7 @@ secondmate_liveness_tick() {
       triage_log "secondmate $id liveness error: $err" || true
       failed=1
     fi
+    [ "$quiet" -eq 0 ] || break
   done
   touch "$tick_marker" || failed=1
   [ -z "$first_reason" ] || wake "$first_reason"

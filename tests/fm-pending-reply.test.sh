@@ -1642,6 +1642,7 @@ test_remote_repost_waits_for_the_reply_channel() {
   state="$home/state"
   hook_log="$TMP_ROOT/remote-repost.log"
   : > "$hook_log"
+  # shellcheck disable=SC2031
   export FM_PENDING_REPLY_NOW=5000
   # Invoked indirectly through FM_PENDING_REPLY_SEND_HOOK.
   # shellcheck disable=SC2329
