@@ -3538,7 +3538,8 @@ test_secondmate_liveness_tick_skips_mate_whose_lock_is_held() {
 # make_slow_remote_case <name> <mate>...: a liveness case whose only mates are
 # remote. The fake ssh first logs the mate and the beacon it can see at that
 # moment, then holds the probe: 200 s by default, or forever, deaf to TERM, for
-# FM_FAKE_HUNG_MATE. FM_FAKE_LIVE_MATE answers alive at once.
+# FM_FAKE_HUNG_MATE, which says dead before it hangs. FM_FAKE_LIVE_MATE answers
+# alive and FM_FAKE_DEAD_MATE dead at once.
 make_slow_remote_case() {
   local name=$1 dir id
   shift
@@ -3556,7 +3557,8 @@ mate=
 for arg in "$@"; do case "$arg" in host-*) mate=${arg#host-} ;; esac; done
 printf '%s\t%s\n' "$mate" "$(cat "$FM_FAKE_BEAT")" >> "$FM_FAKE_SSH_LOG"
 if [ "$mate" = "${FM_FAKE_LIVE_MATE:-}" ]; then printf 'alive\n'; exit 0; fi
-if [ "$mate" = "${FM_FAKE_HUNG_MATE:-}" ]; then trap '' TERM; while :; do sleep 1; done; fi
+if [ "$mate" = "${FM_FAKE_DEAD_MATE:-}" ]; then printf 'dead\n'; exit 0; fi
+if [ "$mate" = "${FM_FAKE_HUNG_MATE:-}" ]; then printf 'dead\n'; trap '' TERM; while :; do sleep 1; done; fi
 sleep 200
 printf 'dead\n'
 SH
@@ -3666,6 +3668,55 @@ test_quiet_remote_home_is_probed_apart_and_rarely() {
   [ "$(sed -n "$((count + 1))p" "$dir/ssh.log" | cut -f1)" = rsm1 ] \
     || fail "new activity did not return the home to ordinary checks: $(cut -f1 "$dir/ssh.log")"
   pass "watch liveness: a quiet remote home is probed last and rarely, cannot stall the beacon, and returns on new activity"
+}
+
+test_dead_quiet_remote_home_reaches_the_relaunch_limit() {
+  local dir state round out
+  dir=$(make_slow_remote_case liveness-quiet-dead rsm1)
+  state="$dir/state"
+  : > "$state/rsm1.status"
+  touch -t 202001010000 "$state/rsm1.status"
+  run_liveness_leg "$dir" dead-seen FM_SECONDMATE_LIVENESS_SECS=99999999 \
+    FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log" FM_FAKE_BEAT="$state/.last-watcher-beat"
+  touch "$state/.secondmate-liveness-tick"
+  wait_for_exit "$LIVENESS_PID" 300 || fail "the first look at the status file did not surface"
+  drain_liveness_wakes "$dir"
+  # Three attempts, then the pause: all inside one quiet interval.
+  for round in 1 2 3 4; do
+    run_liveness_leg "$dir" "dead-$round" FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log" \
+      FM_FAKE_BEAT="$state/.last-watcher-beat" FM_FAKE_DEAD_MATE=rsm1
+    wait_for_exit "$LIVENESS_PID" 300 || fail "round $round never probed the dead quiet home again"
+    out=$(cat "$dir/watch-dead-$round.out")
+    drain_liveness_wakes "$dir"
+  done
+  assert_contains "$out" "secondmate rsm1 auto-relaunch paused after 3 attempts" \
+    "a dead quiet home did not reach the relaunch limit"
+  [ "$(grep -c 'attempt$' "$state/.secondmate-relaunch-rsm1")" -eq 3 ] \
+    || fail "the dead quiet home was not tried exactly three times: $(cat "$state/.secondmate-relaunch-rsm1")"
+  pass "watch liveness: a dead quiet remote home reaches the relaunch limit instead of retrying every hour"
+}
+
+test_hung_crew_state_read_does_not_hold_up_a_signal() {
+  local dir state
+  dir=$(make_slow_remote_case signal-hung-remote rsm1)
+  state="$dir/state"
+  touch "$state/.secondmate-liveness-tick"
+  # The first look at a status file always surfaces; only a later routine line
+  # is classified through the crew-state read.
+  printf 'working: started\n' > "$state/rsm1.status"
+  run_liveness_leg "$dir" signal-seen FM_SECONDMATE_LIVENESS_SECS=99999999
+  wait_for_exit "$LIVENESS_PID" 300 || fail "the first look at the status file did not surface"
+  drain_liveness_wakes "$dir"
+  : > "$dir/ssh.log"
+  printf 'working: still on it\n' >> "$state/rsm1.status"
+  run_liveness_leg "$dir" signal FM_SECONDMATE_LIVENESS_SECS=99999999 \
+    FM_CREW_STATE_BIN="$ROOT/bin/fm-crew-state.sh" FM_REMOTE_PROBE_TIMEOUT=2 \
+    FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log" \
+    FM_FAKE_BEAT="$state/.last-watcher-beat" FM_FAKE_HUNG_MATE=rsm1
+  wait_for_exit "$LIVENESS_PID" 300 || fail "a hung crew-state read held the loop"
+  [ -s "$dir/ssh.log" ] || fail "the signal was classified without the remote read this test is about"
+  assert_contains "$(cat "$dir/watch-signal.out")" "rsm1.status" "the mate's report did not surface"
+  pass "watch signal: a remote crew-state read that never returns is cut off and the report surfaces"
 }
 
 test_secondmate_liveness_tick_preserves_unreachable_remote() {
@@ -3783,3 +3834,5 @@ test_secondmate_liveness_tick_preserves_unreachable_remote
 test_slow_remote_probes_keep_the_beacon_and_other_wakes
 test_hung_remote_probe_does_not_hold_up_the_next_mate
 test_quiet_remote_home_is_probed_apart_and_rarely
+test_dead_quiet_remote_home_reaches_the_relaunch_limit
+test_hung_crew_state_read_does_not_hold_up_a_signal

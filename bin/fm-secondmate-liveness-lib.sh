@@ -276,7 +276,7 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll> [timeout-secs]
   return 0
 }
 
-# fm_secondmate_liveness_relaunch <meta> <id> [timeout-secs]
+# fm_secondmate_liveness_relaunch <meta> <id> [timeout-secs] [progress-command]
 #
 # Acts on a `relaunchable` probe verdict for <id>: takes the per-home relaunch
 # lock, records the attempt, kills a confirmed-dead local endpoint if required
@@ -288,9 +288,10 @@ fm_secondmate_liveness_probe() {  # <meta> <id> <full|poll> [timeout-secs]
 # the ledger cannot be read, or the attempt row cannot be appended, nothing is
 # killed or spawned and no attempt is recorded: the verdict becomes
 # FM_SM_LIVE_STATUS=skipped with FM_SM_LIVE_REASON set and this returns 1.
+# The progress command runs once, between the lock wait and the spawn.
 # Caller holds the liveness lock and owns reporting.
-fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
-  local meta=$1 id=$2 timeout=${3:-} relaunch_lock wait_seconds rc=0
+fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs] [progress-command]
+  local meta=$1 id=$2 timeout=${3:-} progress=${4:-} relaunch_lock wait_seconds rc=0
   FM_SM_LIVE_OUT='' FM_SM_LIVE_RC=0
   if ! fm_secondmate_liveness_recent_attempts "$id" 0 >/dev/null; then
     FM_SM_LIVE_STATUS=skipped
@@ -307,6 +308,7 @@ fm_secondmate_liveness_relaunch() {  # <meta> <id> [timeout-secs]
     FM_SM_LIVE_RC=1
     return 1
   fi
+  [ -z "$progress" ] || "$progress"
   if ! fm_secondmate_liveness_ledger_add "$id" attempt; then
     fm_lock_release "$relaunch_lock" || true
     FM_SM_LIVE_STATUS=skipped
