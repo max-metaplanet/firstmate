@@ -324,10 +324,33 @@
 # upload_reason (clean-pushed, uncommitted-edits, unpushed-commit or
 # snapshot-unknown); source_sha256 and upload_bytes stay. A live run holds a
 # lock on upload/.fm-boat-claim and indexes it in
-# FM_HOME/state/boat-offload/uploads/; reap and each new run delete an ended
-# or killed run's upload when its policy allows, its claim is unlocked and
-# carries the indexed id (an unreadable claim expires after seven days),
-# never via symlink.
+# FM_HOME/state/boat-offload/uploads/; reap and each new run sweep an ended
+# or killed run's upload only when its claim is unlocked and carries the
+# indexed id, never via symlink. After seven days a kept upload is salvaged,
+# never deleted whole: the claim names the commit, archive sha256 and shared
+# Git directory, which outlives a removed worktree. Archive files that differ
+# from source_head (edits, hidden edits, staged additions, --input files;
+# a symlink is saved as a file holding its target, mode 120000) go to
+# FM_HOME/state/boat-offload/salvaged/<id>/files/. Only the default branch
+# (origin/HEAD's target, else origin/main or origin/master) counts as pushed:
+# source_head and archived history tips it lacks go to commits.bundle
+# (refs/fm-boat/source-head; restore with git fetch BUNDLE
+# 'refs/fm-boat/*:refs/fm-boat/*' in a clone of the remote). MANIFEST.json
+# lists each saved path with its mode, sha256 and reason, deleted (tracked
+# files the archive lacks and would have carried), not_uploaded (tracked
+# paths left out by design: credential names, skipped symlinks, key files,
+# sparse-absent files; never apply these as deletions) and the bundle's refs
+# and base. Saved files are re-hashed and the bundle verified and
+# test-unbundled before the archive is deleted; upload/salvaged.json and the
+# uploads/ index then name the salvage directory, which nothing expires. An
+# unreadable, unclassified or pre-salvage claim, snapshot-unknown, a missing
+# commit, an archive that no longer matches its sha256, an unexpected archive
+# member, a write or Git failure or less than 1 GiB free beyond the files,
+# spool or twice the bundle keeps upload/ as it is; each sweep lists those in
+# FM_HOME/state/boat-offload/salvage-held.json and on stderr and retries. A
+# hold after the archive was read is retried no sooner than six hours later
+# (retry_after in the index and report); an index another sweeper has
+# locked keeps its previous report entry.
 # Unavailable request errors name timeout, OS error or bad response and the exception class,
 # without exception messages or output that could contain credentials.
 # A remote exit code is returned unchanged; 124 is the remote command timeout.
@@ -386,7 +409,8 @@
 # The home lock serializes admission/create; uncertain creates are never retried.
 # While FM_HOME/state/boat-offload/STOP exists, fresh Boat admission refuses
 # with "Boat stop marker present" (exit 75); owned idle lease reuse is unaffected.
-# State owner: FM_HOME/state/boat-offload/{jobs/<uuid>|task-<hash>.json,daily*.json,*.lock,uploads/*.json}.
+# State owner: FM_HOME/state/boat-offload/{jobs/<uuid>|task-<hash>.json,daily*.json,*.lock,uploads/*.json,
+# salvaged/<id>/,salvage-held.json}.
 # The default key retains daily.json; other counters use a hash of the key path.
 # Each job stores its account key-file path and cleanup confirmation mode,
 # never its key value. Cleanup/reap

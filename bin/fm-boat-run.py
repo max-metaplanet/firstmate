@@ -812,7 +812,11 @@ def save(path, value):
 
 
 UPLOAD_KEEP_SECONDS = 7 * 86400
-UPLOAD_RECORDS = frozenset({'history-exclusions.json'})
+UPLOAD_RECORDS = frozenset({'history-exclusions.json', 'salvaged.json'})
+SALVAGE_REASONS = frozenset({'uncommitted-edits', 'unpushed-commit'})
+SALVAGE_RESERVE_BYTES = 1 << 30
+SALVAGE_SPOOL_BYTES = 1 << 24
+SALVAGE_RETRY_SECONDS = 6 * 3600
 UPLOAD_CLAIM = '.fm-boat-claim'
 DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
 
@@ -878,15 +882,36 @@ def hidden_edits(root):
     return False
 
 
-def classify_upload(claim, root, head, inputs):
+def withheld_paths(root, key_files):
+    withheld = set()
+    for entry in filter(None, git(root, 'ls-files', '-v', '-z').split(b'\0')):
+        tag, name = entry.split(b' ', 1)
+        if tag in (b'S', b's') and not os.path.lexists(root / os.fsdecode(name)):
+            withheld.add(os.fsdecode(name))
+    top = root.resolve()
+    for key in key_files:
+        with contextlib.suppress(ValueError, OSError):
+            withheld.add(str(Path(key).resolve().relative_to(top)))
+    return sorted(withheld)
+
+
+def classify_upload(claim, root, head, inputs, digest, key_files):
     """Keep the upload unless HEAD is clean, unchanged and on a remote-tracking ref.
 
     This runs after the archive is built, so an edit made and reverted in
     between classifies a dirty archive as clean. A remote-tracking ref is the
     local view of the remote and can be stale after a force-push or branch
-    deletion; the commit itself is still in the local repository.
+    deletion; the commit itself is still in the local repository. The claim
+    records the commit, archive hash and shared Git directory, which outlives
+    a removed worktree, so an expired upload can be salvaged. It also lists
+    as withheld the tracked paths the archive lacks without being deleted:
+    skip-worktree files absent from a sparse checkout and configured key files.
     """
+    handle, _, record = claim
     try:
+        common = os.fsdecode(git(root, 'rev-parse', '--git-common-dir').strip())
+        record.update(head=head, sha256=digest, git_dir=str((root / common).resolve()),
+                      withheld=withheld_paths(root, key_files))
         status = git(root, '-c', 'core.fsmonitor=false', '--no-optional-locks', 'status',
                      '--porcelain', '-z', '--untracked-files=no', '--ignore-submodules=none')
         tracked = set(git(root, '--literal-pathspecs', 'ls-files', '-z', '--', *inputs).split(b'\0')
@@ -903,8 +928,7 @@ def classify_upload(claim, root, head, inputs):
             keep, reason = False, 'clean-pushed'
     except (OSError, ValueError, subprocess.SubprocessError):
         keep, reason = True, 'snapshot-unknown'
-    handle, _, record = claim
-    record['keep'] = keep
+    record.update(keep=keep, reason=reason)
     rewrite_claim(handle, record)
     return keep, reason
 
@@ -988,60 +1012,412 @@ def release_upload(output, claim, recorded):
                 pass  # The index stays, so the next sweep retries once this lock is free.
         else:
             record['keep'] = True
+            record.setdefault('reason', 'snapshot-unknown')
             rewrite_claim(handle, record)
     finally:
         handle.close()
 
 
-def sweep_upload(output, claim_id):
-    """Apply retention to one ended run's upload; True once its index is no longer needed."""
+class Held(Exception):
+    """An expired kept upload that salvage cannot save safely; it stays where it is.
+
+    retry_after is set when the archive was already read, so sweeps back off.
+    """
+
+    def __init__(self, reason, retry_after=None):
+        super().__init__(reason)
+        self.retry_after = retry_after
+
+
+def ensure_space(path, needed):
+    free = os.statvfs(path)
+    if free.f_bavail * free.f_frsize < needed + SALVAGE_RESERVE_BYTES:
+        raise Held('not enough free space under %s to save %d bytes and keep %d free'
+                   % (path, needed, SALVAGE_RESERVE_BYTES))
+
+
+def history_tips(archive, member):
+    """Commit IDs named by the screened history copy the archive carries under .git/."""
+    if member.name.startswith('.git/reftable'):
+        raise Held('archived history uses reftable refs')
+    if not member.isreg() or not (member.name.startswith('.git/refs/') or member.name == '.git/packed-refs'):
+        return set()
+    tips = set()
+    for line in archive.extractfile(member).read().decode('ascii', 'replace').splitlines():
+        line = line.strip()
+        if not line or line[0] in '#^' or line.startswith('ref:'):
+            continue
+        oid = line.split()[0]
+        if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', oid):
+            raise Held('archived history ref is unreadable: ' + member.name)
+        tips.add(oid)
+    return tips
+
+
+def fsync_directories(top):
+    for directory, _, _ in os.walk(top):
+        descriptor = os.open(directory, DIRECTORY_FLAGS)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+
+
+def save_differences(upload_fd, staging, repo, head, object_format, digest, withheld):
+    """Copy archive members that differ from HEAD's tree into staging/files/.
+
+    Returns the saved entries, the HEAD paths the archive lacks split into
+    deleted (regular files it would have carried) and not_uploaded (paths it
+    leaves out by design, symlinks it skips, key files and files absent from
+    a sparse checkout, as recorded in withheld), and the commits the
+    archive's history copy names. Anything the archive holds that is not a
+    plain file, symlink or directory under a normalized name holds the
+    upload, as does an archive whose bytes no longer match the run's hash.
+    """
+    tree = {}
+    for entry in filter(None, git(repo, 'ls-tree', '-rz', '--full-tree', head).split(b'\0')):
+        meta, name = entry.split(b'\t', 1)
+        mode, _, oid = meta.split()
+        tree[os.fsdecode(name)] = (mode.decode(), oid.decode())
+    saved, seen, tips = [], set(), set()
+    archive_hash = hashlib.sha256()
+    with os.fdopen(os.open('source.tar.gz', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=upload_fd), 'rb') as raw:
+        if not stat.S_ISREG(os.fstat(raw.fileno()).st_mode):
+            raise Held('source.tar.gz is not a regular file')
+        stream = _Hashing(raw, archive_hash)
+        with tarfile.open(fileobj=stream, mode='r|gz') as archive:
+            for member in archive:
+                name = member.name
+                try:
+                    relative(name)
+                except Failure as exc:
+                    raise Held('archive member has an unexpected name: ' + name) from exc
+                if name in seen:
+                    raise Held('archive member appears twice: ' + name)
+                seen.add(name)
+                if name == '.git' or name.startswith('.git/'):
+                    tips |= history_tips(archive, member)
+                    continue
+                if member.isdir():
+                    continue
+                if member.issym():
+                    mode, source = '120000', io.BytesIO(os.fsencode(member.linkname))
+                    size = len(source.getvalue())
+                elif member.isreg():
+                    mode, source, size = '100755' if member.mode & 0o100 else '100644', archive.extractfile(member), member.size
+                else:
+                    raise Held('archive member is not a file, directory or symlink: ' + name)
+                if size > SALVAGE_SPOOL_BYTES:
+                    ensure_space(staging, size)
+                blob = hashlib.new(object_format, b'blob %d\0' % size)
+                content = hashlib.sha256()
+                with tempfile.SpooledTemporaryFile(max_size=SALVAGE_SPOOL_BYTES, dir=staging) as spool:
+                    for chunk in iter(lambda: source.read(1 << 20), b''):
+                        blob.update(chunk)
+                        content.update(chunk)
+                        spool.write(chunk)
+                    committed = tree.get(name)
+                    why = ('not-in-source-head' if committed is None else
+                           'content-differs' if committed[1] != blob.hexdigest() else
+                           'mode-differs' if committed[0] != mode else None)
+                    if why is None:
+                        continue
+                    ensure_space(staging, size)
+                    target = staging / 'files' / name
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    spool.seek(0)
+                    with open(target, 'xb') as copy:
+                        shutil.copyfileobj(spool, copy)
+                        copy.flush()
+                        os.fsync(copy.fileno())
+                saved.append(dict(path=name, mode=mode, sha256=content.hexdigest(), bytes=size,
+                                  reason=why, source_head_blob=committed and committed[1]))
+        for _ in iter(lambda: stream.read(1 << 20), b''):
+            pass
+    if archive_hash.hexdigest() != digest:
+        raise Held('source.tar.gz no longer matches the sha256 its run recorded')
+    if saved:
+        fsync_directories(staging / 'files')
+    missing = set(tree) - seen
+    not_uploaded = {name for name in missing if tree[name][0] not in ('100644', '100755')
+                    or excluded(name) or name in withheld}
+    return saved, sorted(missing - not_uploaded), sorted(not_uploaded), tips
+
+
+def pushed_base(repo):
+    """The remote default branch as this repository last fetched it: (ref, commit) or None.
+
+    Only the default branch counts as pushed. Any other remote-tracking ref
+    can outlive its branch on the remote, so commits it alone holds are bundled.
+    """
+    try:
+        default = git(repo, 'symbolic-ref', '--quiet', 'refs/remotes/origin/HEAD').decode().strip()
+    except subprocess.CalledProcessError:
+        default = None
+    for ref in filter(None, (default, 'refs/remotes/origin/main', 'refs/remotes/origin/master')):
+        try:
+            return ref, git(repo, 'rev-parse', '--verify', '--quiet', ref + '^{commit}').decode().strip()
+        except subprocess.CalledProcessError:
+            continue
+    return None
+
+
+def bundle_unpushed(repo, head, tips, staging, object_format):
+    """Bundle source_head and archived history tips against the default branch; None when it has them all.
+
+    The user's repository gets no refs: a temporary bare repository borrows
+    its objects to name the tips. A second one unbundles the result and must
+    hold every object the default branch does not cover. Tips the default
+    branch already contains are left out, since a bundle drops them silently.
+    """
+    for tip in {head, *tips}:
+        try:
+            git(repo, 'cat-file', '-e', tip + '^{commit}')
+        except subprocess.SubprocessError as exc:
+            raise Held('commit %s is not in %s' % (tip, repo)) from exc
+    base = pushed_base(repo)
+    pushed = ('^' + base[1] + '\n').encode() if base else b''
+    names = {tip: 'refs/fm-boat/source-head' if tip == head else 'refs/fm-boat/history/' + tip
+             for tip in [head, *sorted(set(tips) - {head})]
+             if git(repo, 'rev-list', '--max-count=1', '--stdin', input=(tip + '\n').encode() + pushed).strip()}
+    if not names:
+        return None
+    wanted = ''.join(tip + '\n' for tip in names).encode() + pushed
+    ensure_space(staging, 0)
+    objects = Path(os.fsdecode(git(repo, 'rev-parse', '--git-path', 'objects').strip()))
+    objects = (repo / objects).resolve()
+    bundle = staging / 'commits.bundle'
+    with tempfile.TemporaryDirectory(dir=staging, prefix='bundle-') as scratch:
+        build, check = Path(scratch) / 'build', Path(scratch) / 'check'
+        for bare in (build, check):
+            git(Path(scratch), 'init', '--quiet', '--bare', '--template=',
+                '--object-format=' + object_format, str(bare))
+            (bare / 'objects/info').mkdir(exist_ok=True)
+            (bare / 'objects/info/alternates').write_text(str(objects) + '\n')
+        for tip, ref in names.items():
+            git(build, 'update-ref', ref, tip)
+        refs = ''.join(ref + '\n' for ref in names.values()).encode()
+        git(build, 'bundle', 'create', '--quiet', str(bundle), '--stdin', input=refs + pushed)
+        ensure_space(staging, 2 * bundle.stat().st_size)
+        git(check, 'bundle', 'verify', '--quiet', str(bundle))
+        git(check, 'bundle', 'unbundle', str(bundle))
+        restored = set()
+        for index in (check / 'objects/pack').glob('*.idx'):
+            listing = git(check, 'show-index', '--object-format=' + object_format, input=index.read_bytes())
+            restored |= {line.split()[1] for line in listing.splitlines()}
+        needed = set(git(repo, 'rev-list', '--objects', '--no-object-names', '--stdin', input=wanted).split())
+        if not needed <= restored:
+            raise Held('bundle unbundled without %d needed object(s)' % len(needed - restored))
+        heads = {line.split()[0].decode(): line.split()[1].decode()
+                 for line in git(check, 'bundle', 'list-heads', str(bundle)).splitlines()}
+        if heads != names:
+            raise Held('bundle heads differ from the commits it was built from')
+    with bundle.open('rb') as handle:
+        os.fsync(handle.fileno())
+    return dict(file='commits.bundle', sha256=sha256_file(bundle), bytes=bundle.stat().st_size,
+                refs={ref: tip for tip, ref in names.items()},
+                base=base and dict(ref=base[0], commit=base[1]),
+                commits=len(git(repo, 'rev-list', '--stdin', input=wanted).split()))
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with path.open('rb') as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def verify_salvage(directory, digest):
+    """Re-hash a salvage directory against its manifest; return the manifest."""
+    try:
+        manifest = json.loads((directory / 'MANIFEST.json').read_text())
+        if manifest['archive_sha256'] != digest:
+            raise Held('%s holds a salvage of a different archive' % directory)
+        for entry in manifest['files']:
+            if sha256_file(directory / 'files' / entry['path']) != entry['sha256']:
+                raise Held('saved file does not match the archive: ' + entry['path'])
+        if manifest['bundle'] and sha256_file(directory / manifest['bundle']['file']) != manifest['bundle']['sha256']:
+            raise Held('saved bundle does not match its manifest')
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise Held('%s is incomplete: %s' % (directory, type(exc).__name__)) from exc
+    return manifest
+
+
+SALVAGE_FAILURES = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError,
+                    tarfile.TarError, Failure)
+
+
+def salvage_failed(exc):
+    return str(exc) if isinstance(exc, Held) else 'salvage failed: %s: %s' % (type(exc).__name__, exc)
+
+
+def salvage(upload_fd, record, output, destination):
+    """Save what an expired kept upload holds beyond its source commit into destination."""
+    reason, head, git_dir, digest = (record.get(key) for key in ('reason', 'head', 'git_dir', 'sha256'))
+    if reason not in SALVAGE_REASONS:
+        raise Held('upload kept as ' + reason if reason else
+                   'claim never classified (run ended before #271 recorded it)' if record.get('keep') is None else
+                   'upload kept as unrecorded (claim predates salvage)')
+    if not all(isinstance(value, str) for value in (head, git_dir, digest)):
+        raise Held('claim lacks the source commit, repository or archive hash')
+    repo = Path(git_dir)
+    try:
+        object_format = git(repo, 'rev-parse', '--show-object-format').decode().strip()
+        git(repo, 'cat-file', '-e', head + '^{commit}')
+    except (OSError, subprocess.SubprocessError) as exc:
+        raise Held('source commit %s is not readable in %s' % (head, git_dir)) from exc
+    if destination.exists():
+        return verify_salvage(destination, digest)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    ensure_space(destination.parent, 0)
+    staging = destination.with_name('.' + destination.name + '.partial')
+    parent_fd = os.open(destination.parent, DIRECTORY_FLAGS)
+    try:
+        if os.path.lexists(staging):
+            remove_tree_at(parent_fd, staging.name)
+        staging.mkdir()
+        try:
+            files, deleted, not_uploaded, tips = save_differences(
+                upload_fd, staging, repo, head, object_format, digest, set(record.get('withheld') or ()))
+            bundle = bundle_unpushed(repo, head, tips, staging, object_format)
+            manifest = dict(schema='fm-boat-salvage.v2', id=record.get('id'), upload=str(output / 'upload'),
+                            reason=reason, source_head=head, git_dir=git_dir, archive_sha256=digest,
+                            archive_bytes=os.stat('source.tar.gz', dir_fd=upload_fd).st_size,
+                            saved_at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
+                            files=files, deleted=deleted, not_uploaded=not_uploaded, bundle=bundle)
+            save(staging / 'MANIFEST.json', manifest)
+            verify_salvage(staging, digest)
+            os.rename(staging.name, destination.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)
+            os.fsync(parent_fd)
+        except BaseException as exc:
+            with contextlib.suppress(OSError):
+                remove_tree_at(parent_fd, staging.name)
+            if isinstance(exc, (Held, *SALVAGE_FAILURES)):
+                # The archive has been read, or reading it failed; back off before rereading.
+                raise Held(salvage_failed(exc), time.time() + SALVAGE_RETRY_SECONDS) from exc
+            raise
+    finally:
+        os.close(parent_fd)
+    return manifest
+
+
+def sweep_upload(output, claim_id, salvaged):
+    """Apply retention to one ended run's upload.
+
+    Returns None while it must wait, 'gone' once its index is no longer
+    needed, or a dict for the index: where an expired kept upload was
+    salvaged, or why it is held and when a costly salvage may be retried.
+    """
     with upload_directory(output) as fds:
         if fds is None:
-            return True
+            return 'gone'
         try:
             handle = os.fdopen(os.open(UPLOAD_CLAIM, os.O_RDWR | os.O_NOFOLLOW, dir_fd=fds[1]), 'r+')
         except FileNotFoundError:
-            return True
+            return 'gone'
         with handle:
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                return False
+                return None
             expired = time.time() - os.fstat(handle.fileno()).st_mtime >= UPLOAD_KEEP_SECONDS
             try:
                 record = json.loads(handle.read())
                 claimed = record.get('id')
             except (ValueError, AttributeError):
-                # A run killed mid-rewrite leaves an unreadable claim; expire it like a kept one.
-                record, claimed = dict(keep=True), claim_id
+                # A run killed mid-rewrite leaves an unreadable claim; it is held once expired.
+                record, claimed = None, claim_id
             if claimed != claim_id:
-                return True
-            if record.get('keep') is not False and not expired:
-                return False
+                return 'gone'
+            if record is not None and record.get('keep') is False:
+                discard_upload(fds)
+                return 'gone'
+            if not expired:
+                return None
+            destination = salvaged / claim_id
+            try:
+                if record is None:
+                    raise Held('claim is unreadable')
+                manifest = salvage(fds[1], record, output, destination)
+            except Held as exc:
+                return dict(held=str(exc), retry_after=exc.retry_after)
+            except SALVAGE_FAILURES as exc:
+                return dict(held=salvage_failed(exc), retry_after=None)
+            note = dict(id=claim_id, salvaged=str(destination), reason=manifest['reason'],
+                        source_head=manifest['source_head'], files=len(manifest['files']),
+                        bundle=bool(manifest['bundle']), archive_sha256=manifest['archive_sha256'])
+            descriptor = os.open('salvaged.json', os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
+                                 0o600, dir_fd=fds[1])
+            with os.fdopen(descriptor, 'w') as written:
+                written.write(json.dumps(note, indent=2) + '\n')
+                written.flush()
+                os.fsync(written.fileno())
             discard_upload(fds)
-            return True
+            return dict(salvaged=str(destination))
 
 
 def sweep_uploads(state):
-    """Discard uploads of ended runs: clean pushed ones now, the rest after seven days."""
+    """Discard clean pushed uploads of ended runs now; salvage or hold the rest after seven days.
+
+    A salvaged upload's index stays, naming where its files went, and later
+    sweeps skip it. Held uploads are listed in salvage-held.json and on stderr.
+    A hold that read the archive is recorded in its index with retry_after,
+    and sweeps before then list it without rereading. An index another
+    sweeper has locked keeps its entry from the previous report.
+    """
     indexes = state / 'uploads'
     for staged in indexes.glob('*.tmp'):
         with contextlib.suppress(OSError):
             if time.time() - staged.lstat().st_mtime > 3600:
                 staged.unlink()
-    for path in indexes.glob('*.json'):
+    report = state / 'salvage-held.json'
+    try:
+        previous = {entry['id']: entry for entry in json.loads(report.read_text())['uploads']}
+    except (OSError, ValueError, KeyError, TypeError):
+        previous = {}
+    held = []
+    for path in sorted(indexes.glob('*.json')):
         try:
             handle = path.open('r')
         except OSError:
             continue
         with handle:
             try:
-                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                try:
+                    fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    if path.stem in previous:
+                        held.append(previous[path.stem])
+                    continue
                 index = json.loads(handle.read())
-                if sweep_upload(Path(index['output']), index['id']):
+                if index.get('salvaged'):
+                    continue
+                upload = str(Path(index['output']) / 'upload')
+                if index.get('retry_after') and time.time() < index['retry_after']:
+                    held.append(dict(id=index['id'], upload=upload, reason=index['held'],
+                                     retry_after=index['retry_after']))
+                    continue
+                outcome = sweep_upload(Path(index['output']), index['id'], state / 'salvaged')
+                kept = {key: value for key, value in index.items() if key not in ('held', 'retry_after')}
+                if outcome == 'gone':
                     path.unlink(missing_ok=True)
+                elif outcome and 'held' in outcome:
+                    entry = dict(id=index['id'], upload=upload, reason=outcome['held'])
+                    if outcome['retry_after']:
+                        entry['retry_after'] = outcome['retry_after']
+                        save(path, dict(kept, held=outcome['held'], retry_after=outcome['retry_after']))
+                    elif kept != index:
+                        save(path, kept)
+                    held.append(entry)
+                    print('boat-offload: kept expired upload %s: %s' % (upload, outcome['held']), file=sys.stderr)
+                elif outcome:
+                    save(path, dict(kept, **outcome))
             except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
+    with contextlib.suppress(OSError):
+        if held or report.exists():
+            save(report, dict(schema='fm-boat-salvage-held.v1', uploads=held))
 
 
 @contextlib.contextmanager
@@ -2407,15 +2783,14 @@ def run(args, boats):
         upload = output / 'upload'
         upload.mkdir()
         claim = claim_upload(boat.state, upload)
+        key_files = {upstash_key_file(), *(b.account.key_file for b in boats)}
         slot.reserve_archive()
         slot.acquire()
         head, digest, history_result = source(
-            root, args.input, upload / 'source.tar.gz',
-            {upstash_key_file(), *(b.account.key_file for b in boats)}, args.history_depth,
-            args.history_input)
+            root, args.input, upload / 'source.tar.gz', key_files, args.history_depth, args.history_input)
         slot.release()
         result.update(history_result)
-        upload_kept, upload_reason = classify_upload(claim, root, head, args.input)
+        upload_kept, upload_reason = classify_upload(claim, root, head, args.input, digest, key_files)
         result.update(upload_kept=upload_kept, upload_reason=upload_reason)
         upload_bytes = (upload / 'source.tar.gz').stat().st_size
         # Allow 90s setup plus 128 KiB/s, within the existing TTL's transfer margin.
