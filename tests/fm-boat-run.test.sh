@@ -13,6 +13,7 @@ import hashlib
 import json
 import os
 import random
+import re
 from decimal import Decimal
 import runpy
 from pathlib import Path
@@ -2994,7 +2995,7 @@ for index in range(6):
     assert r.stdout == expected.stdout, (seed, index, names, r.stdout, expected.stdout)
     view = r.stdout.decode()
     assert 'oracle host commit' not in view and 'Fixture' not in view, view
-    assert view.count('Boat-test\tboat-test@example.invalid\t2000-01-01T00:00:00Z') == 2, view
+    assert len(re.findall(r'Boat-test\tboat-test@example\.invalid\t2000-01-01T00:00:00(?:Z|\+00:00)\t', view)) == 2, view
     assert 'remotes=[]' in view and 'status=[]' in view, view
     empty(state)
 print('ok - synthetic repository matches the former wrapper bootstrap on generated sources (seed ' +
