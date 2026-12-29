@@ -94,6 +94,8 @@ with (root / 'fake.lock').open('a') as handle:
         remote = root / vm / 'fm-job'
         remote.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(source, remote / 'source.tar.gz')
+        # The adapter deletes its local archive after the run; keep what was pushed.
+        shutil.copyfile(source, root / 'pushed.tar.gz')
         if fixture.get('corrupt_upload'):
             with (remote / 'source.tar.gz').open('r+b') as archive:
                 archive.write(b'corrupt')

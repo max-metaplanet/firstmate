@@ -311,6 +311,9 @@
 # history=synthetic|screened. Synthetic mode applies only without selected history.
 # upload_bytes and push_timeout_seconds record the transfer budget.
 # upload_recovered=true records successful archive verification after scp timeout.
+# OUTPUT/upload/source.tar.gz is deleted once result.json is written, on success
+# and failure; source_sha256 and upload_bytes stay in result.json. A killed run's
+# archive is deleted by the next run or reap once its claim lock is free.
 # Unavailable request errors name timeout, OS error or bad response and the exception class,
 # without exception messages or output that could contain credentials.
 # A remote exit code is returned unchanged; 124 is the remote command timeout.
@@ -327,7 +330,7 @@
 # The home lock serializes admission/create; uncertain creates are never retried.
 # While FM_HOME/state/boat-offload/STOP exists, fresh Boat admission refuses
 # with "Boat stop marker present" (exit 75); owned idle lease reuse is unaffected.
-# State owner: FM_HOME/state/boat-offload/{jobs/<uuid>|task-<hash>.json,daily*.json,*.lock}.
+# State owner: FM_HOME/state/boat-offload/{jobs/<uuid>|task-<hash>.json,daily*.json,*.lock,uploads/*.json}.
 # The default key retains daily.json; other counters use a hash of the key path.
 # Each job stores its account key-file path and cleanup confirmation mode,
 # never its key value. Cleanup/reap

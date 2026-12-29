@@ -1022,7 +1022,7 @@ if sys.platform.startswith('linux'):
             assert evidence['kind'] == 'completed' and evidence['remote_exit'] == 0, evidence
             assert evidence['upload_recovered'] and evidence['cleanup'] == 'retained', evidence
             assert commands == (2 if ownership == 'reused' else 1), recorded_calls
-            archive = p / 'output/upload/source.tar.gz'
+            archive = state / 'pushed.tar.gz'
             assert archive.stat().st_size == evidence['upload_bytes']
             assert hashlib.sha256(archive.read_bytes()).hexdigest() == evidence['source_sha256']
             assert cleanup_task(env).returncode == 0
@@ -1068,7 +1068,7 @@ for history_mode in (False, True):
         options = ('--history-depth', '1') if history_mode else ()
         r = launch(p, env, options=options)
         assert r.returncode == 0, (selection, history_mode, r.stderr)
-        with tarfile.open(p / 'output/upload/source.tar.gz') as archive:
+        with tarfile.open(state / 'pushed.tar.gz') as archive:
             names = set(archive.getnames())
             expected = {'tracked.txt'} | (set(files) if selection != 'untracked' else set())
             actual = {name for name in names if name != '.git' and not name.startswith('.git/')}
@@ -1079,7 +1079,7 @@ for history_mode in (False, True):
                     assert archive.extractfile(name).read() == data, name
         assert result(p)['source_head'] == head
         assert result(p)['history'] == ('screened' if history_mode else 'synthetic')
-        assert hashlib.sha256((p / 'output/upload/source.tar.gz').read_bytes()).hexdigest() == result(p)['source_sha256']
+        assert hashlib.sha256((state / 'pushed.tar.gz').read_bytes()).hexdigest() == result(p)['source_sha256']
         empty(state)
         print('ok - actual archive source selection and bytes for ' + selection +
               ', history=' + str(history_mode), flush=True)
@@ -1104,7 +1104,7 @@ for history_mode in (False, True):
     options = ('--history-depth', '1') if history_mode else ()
     r = launch(p, env, options=options)
     assert r.returncode == 0, r.stderr
-    with tarfile.open(p / 'output/upload/source.tar.gz') as archive:
+    with tarfile.open(state / 'pushed.tar.gz') as archive:
         names = {name for name in archive.getnames() if name != '.git' and not name.startswith('.git/')}
         assert names == {'renamed.txt', 'deleted.txt', 'input.txt', 'unselected.txt'}, names
         assert archive.extractfile('deleted.txt').read() == b'restored after staged deletion\n'
@@ -1125,7 +1125,7 @@ for history_mode in (False, True):
         r = launch(p, env, options=options)
         assert r.returncode == (0 if accepted else 2), (label, r.stderr)
         if accepted:
-            with tarfile.open(p / 'output/upload/source.tar.gz') as archive:
+            with tarfile.open(state / 'pushed.tar.gz') as archive:
                 assert archive.getmember('link').issym()
                 assert archive.getmember('link').linkname == target
             empty(state)
@@ -1141,10 +1141,81 @@ assert hashlib.sha256((p / 'work/payload').read_bytes()).hexdigest().encode() in
 assert b'working edit' in r.stdout
 assert result(p)['kind'] == 'completed' and result(p)['remote_exit'] == 0
 assert result(p)['upload_bytes'] >= 8 * 1024 * 1024
-assert hashlib.sha256((p / 'output/upload/source.tar.gz').read_bytes()).hexdigest() == result(p)['source_sha256']
+assert hashlib.sha256((state / 'pushed.tar.gz').read_bytes()).hexdigest() == result(p)['source_sha256']
 assert json.loads((state / 'uploaded.json').read_text()) == ['payload', 'tracked.txt']
 empty(state)
 print('ok - prepared source reaches execution when directory synchronization is unavailable')
+
+def claims(state):
+    return sorted((state / 'uploads').glob('*.json'))
+
+p, state, env = case('upload-discarded-after-success')
+r = launch(p, env)
+assert r.returncode == 0, r.stderr
+evidence = result(p)
+assert evidence['kind'] == 'completed' and evidence['upload_bytes'] > 0, evidence
+assert hashlib.sha256((state / 'pushed.tar.gz').read_bytes()).hexdigest() == evidence['source_sha256']
+assert not (p / 'output/upload/source.tar.gz').exists() and claims(state) == []
+empty(state)
+
+for label, settings in (('push', {'push_failed': True}), ('transport', {'transport_failed': True})):
+    p, state, env = case('upload-discarded-after-' + label + '-failure', settings)
+    r = launch(p, env)
+    evidence = result(p)
+    assert r.returncode == 74 and evidence['adapter_exit'] == 74, (label, r.stderr, evidence)
+    assert evidence['source_sha256'] and evidence['upload_bytes'] > 0, (label, evidence)
+    assert not (p / 'output/upload/source.tar.gz').exists() and claims(state) == [], label
+    empty(state)
+print('ok - the local source archive is deleted after result.json on success and failure')
+
+def held_run(name):
+    p, state, env = case(name)
+    started, release = p / 'started', p / 'release'
+    command = (f'touch {shlex.quote(str(started))}; '
+               f'while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.05; done')
+    argv = ['bash', str(repo / 'bin/fm-boat-run.sh'), 'run', '--worktree', str(p / 'work'),
+            '--output', str(p / 'output'), '--', 'bash', '-c', command]
+    proc = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                            start_new_session=True)
+    deadline = time.monotonic() + 20
+    while not started.exists():
+        assert proc.poll() is None and time.monotonic() < deadline, proc.communicate()
+        time.sleep(0.05)
+    return p, state, env, proc, release
+
+p, state, env, proc, release = held_run('upload-kept-while-live')
+archive = p / 'output/upload/source.tar.gz'
+assert archive.exists() and len(claims(state)) == 1
+assert reap(env).returncode == 0
+assert launch(p, dict(env), options=()).returncode == 2  # same OUTPUT is refused, but its sweep runs
+assert archive.exists() and len(claims(state)) == 1
+release.touch()
+out, err = proc.communicate(timeout=30)
+assert proc.returncode == 0, err
+assert not archive.exists() and claims(state) == []
+empty(state)
+print('ok - reap and a concurrent run keep a live run archive')
+
+p, state, env, proc, release = held_run('upload-swept-after-kill')
+archive = p / 'output/upload/source.tar.gz'
+os.killpg(proc.pid, signal.SIGKILL)
+proc.communicate(timeout=30)
+assert archive.exists() and len(claims(state)) == 1
+r = reap(env)
+assert r.returncode == 0, r.stderr
+assert not archive.exists() and not archive.parent.exists() and claims(state) == []
+print('ok - reap deletes a killed run archive once its claim lock is free')
+
+p, state, env, proc, release = held_run('upload-replaced-after-kill')
+os.killpg(proc.pid, signal.SIGKILL)
+proc.communicate(timeout=30)
+(p / 'output').rename(p / 'output-killed')
+(p / 'output/upload').mkdir(parents=True)
+(p / 'output/upload/source.tar.gz').write_bytes(b'unrelated live archive')
+assert reap(env).returncode == 0
+assert (p / 'output/upload/source.tar.gz').read_bytes() == b'unrelated live archive'
+assert claims(state) == []
+print('ok - a stale claim never deletes a different directory at the same path')
 
 p, state, env = case('corrupted-archive-copy', {'corrupt_upload': True})
 r = launch(p, env, 'echo user-command-ran')
@@ -2044,7 +2115,7 @@ for history_mode in (False, True):
             assert 'tracked.txt' in uploaded
             notice = ('boat-offload: skipped in-repo symlink: ' + selected + '\n').encode()
             assert r.stderr.count(notice) == (0 if carried else 1), r.stderr
-            with tarfile.open(p / 'output/upload/source.tar.gz') as archive:
+            with tarfile.open(state / 'pushed.tar.gz') as archive:
                 if carried:
                     member = archive.getmember(selected)
                     assert member.issym() and member.linkname == target
@@ -2617,7 +2688,7 @@ check = f"head_tip={head!r}; base_tip={base_tip!r}; old={old!r}\n" + check
 r = launch(p, env, 'python3 -c ' + shlex.quote(check), ('--history-depth', '2'))
 assert r.returncode == 0, (r.stdout, r.stderr, result(p))
 assert result(p)['history'] == 'screened'
-with tarfile.open(p / 'output/upload/source.tar.gz') as archive:
+with tarfile.open(state / 'pushed.tar.gz') as archive:
     assert any(n.startswith('.git/objects/pack/') for n in archive.getnames())
 empty(state)
 print('ok - real Git preserves both tips, bounded ancestry and tracked edits without unrelated refs/config/reflogs')
@@ -2679,7 +2750,7 @@ for index in range(6):
     oracle.mkdir()
     expected = subprocess.run(
         ['bash', '-c', 'tar xzf "$1" -C "$2" && cd "$2" && bash -c "$3" && bash -c "$4"', 'oracle',
-         str(p / 'output/upload/source.tar.gz'), str(oracle), ORACLE_SYNTHETIC, GIT_VIEW],
+         str(state / 'pushed.tar.gz'), str(oracle), ORACLE_SYNTHETIC, GIT_VIEW],
         capture_output=True, env={**{k: v for k, v in os.environ.items() if not k.startswith('GIT_')},
                                   'HOME': str(p / 'user')})
     assert expected.returncode == 0, expected.stderr
@@ -2751,7 +2822,7 @@ proof = result(p)['history_input']
 assert proof['sha256'] == hashlib.sha256(path.read_bytes()).hexdigest()
 assert proof['head'] == parent and proof['objects'] == value['objects']
 assert proof['source'] == str(work) and proof['refs'] == value['refs']
-with tarfile.open(p / 'output/upload/source.tar.gz') as archive:
+with tarfile.open(state / 'pushed.tar.gz') as archive:
     assert archive.extractfile('.env.example').read() == (work / '.env.example').read_bytes()
     config = archive.extractfile('.git/config').read()
     assert str(work).encode() not in config and b'url' not in config
@@ -2762,7 +2833,7 @@ print('ok - pinned exact snapshot beyond 1000 preserves source bytes and blank t
 git(work, 'update-ref', 'refs/remotes/origin/main', parent)
 r = next_run(p, env, options=('--history-depth', '1'))
 assert r.returncode == 0, r.stderr
-with tarfile.open(p / 'output/upload/source.tar.gz') as archive:
+with tarfile.open(state / 'pushed.tar.gz') as archive:
     assert '.env.example' in archive.getnames()
 
 # The selected old commit must still pass the ordinary commit/content guards.

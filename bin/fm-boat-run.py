@@ -432,6 +432,60 @@ def save(path, value):
         os.close(directory)
 
 
+def claim_upload(state, upload):
+    """Record a live run's upload directory under a lock held until exit."""
+    claims = state / 'uploads'
+    claims.mkdir(exist_ok=True)
+    name = uuid.uuid4().hex
+    staged = claims / ('.' + name)
+    handle = staged.open('w')
+    fcntl.flock(handle, fcntl.LOCK_EX)
+    identity = upload.stat()
+    handle.write(json.dumps(dict(upload=str(upload), dev=identity.st_dev, ino=identity.st_ino)))
+    handle.flush()
+    claim = claims / (name + '.json')
+    staged.replace(claim)
+    return handle, claim
+
+
+def discard_upload(upload):
+    (upload / 'source.tar.gz').unlink(missing_ok=True)
+    with contextlib.suppress(OSError):
+        upload.rmdir()
+
+
+def release_upload(upload, claim):
+    handle, path = claim
+    try:
+        discard_upload(upload)
+        path.unlink(missing_ok=True)
+    finally:
+        handle.close()
+
+
+def sweep_uploads(state):
+    """Discard uploads whose run released its claim lock: finished or killed."""
+    for path in (state / 'uploads').glob('*.json'):
+        try:
+            handle = path.open('r')
+        except OSError:
+            continue
+        with handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                record = json.loads(handle.read())
+                upload = Path(record['upload'])
+                try:
+                    identity = upload.stat()
+                except FileNotFoundError:
+                    identity = None
+                if identity and (identity.st_dev, identity.st_ino) == (record['dev'], record['ino']):
+                    discard_upload(upload)
+                path.unlink(missing_ok=True)
+            except (OSError, ValueError, KeyError, TypeError):
+                continue
+
+
 @contextlib.contextmanager
 def lock(path, wait=True):
     with path.open('a') as handle:
@@ -1771,6 +1825,7 @@ def run(args, boats):
               'swap_gib': args.swap_gib, 'provider': 'boat',
               'requested_type': args.type, 'actual_size': args.type}
     job = None
+    claim = None
     code = 2
     try:
         eligible = [b for b in boats if args.type in b.account.types]
@@ -1791,6 +1846,7 @@ def run(args, boats):
                 raise Failure('credential/cache artifact refused', 2)
         upload = output / 'upload'
         upload.mkdir()
+        claim = claim_upload(boat.state, upload)
         head, digest, history_result = source(
             root, args.input, upload / 'source.tar.gz',
             {upstash_key_file(), *(b.account.key_file for b in boats)}, args.history_depth,
@@ -1955,7 +2011,11 @@ def run(args, boats):
         if args.boat_account and result['kind'] == 'unavailable':
             result['kind'] = 'refused'
         result['adapter_exit'] = code
-        save(output / 'result.json', result)
+        try:
+            save(output / 'result.json', result)
+        finally:
+            if claim is not None:
+                release_upload(output / 'upload', claim)
     if result.get('error'):
         print('boat-offload: ' + result['error'], file=sys.stderr)
     return code
@@ -2195,6 +2255,7 @@ def main():
                 cleanup_job(state, Path(cli_home), job, record)
             return 0
         if args.action == 'reap':
+            sweep_uploads(state)
             failed = False
             for record in sorted((state / 'jobs').glob('*.json')):
                 if getattr(args, 'only_lease', record) != record:
@@ -2210,6 +2271,7 @@ def main():
                         print('boat-offload: ' + str(exc), file=sys.stderr)
                         failed = True
             return 70 if failed else 0
+        sweep_uploads(state)
         return run(args, [Boat(state, Path(cli_home), a) for a in accounts(home)])
 
 
