@@ -432,40 +432,168 @@ def save(path, value):
         os.close(directory)
 
 
+UPLOAD_KEEP_SECONDS = 7 * 86400
+UPLOAD_RECORDS = frozenset({'history-exclusions.json'})
+UPLOAD_CLAIM = '.fm-boat-claim'
+DIRECTORY_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW
+
+
 def claim_upload(state, upload):
-    """Record a live run's upload directory under a lock held until exit."""
-    claims = state / 'uploads'
-    claims.mkdir(exist_ok=True)
-    name = uuid.uuid4().hex
-    staged = claims / ('.' + name)
-    handle = staged.open('w')
+    """Lock a claim inside the run's upload directory, then index it in state.
+
+    The lock is held until the run exits, so a sweeper sees a live run, or a
+    replacement directory created by another run, as locked. keep is None until
+    the snapshot is classified; the claim's mtime starts the retention clock.
+    """
+    claim_id = uuid.uuid4().hex
+    handle = os.fdopen(os.open(upload / UPLOAD_CLAIM,
+                               os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'r+')
     fcntl.flock(handle, fcntl.LOCK_EX)
-    identity = upload.stat()
-    handle.write(json.dumps(dict(upload=str(upload), dev=identity.st_dev, ino=identity.st_ino)))
+    record = dict(id=claim_id, keep=None)
+    rewrite_claim(handle, record)
+    index = state / 'uploads' / (claim_id + '.json')
+    index.parent.mkdir(exist_ok=True)
+    save(index, dict(output=str(upload.parent), id=claim_id))
+    return handle, index, record
+
+
+def rewrite_claim(handle, record):
+    handle.seek(0)
+    handle.truncate()
+    handle.write(json.dumps(record))
     handle.flush()
-    claim = claims / (name + '.json')
-    staged.replace(claim)
-    return handle, claim
+    os.fsync(handle.fileno())
 
 
-def discard_upload(upload):
-    (upload / 'source.tar.gz').unlink(missing_ok=True)
-    with contextlib.suppress(OSError):
-        upload.rmdir()
-
-
-def release_upload(upload, claim):
-    handle, path = claim
+def classify_upload(claim, root, head, inputs):
+    """Keep the upload unless HEAD is clean, unchanged and on a remote-tracking ref."""
     try:
-        discard_upload(upload)
-        path.unlink(missing_ok=True)
+        status = git(root, '-c', 'core.fsmonitor=false', '--no-optional-locks', 'status',
+                     '--porcelain', '-z', '--untracked-files=no', '--ignore-submodules=none')
+        tracked = set(git(root, '--literal-pathspecs', 'ls-files', '-z', '--', *inputs).split(b'\0')
+                      ) if inputs else set()
+        if git(root, 'rev-parse', 'HEAD').decode().strip() != head:
+            keep, reason = True, 'snapshot-unknown'
+        elif status or any(os.fsencode(name) not in tracked for name in inputs):
+            keep, reason = True, 'uncommitted-edits'
+        elif not git(root, 'for-each-ref', '--count=1', '--format=%(refname)',
+                     '--contains', head, 'refs/remotes').strip():
+            keep, reason = True, 'unpushed-commit'
+        else:
+            keep, reason = False, 'clean-pushed'
+    except (OSError, subprocess.SubprocessError):
+        keep, reason = True, 'snapshot-unknown'
+    handle, _, record = claim
+    record['keep'] = keep
+    rewrite_claim(handle, record)
+    return keep, reason
+
+
+def remove_tree_at(parent_fd, name):
+    fd = os.open(name, DIRECTORY_FLAGS, dir_fd=parent_fd)
+    try:
+        with os.scandir(fd) as entries:
+            children = [(entry.name, entry.is_dir(follow_symlinks=False)) for entry in entries]
+        for child, directory in children:
+            if directory:
+                remove_tree_at(fd, child)
+            else:
+                os.unlink(child, dir_fd=fd)
+    finally:
+        os.close(fd)
+    os.rmdir(name, dir_fd=parent_fd)
+
+
+@contextlib.contextmanager
+def upload_directory(output):
+    """Yield (output_fd, upload_fd) without following a swapped-in symlink, or None."""
+    try:
+        output_fd = os.open(output, DIRECTORY_FLAGS)
+    except OSError:
+        yield None
+        return
+    try:
+        try:
+            upload_fd = os.open('upload', DIRECTORY_FLAGS, dir_fd=output_fd)
+        except OSError:
+            yield None
+            return
+        try:
+            yield output_fd, upload_fd
+        finally:
+            os.close(upload_fd)
+    finally:
+        os.close(output_fd)
+
+
+def discard_upload(fds):
+    """Delete an upload directory's contents except its small evidence records."""
+    output_fd, upload_fd = fds
+    with os.scandir(upload_fd) as entries:
+        children = [(entry.name, entry.is_dir(follow_symlinks=False),
+                     entry.is_file(follow_symlinks=False)) for entry in entries]
+    for name, directory, regular in children:
+        if name == UPLOAD_CLAIM or (name in UPLOAD_RECORDS and regular):
+            continue
+        if directory:
+            remove_tree_at(upload_fd, name)
+        else:
+            os.unlink(name, dir_fd=upload_fd)
+    os.unlink(UPLOAD_CLAIM, dir_fd=upload_fd)
+    with contextlib.suppress(OSError):
+        os.rmdir('upload', dir_fd=output_fd)
+
+
+def release_upload(output, claim):
+    handle, index, record = claim
+    try:
+        if record['keep'] is False:
+            try:
+                with upload_directory(output) as fds:
+                    if fds:
+                        discard_upload(fds)
+                index.unlink(missing_ok=True)
+            except OSError:
+                pass  # The index stays, so the next sweep retries once this lock is free.
+        else:
+            record['keep'] = True
+            rewrite_claim(handle, record)
     finally:
         handle.close()
 
 
+def sweep_upload(output, claim_id):
+    """Apply retention to one ended run's upload; True once its index is no longer needed."""
+    with upload_directory(output) as fds:
+        if fds is None:
+            return True
+        try:
+            handle = os.fdopen(os.open(UPLOAD_CLAIM, os.O_RDWR | os.O_NOFOLLOW, dir_fd=fds[1]), 'r+')
+        except FileNotFoundError:
+            return True
+        with handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return False
+            record = json.loads(handle.read())
+            if record.get('id') != claim_id:
+                return True
+            if (record.get('keep') is not False and
+                    time.time() - os.fstat(handle.fileno()).st_mtime < UPLOAD_KEEP_SECONDS):
+                return False
+            discard_upload(fds)
+            return True
+
+
 def sweep_uploads(state):
-    """Discard uploads whose run released its claim lock: finished or killed."""
-    for path in (state / 'uploads').glob('*.json'):
+    """Discard uploads of ended runs: clean pushed ones now, the rest after seven days."""
+    indexes = state / 'uploads'
+    for staged in indexes.glob('*.tmp'):
+        with contextlib.suppress(OSError):
+            if time.time() - staged.lstat().st_mtime > 3600:
+                staged.unlink()
+    for path in indexes.glob('*.json'):
         try:
             handle = path.open('r')
         except OSError:
@@ -473,16 +601,10 @@ def sweep_uploads(state):
         with handle:
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                record = json.loads(handle.read())
-                upload = Path(record['upload'])
-                try:
-                    identity = upload.stat()
-                except FileNotFoundError:
-                    identity = None
-                if identity and (identity.st_dev, identity.st_ino) == (record['dev'], record['ino']):
-                    discard_upload(upload)
-                path.unlink(missing_ok=True)
-            except (OSError, ValueError, KeyError, TypeError):
+                index = json.loads(handle.read())
+                if sweep_upload(Path(index['output']), index['id']):
+                    path.unlink(missing_ok=True)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
                 continue
 
 
@@ -1852,6 +1974,8 @@ def run(args, boats):
             {upstash_key_file(), *(b.account.key_file for b in boats)}, args.history_depth,
             args.history_input)
         result.update(history_result)
+        upload_kept, upload_reason = classify_upload(claim, root, head, args.input)
+        result.update(upload_kept=upload_kept, upload_reason=upload_reason)
         upload_bytes = (upload / 'source.tar.gz').stat().st_size
         # Allow 90s setup plus 128 KiB/s, within the existing TTL's transfer margin.
         push_timeout = min(600, max(300, 90 + (upload_bytes + 131071) // 131072))
@@ -2011,11 +2135,13 @@ def run(args, boats):
         if args.boat_account and result['kind'] == 'unavailable':
             result['kind'] = 'refused'
         result['adapter_exit'] = code
+        if claim is not None and 'upload_kept' not in result:
+            result.update(upload_kept=True, upload_reason='snapshot-unknown')
         try:
             save(output / 'result.json', result)
         finally:
             if claim is not None:
-                release_upload(output / 'upload', claim)
+                release_upload(output, claim)
     if result.get('error'):
         print('boat-offload: ' + result['error'], file=sys.stderr)
     return code

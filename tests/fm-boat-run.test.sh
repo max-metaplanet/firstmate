@@ -1149,73 +1149,188 @@ print('ok - prepared source reaches execution when directory synchronization is 
 def claims(state):
     return sorted((state / 'uploads').glob('*.json'))
 
-p, state, env = case('upload-discarded-after-success')
-r = launch(p, env)
-assert r.returncode == 0, r.stderr
-evidence = result(p)
-assert evidence['kind'] == 'completed' and evidence['upload_bytes'] > 0, evidence
-assert hashlib.sha256((state / 'pushed.tar.gz').read_bytes()).hexdigest() == evidence['source_sha256']
-assert not (p / 'output/upload/source.tar.gz').exists() and claims(state) == []
-empty(state)
+def snapshot(p, kind):
+    """Shape the case's checkout; case() itself leaves uncommitted edits."""
+    work = p / 'work'
+    if kind == 'dirty':
+        return
+    git(work, 'checkout', '--', '.')
+    git(work, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+    if kind == 'unpushed-commit':
+        (work / 'tracked.txt').write_text('unpushed commit\n')
+        git(work, 'commit', '-qam', 'unpushed')
 
-for label, settings in (('push', {'push_failed': True}), ('transport', {'transport_failed': True})):
-    p, state, env = case('upload-discarded-after-' + label + '-failure', settings)
-    r = launch(p, env)
+def age(state, days=8):
+    """Backdate each indexed run's in-directory claim, which starts its retention clock."""
+    stamp = time.time() - days * 86400
+    for index in claims(state):
+        os.utime(Path(json.loads(index.read_text())['output']) / 'upload/.fm-boat-claim', (stamp, stamp))
+
+def run_to(p, env, output, command='exit 0', options=()):
+    return subprocess.run(['bash', str(repo / 'bin/fm-boat-run.sh'), 'run', '--worktree', str(p / 'work'),
+                           '--output', str(output), *options, '--', 'bash', '-c', command],
+                          env=env, capture_output=True, timeout=30)
+
+for outcome, settings in (('pass', None), ('push-failure', {'push_failed': True}),
+                          ('transport-failure', {'transport_failed': True})):
+    p, state, env = case('upload-clean-pushed-' + outcome, settings)
+    snapshot(p, 'clean-pushed')
+    r = launch(p, env, 'echo ran')
     evidence = result(p)
-    assert r.returncode == 74 and evidence['adapter_exit'] == 74, (label, r.stderr, evidence)
-    assert evidence['source_sha256'] and evidence['upload_bytes'] > 0, (label, evidence)
-    assert not (p / 'output/upload/source.tar.gz').exists() and claims(state) == [], label
+    assert r.returncode == (0 if outcome == 'pass' else 74), (outcome, r.stderr, evidence)
+    assert (evidence['upload_kept'], evidence['upload_reason']) == (False, 'clean-pushed'), evidence
+    assert evidence['source_sha256'] and evidence['upload_bytes'] > 0, evidence
+    assert not (p / 'output/upload').exists() and claims(state) == [], outcome
+    assert (p / 'output/result.json').exists()
+    if outcome == 'pass':
+        assert hashlib.sha256((state / 'pushed.tar.gz').read_bytes()).hexdigest() == evidence['source_sha256']
+        assert (p / 'output/command.log').exists()
     empty(state)
-print('ok - the local source archive is deleted after result.json on success and failure')
+print('ok - a clean pushed snapshot deletes upload/ after result.json on pass and failure')
 
-def held_run(name):
-    p, state, env = case(name)
-    started, release = p / 'started', p / 'release'
+for kind, options, reason in (('dirty', (), 'uncommitted-edits'),
+                              ('clean-pushed', ('--input', 'input.txt'), 'uncommitted-edits'),
+                              ('unpushed-commit', (), 'unpushed-commit')):
+    for outcome, settings in (('pass', None), ('transport-failure', {'transport_failed': True})):
+        p, state, env = case('upload-kept-' + kind + '-' + str(len(options)) + '-' + outcome, settings)
+        snapshot(p, kind)
+        r = launch(p, env, options=options)
+        evidence = result(p)
+        assert r.returncode == (0 if outcome == 'pass' else 74), (kind, outcome, r.stderr, evidence)
+        assert (evidence['upload_kept'], evidence['upload_reason']) == (True, reason), evidence
+        archive = p / 'output/upload/source.tar.gz'
+        assert hashlib.sha256(archive.read_bytes()).hexdigest() == evidence['source_sha256']
+        assert len(claims(state)) == 1
+        assert reap(env).returncode == 0 and archive.exists() and len(claims(state)) == 1
+        empty(state)
+print('ok - uncommitted edits, an untracked input and an unpushed commit keep upload/')
+
+p, state, env = case('upload-kept-expires-by-reap')
+r = launch(p, env)
+assert r.returncode == 0 and result(p)['upload_kept'], r.stderr
+age(state, 6)
+assert reap(env).returncode == 0 and (p / 'output/upload/source.tar.gz').exists()
+age(state, 8)
+assert reap(env).returncode == 0
+assert not (p / 'output/upload').exists() and claims(state) == []
+assert result(p)['upload_reason'] == 'uncommitted-edits'
+
+p, state, env = case('upload-kept-expires-by-run')
+assert launch(p, env).returncode == 0
+age(state)
+r = run_to(p, env, p / 'output-next')
+assert r.returncode == 0, r.stderr
+assert not (p / 'output/upload').exists() and (p / 'output/result.json').exists()
+assert (p / 'output-next/upload/source.tar.gz').exists() and len(claims(state)) == 1
+empty(state)
+print('ok - a kept upload is deleted after seven days by reap or the next run, never sooner')
+
+def start_held(p, env, output):
+    started, release = output.parent / (output.name + '-started'), output.parent / (output.name + '-release')
+    started.unlink(missing_ok=True)
     command = (f'touch {shlex.quote(str(started))}; '
                f'while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.05; done')
     argv = ['bash', str(repo / 'bin/fm-boat-run.sh'), 'run', '--worktree', str(p / 'work'),
-            '--output', str(p / 'output'), '--', 'bash', '-c', command]
+            '--output', str(output), '--', 'bash', '-c', command]
     proc = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             start_new_session=True)
     deadline = time.monotonic() + 20
     while not started.exists():
         assert proc.poll() is None and time.monotonic() < deadline, proc.communicate()
         time.sleep(0.05)
+    return proc, release
+
+def held_run(name, kind='clean-pushed'):
+    p, state, env = case(name)
+    snapshot(p, kind)
+    proc, release = start_held(p, env, p / 'output')
     return p, state, env, proc, release
+
+def kill(proc):
+    os.killpg(proc.pid, signal.SIGKILL)
+    proc.communicate(timeout=30)
+
+def upstash_leftover(p):
+    parts = p / 'output/upload/upstash-parts-killed'
+    parts.mkdir()
+    (parts / 'source.part').write_bytes(b'x' * 4096)
 
 p, state, env, proc, release = held_run('upload-kept-while-live')
 archive = p / 'output/upload/source.tar.gz'
 assert archive.exists() and len(claims(state)) == 1
+age(state)
 assert reap(env).returncode == 0
-assert launch(p, dict(env), options=()).returncode == 2  # same OUTPUT is refused, but its sweep runs
+assert run_to(p, env, p / 'output-other', options=('--type', 'xlarge')).returncode == 2
 assert archive.exists() and len(claims(state)) == 1
 release.touch()
 out, err = proc.communicate(timeout=30)
 assert proc.returncode == 0, err
-assert not archive.exists() and claims(state) == []
+assert not (p / 'output/upload').exists() and claims(state) == []
 empty(state)
-print('ok - reap and a concurrent run keep a live run archive')
+print('ok - reap and a concurrent run keep a live run upload even past seven days')
 
-p, state, env, proc, release = held_run('upload-swept-after-kill')
-archive = p / 'output/upload/source.tar.gz'
-os.killpg(proc.pid, signal.SIGKILL)
-proc.communicate(timeout=30)
-assert archive.exists() and len(claims(state)) == 1
+p, state, env, proc, release = held_run('upload-swept-after-kill-clean')
+kill(proc)
+upstash_leftover(p)
+assert (p / 'output/upload/source.tar.gz').exists() and len(claims(state)) == 1
 r = reap(env)
 assert r.returncode == 0, r.stderr
-assert not archive.exists() and not archive.parent.exists() and claims(state) == []
-print('ok - reap deletes a killed run archive once its claim lock is free')
+assert not (p / 'output/upload').exists() and claims(state) == []
+
+p, state, env, proc, release = held_run('upload-swept-after-kill-dirty', 'dirty')
+kill(proc)
+upstash_leftover(p)
+assert reap(env).returncode == 0
+assert (p / 'output/upload/source.tar.gz').exists() and len(claims(state)) == 1
+age(state)
+assert reap(env).returncode == 0
+assert not (p / 'output/upload').exists() and claims(state) == []
+print('ok - a killed run upload, Upstash parts included, is deleted by reap: clean pushed at once, dirty after seven days')
 
 p, state, env, proc, release = held_run('upload-replaced-after-kill')
-os.killpg(proc.pid, signal.SIGKILL)
-proc.communicate(timeout=30)
+kill(proc)
 (p / 'output').rename(p / 'output-killed')
 (p / 'output/upload').mkdir(parents=True)
-(p / 'output/upload/source.tar.gz').write_bytes(b'unrelated live archive')
+(p / 'output/upload/source.tar.gz').write_bytes(b'unrelated archive')
 assert reap(env).returncode == 0
-assert (p / 'output/upload/source.tar.gz').read_bytes() == b'unrelated live archive'
+assert (p / 'output/upload/source.tar.gz').read_bytes() == b'unrelated archive'
 assert claims(state) == []
-print('ok - a stale claim never deletes a different directory at the same path')
+
+p, state, env, proc, release = held_run('upload-replaced-by-live-run')
+kill(proc)
+[stale] = claims(state)
+stale_index = stale.read_text()
+shutil.rmtree(p / 'output')
+proc, release = start_held(p, env, p / 'output')
+stale.write_text(stale_index)  # as if a sweeper read it before the new run reused the path
+assert len(claims(state)) == 2
+assert reap(env).returncode == 0
+assert (p / 'output/upload/source.tar.gz').exists() and len(claims(state)) == 2
+release.touch()
+assert proc.wait(timeout=30) == 0
+assert not (p / 'output/upload').exists() and len(claims(state)) == 1
+assert reap(env).returncode == 0 and claims(state) == []
+
+p, state, env, proc, release = held_run('upload-swapped-for-symlink')
+kill(proc)
+decoy = p / 'decoy'
+(p / 'output/upload').rename(decoy)
+(p / 'output/upload').symlink_to(decoy)
+age(state)
+assert reap(env).returncode == 0
+assert (decoy / 'source.tar.gz').exists() and claims(state) == []
+print('ok - a stale index never deletes a replacement directory, a live run at the same path, or through a symlink')
+
+p, state, env = case('upload-index-staging-leftovers')
+(state / 'uploads').mkdir()
+old, fresh = state / 'uploads/old.tmp', state / 'uploads/fresh.tmp'
+old.write_text('{}')
+fresh.write_text('{}')
+stamp = time.time() - 7200
+os.utime(old, (stamp, stamp))
+assert reap(env).returncode == 0
+assert not old.exists() and fresh.exists()
+print('ok - reap removes abandoned upload index staging files older than an hour')
 
 p, state, env = case('corrupted-archive-copy', {'corrupt_upload': True})
 r = launch(p, env, 'echo user-command-ran')
