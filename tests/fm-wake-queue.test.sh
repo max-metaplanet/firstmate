@@ -3535,6 +3535,220 @@ test_secondmate_liveness_tick_skips_mate_whose_lock_is_held() {
   pass "watch liveness: a mate mid-episode under the shared liveness lock is skipped entirely"
 }
 
+# make_slow_remote_case <name> <mate>...: a liveness case whose only mates are
+# remote. The fake ssh first logs the mate and the beacon it can see at that
+# moment, then holds the probe: 200 s by default, or forever, deaf to TERM, for
+# FM_FAKE_HUNG_MATE, which says dead before it hangs. FM_FAKE_LIVE_MATE answers
+# alive and FM_FAKE_DEAD_MATE dead at once.
+make_slow_remote_case() {
+  local name=$1 dir id
+  shift
+  dir=$(make_secondmate_liveness_case "$name")
+  rm -f "$dir/state/sm1.meta"
+  for id in "$@"; do
+    printf 'window=remote:%s\nkind=secondmate\nharness=claude\nremote_host=host-%s\nremote_backend=herdr\n' \
+      "$id" "$id" > "$dir/state/$id.meta"
+    printf -- '- %s - Remote mate (host: host-%s; root: /remote/root; home: /remote/%s; scope: remote work; projects: alpha; added 2026-01-01)\n' \
+      "$id" "$id" "$id" >> "$dir/data/secondmates.md"
+  done
+  cat > "$dir/fakebin/ssh" <<'SH'
+#!/usr/bin/env bash
+mate=
+for arg in "$@"; do case "$arg" in host-*) mate=${arg#host-} ;; esac; done
+printf '%s\t%s\n' "$mate" "$(cat "$FM_FAKE_BEAT")" >> "$FM_FAKE_SSH_LOG"
+if [ "$mate" = "${FM_FAKE_LIVE_MATE:-}" ]; then printf 'alive\n'; exit 0; fi
+if [ "$mate" = "${FM_FAKE_DEAD_MATE:-}" ]; then printf 'dead\n'; exit 0; fi
+if [ "$mate" = "${FM_FAKE_HUNG_MATE:-}" ]; then printf 'dead\n'; trap '' TERM; while :; do sleep 1; done; fi
+sleep 200
+printf 'dead\n'
+SH
+  chmod +x "$dir/fakebin/ssh"
+  : > "$dir/ssh.log"
+  printf '%s\n' "$dir"
+}
+
+# wait_ssh_calls <dir> <pid> <count>: until that many probes have started.
+wait_ssh_calls() {
+  local dir=$1 pid=$2 want=$3 i=0
+  while [ "$i" -lt 600 ]; do
+    [ "$(wc -l < "$dir/ssh.log" | tr -d ' ')" -lt "$want" ] || return 0
+    is_live_non_zombie "$pid" || return 1
+    sleep 0.1
+    i=$((i + 1))
+  done
+  return 1
+}
+
+test_slow_remote_probes_keep_the_beacon_and_other_wakes() {
+  local dir state pid out id
+  dir=$(make_slow_remote_case liveness-slow-remote rsm1 rsm2 rsm3)
+  state="$dir/state"
+  # Longer than the 10 s under which a mid-cycle beat is skipped.
+  run_liveness_leg "$dir" slow FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log" \
+    FM_FAKE_BEAT="$state/.last-watcher-beat" FM_REMOTE_PROBE_TIMEOUT=11
+  pid=$LIVENESS_PID
+  wait_ssh_calls "$dir" "$pid" 1 || fail "the first slow probe never started: $(cat "$dir/watch-slow.err")"
+  # Another source reports while the mates are still being probed.
+  printf 'window=firstmate:fm-crew\nkind=ship\nharness=codex\n' > "$state/crew.meta"
+  printf 'done: https://example.invalid/pull/1\n' > "$state/crew.status"
+  wait_for_exit "$pid" 600 || fail "a wake from another source never got past three slow remote probes"
+  out="$dir/watch-slow.out"
+  assert_contains "$(cat "$out")" "crew.status" "the other source's wake was not the one surfaced"
+  # Each probe saw a beacon newer than the one its predecessor saw, so the
+  # beacon moved between mates and not only once per pass.
+  [ "$(awk -F '[\t=]' 'NR <= 3 { if ($3 + 0 <= last + 0) bad = 1; last = $3 } END { print (NR >= 3 && !bad) ? "yes" : "no" }' "$dir/ssh.log")" = yes ] \
+    || fail "the beacon did not advance between slow remote probes: $(cat "$dir/ssh.log")"
+  for id in rsm1 rsm2 rsm3; do
+    [ ! -e "$state/.secondmate-relaunch-$id" ] || fail "a timed-out probe relaunched $id"
+  done
+  assert_contains "$(cat "$state/.watch-triage.log")" "probe exceeded 11s; endpoint state unknown" \
+    "a timed-out probe was not logged as unknown"
+  pass "watch liveness: slow remote probes keep the beacon moving, never relaunch, and let other wakes through"
+}
+
+test_hung_remote_probe_does_not_hold_up_the_next_mate() {
+  local dir state pid
+  dir=$(make_slow_remote_case liveness-hung-remote rsm1 rsm2)
+  state="$dir/state"
+  run_liveness_leg "$dir" hung FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log" \
+    FM_FAKE_BEAT="$state/.last-watcher-beat" FM_REMOTE_PROBE_TIMEOUT=2 \
+    FM_FAKE_HUNG_MATE=rsm1 FM_FAKE_LIVE_MATE=rsm2
+  pid=$LIVENESS_PID
+  # Four calls are two whole passes: the hung mate was given up on twice.
+  wait_ssh_calls "$dir" "$pid" 4 || fail "a probe that ignores TERM blocked the loop: $(cat "$dir/ssh.log")"
+  kill_liveness_leg "$pid"
+  [ "$(cut -f1 "$dir/ssh.log" | sed -n '1,4p' | tr '\n' ' ')" = "rsm1 rsm2 rsm1 rsm2 " ] \
+    || fail "the mates were not each probed once per pass: $(cat "$dir/ssh.log")"
+  [ ! -e "$state/.secondmate-relaunch-rsm1" ] || fail "a hung probe relaunched its mate"
+  pass "watch liveness: a remote probe that never returns is cut off and the next mate is still probed"
+}
+
+test_quiet_remote_home_is_probed_apart_and_rarely() {
+  local dir state pid beat age max=0 started count
+  dir=$(make_slow_remote_case liveness-quiet-remote rsm1 rsm2)
+  state="$dir/state"
+  beat="$state/.last-watcher-beat"
+  # rsm1 last reported years ago and hangs; rsm2 is in use and answers.
+  : > "$state/rsm1.status"
+  touch -t 202001010000 "$state/rsm1.status"
+  # A first look at the status file is a wake of its own; take it out of the way.
+  run_liveness_leg "$dir" quiet-seen FM_SECONDMATE_LIVENESS_SECS=99999999 \
+    FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log" FM_FAKE_BEAT="$beat"
+  touch "$state/.secondmate-liveness-tick"
+  wait_for_exit "$LIVENESS_PID" 300 || fail "the first look at the status file did not surface"
+  drain_liveness_wakes "$dir"
+  rm -f "$state/.secondmate-liveness-tick"
+  : > "$dir/ssh.log"
+  run_liveness_leg "$dir" quiet-hung FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log" \
+    FM_FAKE_BEAT="$beat" FM_FAKE_HUNG_MATE=rsm1 FM_FAKE_LIVE_MATE=rsm2
+  pid=$LIVENESS_PID
+  # The default probe limit is in force: watch the beacon until the pass after
+  # the hung probe has started.
+  wait_ssh_calls "$dir" "$pid" 2 || fail "the quiet home was never probed: $(cat "$dir/watch-quiet-hung.out" "$dir/watch-quiet-hung.err")"
+  started=$SECONDS
+  while [ "$(wc -l < "$dir/ssh.log" | tr -d ' ')" -lt 4 ] && [ "$((SECONDS - started))" -lt 120 ]; do
+    is_live_non_zombie "$pid" || fail "the watcher exited: $(cat "$dir/watch-quiet-hung.out" "$dir/watch-quiet-hung.err")"
+    age=$(($(date +%s) - $(sed -n 's/^heartbeat_epoch=//p' "$beat")))
+    [ "$age" -le "$max" ] || max=$age
+    sleep 0.5
+  done
+  kill_liveness_leg "$pid"
+  [ "$max" -lt 60 ] || fail "a hung quiet home let the beacon reach ${max}s"
+  [ "$(cut -f1 "$dir/ssh.log" | sed -n '1,4p' | tr '\n' ' ')" = "rsm2 rsm1 rsm2 rsm2 " ] \
+    || fail "the quiet home was not probed last and once: $(cut -f1 "$dir/ssh.log")"
+
+  # New activity puts it back in the ordinary cadence, inside the same hour.
+  drain_liveness_wakes "$dir"
+  touch "$state/rsm1.status"
+  count=$(wc -l < "$dir/ssh.log" | tr -d ' ')
+  run_liveness_leg "$dir" quiet-back FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log" \
+    FM_FAKE_BEAT="$beat" FM_FAKE_LIVE_MATE=rsm1 FM_REMOTE_PROBE_TIMEOUT=2
+  pid=$LIVENESS_PID
+  wait_ssh_calls "$dir" "$pid" "$((count + 1))" || fail "no probe followed the new activity"
+  kill_liveness_leg "$pid"
+  [ "$(sed -n "$((count + 1))p" "$dir/ssh.log" | cut -f1)" = rsm1 ] \
+    || fail "new activity did not return the home to ordinary checks: $(cut -f1 "$dir/ssh.log")"
+  pass "watch liveness: a quiet remote home is probed last and rarely, cannot stall the beacon, and returns on new activity"
+}
+
+test_dead_quiet_remote_home_reaches_the_relaunch_limit() {
+  local dir state round out
+  dir=$(make_slow_remote_case liveness-quiet-dead rsm1)
+  state="$dir/state"
+  : > "$state/rsm1.status"
+  touch -t 202001010000 "$state/rsm1.status"
+  run_liveness_leg "$dir" dead-seen FM_SECONDMATE_LIVENESS_SECS=99999999 \
+    FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log" FM_FAKE_BEAT="$state/.last-watcher-beat"
+  touch "$state/.secondmate-liveness-tick"
+  wait_for_exit "$LIVENESS_PID" 300 || fail "the first look at the status file did not surface"
+  drain_liveness_wakes "$dir"
+  # Three attempts, then the pause: all inside one quiet interval.
+  for round in 1 2 3 4; do
+    run_liveness_leg "$dir" "dead-$round" FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log" \
+      FM_FAKE_BEAT="$state/.last-watcher-beat" FM_FAKE_DEAD_MATE=rsm1
+    wait_for_exit "$LIVENESS_PID" 300 || fail "round $round never probed the dead quiet home again"
+    out=$(cat "$dir/watch-dead-$round.out")
+    drain_liveness_wakes "$dir"
+  done
+  assert_contains "$out" "secondmate rsm1 auto-relaunch paused after 3 attempts" \
+    "a dead quiet home did not reach the relaunch limit"
+  [ "$(grep -c 'attempt$' "$state/.secondmate-relaunch-rsm1")" -eq 3 ] \
+    || fail "the dead quiet home was not tried exactly three times: $(cat "$state/.secondmate-relaunch-rsm1")"
+  pass "watch liveness: a dead quiet remote home reaches the relaunch limit instead of retrying every hour"
+}
+
+test_locked_quiet_home_gives_its_turn_to_the_next() {
+  local dir state id lock holder
+  dir=$(make_slow_remote_case liveness-quiet-locked rsm1 rsm2)
+  state="$dir/state"
+  for id in rsm1 rsm2; do
+    : > "$state/$id.status"
+    touch -t 202001010000 "$state/$id.status"
+  done
+  run_liveness_leg "$dir" locked-seen FM_SECONDMATE_LIVENESS_SECS=99999999 \
+    FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log" FM_FAKE_BEAT="$state/.last-watcher-beat"
+  touch "$state/.secondmate-liveness-tick"
+  wait_for_exit "$LIVENESS_PID" 300 || fail "the first look at the status files did not surface"
+  drain_liveness_wakes "$dir"
+  lock="$state/.secondmate-liveness-rsm1.lock"
+  ( STATE="$state" bash -c '. "$1" && fm_lock_acquire_wait "$2" && exec sleep 60' \
+      _ "$ROOT/bin/fm-wake-lib.sh" "$lock" ) &
+  holder=$!
+  local i=0
+  while [ ! -d "$lock" ] && [ "$i" -lt 100 ]; do sleep 0.05; i=$((i + 1)); done
+  [ -d "$lock" ] || fail "the fixture never acquired the liveness lock"
+  run_liveness_leg "$dir" locked FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log" \
+    FM_FAKE_BEAT="$state/.last-watcher-beat" FM_FAKE_LIVE_MATE=rsm2 FM_REMOTE_PROBE_TIMEOUT=2
+  wait_ssh_calls "$dir" "$LIVENESS_PID" 1 || fail "a locked quiet home kept the next quiet home from being probed"
+  kill_liveness_leg "$LIVENESS_PID"
+  kill "$holder" 2>/dev/null || true
+  [ "$(cut -f1 "$dir/ssh.log" | sort -u)" = rsm2 ] || fail "the locked home was probed: $(cat "$dir/ssh.log")"
+  pass "watch liveness: a locked quiet remote home gives its turn to the next quiet one"
+}
+
+test_hung_crew_state_read_does_not_hold_up_a_signal() {
+  local dir state
+  dir=$(make_slow_remote_case signal-hung-remote rsm1)
+  state="$dir/state"
+  touch "$state/.secondmate-liveness-tick"
+  # The first look at a status file always surfaces; only a later routine line
+  # is classified through the crew-state read.
+  printf 'working: started\n' > "$state/rsm1.status"
+  run_liveness_leg "$dir" signal-seen FM_SECONDMATE_LIVENESS_SECS=99999999
+  wait_for_exit "$LIVENESS_PID" 300 || fail "the first look at the status file did not surface"
+  drain_liveness_wakes "$dir"
+  : > "$dir/ssh.log"
+  printf 'working: still on it\n' >> "$state/rsm1.status"
+  run_liveness_leg "$dir" signal FM_SECONDMATE_LIVENESS_SECS=99999999 \
+    FM_CREW_STATE_BIN="$ROOT/bin/fm-crew-state.sh" FM_REMOTE_PROBE_TIMEOUT=2 \
+    FM_SSH_BIN="$dir/fakebin/ssh" FM_FAKE_SSH_LOG="$dir/ssh.log" \
+    FM_FAKE_BEAT="$state/.last-watcher-beat" FM_FAKE_HUNG_MATE=rsm1
+  wait_for_exit "$LIVENESS_PID" 300 || fail "a hung crew-state read held the loop"
+  [ -s "$dir/ssh.log" ] || fail "the signal was classified without the remote read this test is about"
+  assert_contains "$(cat "$dir/watch-signal.out")" "rsm1.status" "the mate's report did not surface"
+  pass "watch signal: a remote crew-state read that never returns is cut off and the report surfaces"
+}
+
 test_secondmate_liveness_tick_preserves_unreachable_remote() {
   local dir state
   dir=$(make_secondmate_liveness_case liveness-remote-down)
@@ -3647,3 +3861,9 @@ test_secondmate_liveness_tick_error_keeps_scanning_and_wakes
 test_secondmate_liveness_tick_unqueued_outcome_is_an_error_not_a_wake
 test_secondmate_liveness_tick_skips_mate_whose_lock_is_held
 test_secondmate_liveness_tick_preserves_unreachable_remote
+test_slow_remote_probes_keep_the_beacon_and_other_wakes
+test_hung_remote_probe_does_not_hold_up_the_next_mate
+test_quiet_remote_home_is_probed_apart_and_rarely
+test_dead_quiet_remote_home_reaches_the_relaunch_limit
+test_hung_crew_state_read_does_not_hold_up_a_signal
+test_locked_quiet_home_gives_its_turn_to_the_next

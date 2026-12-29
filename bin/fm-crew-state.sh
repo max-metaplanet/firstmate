@@ -21,6 +21,8 @@
 # FM_CREW_STATE_NO_FORGE=1 keeps the receipt read but skips the forge fallback.
 # An absent or unreadable PR identity yields an honest unknown, never an
 # optimistic merged claim.
+# FM_REMOTE_PROBE_TIMEOUT bounds the remote secondmate endpoint read in seconds;
+# hitting it reads as unknown-remote. The watcher sets it; unset means unbounded.
 # Output is one stable, parseable, token-tight line firstmate can read every
 # heartbeat:
 #
@@ -368,7 +370,13 @@ status_line_verb "$LOG_LINE" LOG_VERB
 # down or dead mate; only the remote host's own dead/missing verdict may say
 # the endpoint is actually gone.
 if [ -n "$REMOTE_HOST" ]; then
-  if ! REMOTE_STATE=$(FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-on.sh" "$ID" \
+  REMOTE_BOUND=()
+  case "${FM_REMOTE_PROBE_TIMEOUT:-}" in
+    ''|*[!0-9]*|0) ;;
+    *) REMOTE_BOUND=(fm_run_timed "$FM_REMOTE_PROBE_TIMEOUT") ;;
+  esac
+  if ! REMOTE_STATE=$(${REMOTE_BOUND[@]+"${REMOTE_BOUND[@]}"} \
+    env FM_HOME="$FM_HOME" "$SCRIPT_DIR/fm-on.sh" "$ID" \
     fm-remote-secondmate-control.sh state "$ID" < /dev/null 2>/dev/null); then
     REMOTE_STATE=
   fi

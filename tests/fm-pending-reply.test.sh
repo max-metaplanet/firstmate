@@ -1594,12 +1594,55 @@ test_tick_end_to_end_missed_then_escalate() {
   pass "tick end-to-end: miss -> one recovery -> escalate -> durable"
 }
 
+test_tick_bounds_a_hung_remote_observation() (
+  local home state corr rec started progress_log phase
+  home=$(setup_parent hung-remote-observe)
+  state="$home/state"
+  progress_log="$home/progress.log"
+  : > "$progress_log"
+  mkdir -p "$home/data"
+  printf -- '- ios - Remote mate (host: remote-mac; root: /remote/root; home: /remote/ios; scope: remote work; projects: alpha; added 2026-01-01)\n' \
+    > "$home/data/secondmates.md"
+  fm_write_meta "$state/ios.meta" \
+    "window=fm-remote:w1:p1" "harness=claude" "kind=secondmate" "mode=secondmate" \
+    "remote_host=remote-mac" "remote_root=/remote/root" "remote_backend=herdr"
+  printf '#!/usr/bin/env bash\n: > "%s/ssh-called"\nsleep 200\nprintf idle\n' "$home" > "$home/ssh"
+  chmod +x "$home/ssh"
+  export FM_HOME="$home" FM_DATA_OVERRIDE="$home/data" FM_SSH_BIN="$home/ssh"
+  # This fixture clock is intentionally scoped to the isolated subshell.
+  # shellcheck disable=SC2030,SC2031
+  export FM_PENDING_REPLY_NOW=5000
+  corr=$(fm_pending_reply_create "$home" "$state" ios "slow remote")
+  fm_pending_reply_mark_delivered "$state" "$corr"
+  # Passed by name to the tick.
+  # shellcheck disable=SC2329
+  note_progress() { printf 'step\n' >> "$progress_log"; }
+  started=$SECONDS
+  fm_pending_reply_tick "$state" 2 note_progress || fail "a hung remote observation failed the tick"
+  [ -e "$home/ssh-called" ] || fail "the tick never reached the remote host"
+  [ "$((SECONDS - started))" -lt 100 ] || fail "a hung remote observation was not cut off"
+  [ -s "$progress_log" ] || fail "the tick reported no progress after a remote observation"
+  rec=$(fm_pending_reply_path "$state" "$corr")
+  [ -z "$(fm_pending_reply_get "$rec" request_turn_completed_epoch)" ] \
+    || fail "a cut-off observation must not prove the turn completed"
+  pass "a hung remote observation is cut off, reads as unknown, and reports progress"
+
+  fm_pending_reply_task_awaits_mate "$state" ios || fail "an unanswered request must count as waiting on the mate"
+  ! fm_pending_reply_task_awaits_mate "$state" other || fail "another task's request must not count"
+  for phase in escalated resolved; do
+    fm_pending_reply_set "$rec" phase "$phase" || fail "could not set phase $phase"
+    ! fm_pending_reply_task_awaits_mate "$state" ios || fail "a request already $phase must not count as waiting on the mate"
+  done
+  pass "only an unanswered, unescalated request waits on the mate"
+)
+
 test_remote_repost_waits_for_the_reply_channel() {
   local home state corr hook_log rec lines
   home=$(setup_parent remote-repost)
   state="$home/state"
   hook_log="$TMP_ROOT/remote-repost.log"
   : > "$hook_log"
+  # shellcheck disable=SC2031
   export FM_PENDING_REPLY_NOW=5000
   # Invoked indirectly through FM_PENDING_REPLY_SEND_HOOK.
   # shellcheck disable=SC2329
@@ -2141,6 +2184,7 @@ test_tick_leaves_settled_records_alone
 test_correlations_reuse_only_for_matching_open_task
 test_tick_end_to_end_missed_then_escalate
 test_failed_send_discards_undelivered_expectation
+test_tick_bounds_a_hung_remote_observation
 test_remote_repost_waits_for_the_reply_channel
 test_mirrored_remote_reply_never_triggers_a_repost
 test_same_basename_self_home_corr_resolves_on_tick
