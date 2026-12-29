@@ -436,6 +436,10 @@ case "$SECONDMATE_WAKE_STALL_SECS" in ''|*[!0-9]*|0) SECONDMATE_WAKE_STALL_SECS=
 # relaunch wake cannot restart the probe into a tight loop.
 SECONDMATE_LIVENESS_SECS=${FM_SECONDMATE_LIVENESS_SECS:-}
 case "$SECONDMATE_LIVENESS_SECS" in ''|*[!0-9]*|0) SECONDMATE_LIVENESS_SECS=60 ;; esac
+# Wall-clock bound on each remote read this loop makes itself: the liveness
+# state probe and the pending-reply observation. Hitting it means unknown.
+REMOTE_PROBE_TIMEOUT=${FM_REMOTE_PROBE_TIMEOUT:-}
+case "$REMOTE_PROBE_TIMEOUT" in ''|*[!0-9]*|0) REMOTE_PROBE_TIMEOUT=30 ;; esac
 # Per-relaunch wall-clock bound, so a wedged spawn cannot stall the poll.
 SECONDMATE_LIVENESS_TIMEOUT=${FM_SECONDMATE_LIVENESS_TIMEOUT:-}
 case "$SECONDMATE_LIVENESS_TIMEOUT" in ''|*[!0-9]*|0) SECONDMATE_LIVENESS_TIMEOUT=120 ;; esac
@@ -1208,7 +1212,11 @@ EOF
 # session-start sweep, so neither side can kill or re-probe an endpoint the
 # other is mid-relaunch on.
 # The cadence marker's age comes from the one read this cycle already took for
-# every cadence; stamping it here is still what sets the next one.
+# every cadence; stamping it here is still what sets the next one. It is
+# stamped again after the last mate, so a slow pass is still followed by a full
+# interval in which the rest of the loop runs unhindered.
+# Every probe is bounded and the beacon is refreshed after each one, so its age
+# tracks the longest single step rather than the number of mates.
 secondmate_liveness_tick() {
   local tick_marker="$STATE/.secondmate-liveness-tick"
   [ "$liveness_age" -ge "$SECONDMATE_LIVENESS_SECS" ] || return 0
@@ -1224,7 +1232,8 @@ secondmate_liveness_tick() {
     id=${id%.meta}
     case "$id" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
     fm_secondmate_liveness_lock "$id" || continue
-    fm_secondmate_liveness_probe "$meta" "$id" poll
+    fm_secondmate_liveness_probe "$meta" "$id" poll "$REMOTE_PROBE_TIMEOUT"
+    watcher_progress_beat
     bound_marker="$STATE/.secondmate-relaunch-bound-$id"
     reason='' notify_key='' err=''
     case "$FM_SM_LIVE_STATUS" in
@@ -1275,12 +1284,14 @@ secondmate_liveness_tick() {
       fi
     fi
     fm_secondmate_liveness_unlock "$id"
+    watcher_progress_beat
     if [ -n "$err" ]; then
       echo "watcher: secondmate $id liveness: $err" >&2
       triage_log "secondmate $id liveness error: $err" || true
       failed=1
     fi
   done
+  touch "$tick_marker" || failed=1
   [ -z "$first_reason" ] || wake "$first_reason"
   [ "$failed" -eq 0 ]
 }
@@ -3397,6 +3408,24 @@ watch_gap_tick() {
   fi
 }
 
+# Publish an epoch for builtin freshness reads; writing also updates mtime
+# for older arms and guards during rolling upgrades.
+watcher_beat() {
+  fm_epoch_seconds_to watcher_beat_epoch
+  printf 'heartbeat_epoch=%s\n' "$watcher_beat_epoch" > "$STATE/.last-watcher-beat"
+}
+
+# The beacon between two bounded steps of one cycle. Only ever called when a
+# step has just finished, never from a timer, so a watcher stuck inside a step
+# still goes stale. A watcher that lost the singleton lock mid-cycle must not
+# refresh its successor's beacon; the top of the loop then retires it.
+watcher_progress_beat() {
+  local lock_pid
+  fm_read_file_to lock_pid "$WATCH_LOCK/pid" || return 0
+  [ "$lock_pid" = "$WATCHER_PID" ] || return 0
+  watcher_beat
+}
+
 while :; do
   # Home-gone exit: a deleted home, state directory, or code root means this
   # watcher's world is gone (a torn-down temporary home or a discarded
@@ -3432,10 +3461,7 @@ while :; do
     exit 0
   fi
 
-  # Publish an epoch for builtin freshness reads; writing also updates mtime
-  # for older arms and guards during rolling upgrades.
-  fm_epoch_seconds_to watcher_beat_epoch
-  printf 'heartbeat_epoch=%s\n' "$watcher_beat_epoch" > "$STATE/.last-watcher-beat"
+  watcher_beat
 
   worker_park_tick_detached
 
@@ -3471,7 +3497,7 @@ while :; do
   # parent reports, observe backend busy/idle turn completion, send one recovery
   # repost after grace, and escalate once if the recovery turn is also missed.
   # No conversation scraping; unresolved records are never silently expired.
-  fm_pending_reply_tick "$STATE" || true
+  fm_pending_reply_tick "$STATE" "$REMOTE_PROBE_TIMEOUT" watcher_progress_beat || true
 
   # Endpoint liveness runs before queue observation: a positively dead or
   # missing secondmate endpoint is relaunched here on a bounded cadence, which
