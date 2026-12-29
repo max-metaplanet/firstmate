@@ -361,20 +361,36 @@
 # when result.json kind is unavailable; remote commands can also exit 69/75.
 # Upload slots: building source.tar.gz and each upload attempt hold one slot
 # of the upload gate heavy-run uses (mp-ai tools/heavy-run/lib/gate.js), so
-# direct runs and heavy-run jobs together never exceed the limit. The slot is
-# released as soon as the archive is built and again as soon as the upload
-# ends; sandbox admission, verification and the command hold none. The gate is
+# direct runs and heavy-run jobs together never exceed the limit. A run waits
+# for its slot before it builds the archive, so before any sandbox exists, its
+# TTL starts or Boat time is spent; that wait has no deadline of its own (the
+# caller's timeout or a signal ends it) and prints "waiting for an upload slot
+# before starting the sandbox", then "took an upload slot before starting the
+# sandbox after waiting N s". The run keeps the slot through sandbox admission
+# and straight on to the upload. If the time from the finished archive to the
+# upload passes 60 seconds (task lease lock, admission, machine start), it
+# gives the slot up ("gave up the upload slot and kept this run's place in
+# line") and later rejoins under the same ticket name, so it sorts ahead of
+# everyone who queued after it. The slot is released as soon as the upload
+# ends, and before cleanup when the run fails; verification and the command
+# hold none. The gate is
 # HEAVY_RUN_UPLOAD_GATE_DIR, else ~/.local/state/heavy-run/upload-gate in the
 # home of the account's passwd entry (inside Lima, the VM's own home, so the
 # VM has its own gate and limit). HEAVY_RUN_UPLOAD_SLOTS sets the limit,
 # default 2. Any value other than 1..999, including 0, means 2 here, although
 # 0 turns heavy-run's own gate off. Reap, reserve, cleanup-task,
 # caller-origin and check-result never take a slot.
-# At most 6 archives may be built or waiting to upload at once in one gate:
-# a run that finds 6 prints "N archives waiting to upload; waiting before
-# building" and waits before it builds. Live fixes never wait for this.
-# Each such archive is an "archive-PID-RANDOM" marker in the gate folder,
-# removed once its upload slot is taken or its run ends.
+# At most 6 archives may be built or waiting to upload at once in one gate.
+# A run checks this in the line, before it takes its first slot, counting the
+# archives already built plus the earlier runs in the order below that are
+# waiting to build. At 6 it prints "N archives waiting to upload; waiting
+# before building", leaves the line so no upload waits behind it, and waits
+# outside it with a "capped-TICKET" marker that keeps its place: no run later
+# in the order builds before it, and it rejoins under the same ticket name.
+# Nobody waits on this cap while holding a slot. Live fixes never wait for it.
+# Each archive is an "archive-PID-RANDOM" marker in the gate folder, written
+# when the run takes its first slot and removed once its upload slot is taken
+# or its run ends.
 # --upload-priority (or FM_BOAT_UPLOAD_PRIORITY) orders the line: live-fix,
 # then push, then preflight, then other. Unset, a command naming
 # boat-pre-push or affected-tests is push, queue-preflight is preflight, and
@@ -384,22 +400,27 @@
 # Every priority still waits for a free slot; none skips the limit.
 # A held ticket reads "PID HELD_AT_MS START LABEL held", where HELD_AT_MS is
 # when the slot was taken, START the process start time and LABEL the
-# worktree basename. The holder touches it every 5 seconds and never changes
+# worktree basename. The holder touches it every 5 seconds and keeps
 # HELD_AT_MS, so, as in heavy-run, a holder older than 20 minutes stops
-# counting. A ticket or marker whose PID is gone or now has another start
-# time is deleted, so a SIGKILLed run frees its slot and its archive count.
+# counting; a run that kept its slot from the archive build resets HELD_AT_MS
+# once, when its upload starts. A ticket or marker whose PID is gone or now
+# has another start time is deleted, so a SIGKILLed run frees its slot and
+# its archive count.
 # While a run holds a slot, FM_BOAT_UPLOAD_SLOT names its ticket. A nested run
 # whose ancestor holds that live ticket uses the parent's slot instead of
 # taking a second one. A waiting run prints its place in line and the holders'
 # PID, label and priority to stderr at once and then every 30 seconds.
 # A gate folder that cannot be created, read or written, a lock held for 45
 # seconds, or unreadable process start times stop the run before any upload
-# with exit 73 and result.json kind=upload-gate-error. A sandbox's upload
-# waits only until its TTL leaves the transfer deadline, the command timeout
-# and 180 seconds of setup; then the run deletes the sandbox and exits 73 with
+# with exit 73 and result.json kind=upload-gate-error. Only a run that gave up
+# its slot during a slow sandbox start waits again after the sandbox exists,
+# and only until its TTL leaves the transfer deadline, the command timeout and
+# 180 seconds of setup; then the run deletes the sandbox and exits 73 with
 # kind=upload-slot-timeout. check-result reports both as adapter-failure, so
 # no caller falls back to local execution.
-# result.json records upload_priority and upload_wait_seconds.
+# result.json records upload_priority, upload_wait_seconds (every slot and
+# archive wait in the run) and upload_wait_before_sandbox_seconds (the part of
+# it spent before any sandbox was admitted).
 # Never wrap this adapter in fm-build-lock.py: remote work consumes no local
 # heavy slot. Only a deliberate local fallback goes through that wrapper.
 # Budget guard: only explicitly permitted machine types, no snapshots. Pending reservations

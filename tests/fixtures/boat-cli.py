@@ -52,6 +52,8 @@ with (root / 'fake.lock').open('a') as handle:
         if fixture.get('required_environment'):
             assert args[args.index('--environment') + 1] == fixture['required_environment']
         name = args[args.index('--name') + 1]
+        # Upload-gate cases: a slow machine start.
+        time.sleep(fixture.get('new_seconds', 0))
         if fixture.get('gate_block_on_new'):
             # Upload-gate case: another holder takes the slot once the VM exists.
             block = fixture['gate_block_on_new']
