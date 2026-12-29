@@ -436,6 +436,13 @@ case "$SECONDMATE_WAKE_STALL_SECS" in ''|*[!0-9]*|0) SECONDMATE_WAKE_STALL_SECS=
 # relaunch wake cannot restart the probe into a tight loop.
 SECONDMATE_LIVENESS_SECS=${FM_SECONDMATE_LIVENESS_SECS:-}
 case "$SECONDMATE_LIVENESS_SECS" in ''|*[!0-9]*|0) SECONDMATE_LIVENESS_SECS=60 ;; esac
+# A remote mate is quiet once its mirrored status stream has not changed for
+# this long and no request is waiting on it. A quiet mate is probed on its own
+# longer cadence instead of the one above.
+SECONDMATE_QUIET_SECS=${FM_SECONDMATE_QUIET_SECS:-}
+case "$SECONDMATE_QUIET_SECS" in ''|*[!0-9]*|0) SECONDMATE_QUIET_SECS=604800 ;; esac
+SECONDMATE_QUIET_PROBE_SECS=${FM_SECONDMATE_QUIET_PROBE_SECS:-}
+case "$SECONDMATE_QUIET_PROBE_SECS" in ''|*[!0-9]*|0) SECONDMATE_QUIET_PROBE_SECS=3600 ;; esac
 # Wall-clock bound on each remote read this loop makes itself: the liveness
 # state probe and the pending-reply observation. Hitting it means unknown.
 REMOTE_PROBE_TIMEOUT=${FM_REMOTE_PROBE_TIMEOUT:-}
@@ -1194,6 +1201,18 @@ EOF
   return 0
 }
 
+# 0 when <id> is a quiet remote mate (SECONDMATE_QUIET_SECS). The status stream
+# is the reply mirror's, which its own process keeps current, so the first new
+# line from the mate returns it to the ordinary cadence without a probe. A mate
+# with no status stream yet has no known age and is never quiet.
+secondmate_is_quiet() {  # <meta> <id>
+  local status="$STATE/$2.status"
+  [ -n "$(fm_meta_get "$1" remote_host)" ] || return 1
+  [ -e "$status" ] || return 1
+  [ "$(age_of "$status")" -ge "$SECONDMATE_QUIET_SECS" ] || return 1
+  ! fm_pending_reply_task_awaits_mate "$STATE" "$2"
+}
+
 # The ordinary-supervision half of the secondmate liveness guarantee, paired
 # with bin/fm-bootstrap.sh's session-start sweep over the shared library in
 # bin/fm-secondmate-liveness-lib.sh (which owns the state contract, the remote
@@ -1217,6 +1236,9 @@ EOF
 # interval in which the rest of the loop runs unhindered.
 # Every probe is bounded and the beacon is refreshed after each one, so its age
 # tracks the longest single step rather than the number of mates.
+# Quiet mates never stand in line with the others: at most one of them is probed
+# per pass, after every other mate, and only when that pass has nothing to wake
+# for.
 secondmate_liveness_tick() {
   local tick_marker="$STATE/.secondmate-liveness-tick"
   [ "$liveness_age" -ge "$SECONDMATE_LIVENESS_SECS" ] || return 0
@@ -1224,6 +1246,8 @@ secondmate_liveness_tick() {
   local now meta id kind
   fm_epoch_seconds_to now
   local bound_marker attempts notify_key reason queued err first_reason='' failed=0
+  local quiet_meta='' quiet_marker
+  local -a mates=()
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || continue
     kind=$(fm_meta_get "$meta" kind 2>/dev/null || true)
@@ -1231,6 +1255,23 @@ secondmate_liveness_tick() {
     id=${meta##*/}
     id=${id%.meta}
     case "$id" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    if secondmate_is_quiet "$meta" "$id"; then
+      [ -z "$quiet_meta" ] || continue
+      [ "$(age_of "$STATE/.secondmate-quiet-probe-$id")" -ge "$SECONDMATE_QUIET_PROBE_SECS" ] || continue
+      quiet_meta=$meta
+    else
+      mates+=("$meta")
+    fi
+  done
+  [ -z "$quiet_meta" ] || mates+=("$quiet_meta")
+  for meta in ${mates[@]+"${mates[@]}"}; do
+    id=${meta##*/}
+    id=${id%.meta}
+    if [ "$meta" = "$quiet_meta" ]; then
+      [ -z "$first_reason" ] || continue
+      quiet_marker="$STATE/.secondmate-quiet-probe-$id"
+      touch "$quiet_marker" || { failed=1; continue; }
+    fi
     fm_secondmate_liveness_lock "$id" || continue
     fm_secondmate_liveness_probe "$meta" "$id" poll "$REMOTE_PROBE_TIMEOUT"
     watcher_progress_beat

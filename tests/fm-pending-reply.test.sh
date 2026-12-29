@@ -1595,7 +1595,7 @@ test_tick_end_to_end_missed_then_escalate() {
 }
 
 test_tick_bounds_a_hung_remote_observation() (
-  local home state corr rec started progress_log
+  local home state corr rec started progress_log phase
   home=$(setup_parent hung-remote-observe)
   state="$home/state"
   progress_log="$home/progress.log"
@@ -1626,6 +1626,14 @@ test_tick_bounds_a_hung_remote_observation() (
   [ -z "$(fm_pending_reply_get "$rec" request_turn_completed_epoch)" ] \
     || fail "a cut-off observation must not prove the turn completed"
   pass "a hung remote observation is cut off, reads as unknown, and reports progress"
+
+  fm_pending_reply_task_awaits_mate "$state" ios || fail "an unanswered request must count as waiting on the mate"
+  ! fm_pending_reply_task_awaits_mate "$state" other || fail "another task's request must not count"
+  for phase in escalated resolved; do
+    fm_pending_reply_set "$rec" phase "$phase" || fail "could not set phase $phase"
+    ! fm_pending_reply_task_awaits_mate "$state" ios || fail "a request already $phase must not count as waiting on the mate"
+  done
+  pass "only an unanswered, unescalated request waits on the mate"
 )
 
 test_remote_repost_waits_for_the_reply_channel() {

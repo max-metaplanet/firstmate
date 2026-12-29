@@ -1682,6 +1682,28 @@ fm_pending_reply_tick() {  # <state-dir> [remote-timeout-secs] [progress-command
   return 0
 }
 
+# True when a request to <task_id> is still waiting on the mate: neither
+# resolved nor already escalated to the parent. One awk pass over the store, for
+# the reason _fm_pending_reply_select_needing_work records.
+fm_pending_reply_task_awaits_mate() {  # <state-dir> <task_id>
+  local dir
+  dir=$(fm_pending_reply_dir "$1")
+  [ -d "$dir" ] || return 1
+  printf '%s\n' "$dir"/* | LC_ALL=C awk -v want="$2" '
+    {
+      path = $0
+      task = ""; phase = ""
+      while ((getline line < path) > 0) {
+        if (index(line, "phase=") == 1) phase = substr(line, 7)
+        else if (index(line, "task_id=") == 1) task = substr(line, 9)
+      }
+      close(path)
+      if (task == want && phase != "resolved" && phase != "escalated") found = 1
+    }
+    END { exit found ? 0 : 1 }
+  '
+}
+
 # True when any open (non-resolved) pending reply exists for a task.
 fm_pending_reply_task_has_open() {  # <state-dir> <task_id>
   local state=$1 task_id=$2 dir rec phase tid
