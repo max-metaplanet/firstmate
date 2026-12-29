@@ -2669,13 +2669,15 @@ def team_spend(daily, today, limits, price):
 
     keepGoing.usedDollars is the team's extra-start bill this billing month,
     including starts under other logins. team_baseline_usd is that bill at the
-    UTC day's first start that could read it; a bill below the baseline means a
-    new billing month, so the baseline becomes 0. team_usd is the bill since the
-    baseline plus this start's quoted price, because Boat bills a start only
-    after it begins, the same way paid_usd counts it. team_cap_usd is
-    keepGoing.capDollars. An unreadable value keeps today's recorded fields.
+    UTC day's first start that could read it. A bill under half the baseline
+    means a new billing month, so the baseline becomes 0; a smaller drop is a
+    stale read and keeps the baseline. team_usd is the bill since the baseline,
+    never below 0, plus this start's quoted price, because Boat bills a start
+    only after it begins, the same way paid_usd counts it. team_cap_usd is
+    keepGoing.capDollars. An unreadable value keeps today's valid recorded fields.
     """
-    fields = {k: daily[k] for k in TEAM_FIELDS if daily.get('date') == today and k in daily}
+    fields = {k: daily[k] for k in TEAM_FIELDS if daily.get('date') == today
+              and team_dollars(daily.get(k), str) is not None}
     keep = limits.get('keepGoing')
     keep = keep if isinstance(keep, dict) else {}
     used = team_dollars(keep.get('usedDollars'), (int, float))
@@ -2683,10 +2685,10 @@ def team_spend(daily, today, limits, price):
         baseline = team_dollars(fields.get('team_baseline_usd'), str)
         if baseline is None:
             baseline = used
-        elif used < baseline:
+        elif used < baseline / 2:
             baseline = Decimal(0)
         fields.update(team_baseline_usd=format(baseline, 'f'),
-                      team_usd=format(used - baseline + (price or 0), 'f'))
+                      team_usd=format(max(Decimal(0), used - baseline) + (price or 0), 'f'))
     cap = team_dollars(keep.get('capDollars'), (int, float))
     if cap:
         fields['team_cap_usd'] = format(cap, 'f')
