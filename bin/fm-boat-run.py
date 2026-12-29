@@ -465,8 +465,45 @@ def rewrite_claim(handle, record):
     os.fsync(handle.fileno())
 
 
+def hidden_edits(root):
+    """True if a file git status skips (assume-unchanged or skip-worktree) differs from its index blob.
+
+    The archive reads these files from the working tree. A skip-worktree file
+    absent from a sparse checkout is not an edit.
+    """
+    object_format = git(root, 'rev-parse', '--show-object-format').decode().strip()
+    for entry in filter(None, git(root, 'ls-files', '-v', '-s', '-z').split(b'\0')):
+        meta, name = entry.split(b'\t', 1)
+        tag, mode, oid, _ = meta.split()
+        if not (tag.islower() or tag == b'S'):
+            continue
+        path = root / os.fsdecode(name)
+        if not os.path.lexists(path):
+            if tag == b'S':
+                continue
+            return True
+        if mode == b'120000' and path.is_symlink():
+            data = os.fsencode(os.readlink(path))
+        elif (mode in (b'100644', b'100755') and path.is_file() and not path.is_symlink()
+              and bool(path.stat().st_mode & 0o100) == (mode == b'100755')):
+            data = path.read_bytes()
+        else:
+            return True
+        digest = hashlib.new(object_format, b'blob %d\0' % len(data))
+        digest.update(data)
+        if digest.hexdigest().encode() != oid:
+            return True
+    return False
+
+
 def classify_upload(claim, root, head, inputs):
-    """Keep the upload unless HEAD is clean, unchanged and on a remote-tracking ref."""
+    """Keep the upload unless HEAD is clean, unchanged and on a remote-tracking ref.
+
+    This runs after the archive is built, so an edit made and reverted in
+    between classifies a dirty archive as clean. A remote-tracking ref is the
+    local view of the remote and can be stale after a force-push or branch
+    deletion; the commit itself is still in the local repository.
+    """
     try:
         status = git(root, '-c', 'core.fsmonitor=false', '--no-optional-locks', 'status',
                      '--porcelain', '-z', '--untracked-files=no', '--ignore-submodules=none')
@@ -474,7 +511,8 @@ def classify_upload(claim, root, head, inputs):
                       ) if inputs else set()
         if git(root, 'rev-parse', 'HEAD').decode().strip() != head:
             keep, reason = True, 'snapshot-unknown'
-        elif status or any(os.fsencode(name) not in tracked for name in inputs):
+        elif (status or any(os.fsencode(name) not in tracked for name in inputs)
+              or hidden_edits(root)):
             keep, reason = True, 'uncommitted-edits'
         elif not git(root, 'for-each-ref', '--count=1', '--format=%(refname)',
                      '--contains', head, 'refs/remotes').strip():
@@ -544,10 +582,11 @@ def discard_upload(fds):
         os.rmdir('upload', dir_fd=output_fd)
 
 
-def release_upload(output, claim):
+def release_upload(output, claim, recorded):
+    """End the run's claim; delete a clean pushed upload only once result.json is written."""
     handle, index, record = claim
     try:
-        if record['keep'] is False:
+        if record['keep'] is False and recorded:
             try:
                 with upload_directory(output) as fds:
                     if fds:
@@ -576,11 +615,16 @@ def sweep_upload(output, claim_id):
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
                 return False
-            record = json.loads(handle.read())
-            if record.get('id') != claim_id:
+            expired = time.time() - os.fstat(handle.fileno()).st_mtime >= UPLOAD_KEEP_SECONDS
+            try:
+                record = json.loads(handle.read())
+                claimed = record.get('id')
+            except (ValueError, AttributeError):
+                # A run killed mid-rewrite leaves an unreadable claim; expire it like a kept one.
+                record, claimed = dict(keep=True), claim_id
+            if claimed != claim_id:
                 return True
-            if (record.get('keep') is not False and
-                    time.time() - os.fstat(handle.fileno()).st_mtime < UPLOAD_KEEP_SECONDS):
+            if record.get('keep') is not False and not expired:
                 return False
             discard_upload(fds)
             return True
@@ -2137,11 +2181,13 @@ def run(args, boats):
         result['adapter_exit'] = code
         if claim is not None and 'upload_kept' not in result:
             result.update(upload_kept=True, upload_reason='snapshot-unknown')
+        recorded = False
         try:
             save(output / 'result.json', result)
+            recorded = True
         finally:
             if claim is not None:
-                release_upload(output, claim)
+                release_upload(output, claim, recorded)
     if result.get('error'):
         print('boat-offload: ' + result['error'], file=sys.stderr)
     return code

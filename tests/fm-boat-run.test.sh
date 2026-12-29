@@ -1205,6 +1205,81 @@ for kind, options, reason in (('dirty', (), 'uncommitted-edits'),
         empty(state)
 print('ok - uncommitted edits, an untracked input and an unpushed commit keep upload/')
 
+for bit, change, reason in (('--assume-unchanged', 'edit', 'uncommitted-edits'),
+                            ('--assume-unchanged', 'absent', 'uncommitted-edits'),
+                            ('--assume-unchanged', 'none', 'clean-pushed'),
+                            ('--skip-worktree', 'edit', 'uncommitted-edits'),
+                            ('--skip-worktree', 'absent', 'clean-pushed')):
+    p, state, env = case('upload-hidden' + bit + '-' + change)
+    snapshot(p, 'clean-pushed')
+    work = p / 'work'
+    git(work, 'update-index', bit, 'tracked.txt')
+    if change == 'edit':
+        (work / 'tracked.txt').write_text('hidden edit\n')
+    elif change == 'absent':
+        (work / 'tracked.txt').unlink()
+    assert git(work, 'status', '--porcelain', '--untracked-files=no').stdout == b''
+    r = launch(p, env)
+    evidence = result(p)
+    assert r.returncode == 0, (bit, change, r.stderr)
+    assert evidence['upload_reason'] == reason, (bit, change, evidence)
+    assert (p / 'output/upload').exists() == (reason != 'clean-pushed'), (bit, change)
+    empty(state)
+print('ok - assume-unchanged and skip-worktree edits keep upload/; a sparse absent file does not')
+
+for kind, reason in (('clean-pushed', 'clean-pushed'), ('unpushed-commit', 'unpushed-commit')):
+    p, state, env = case('upload-detached-' + kind)
+    snapshot(p, kind)
+    git(p / 'work', 'checkout', '-q', '--detach')
+    r = launch(p, env)
+    assert r.returncode == 0 and result(p)['upload_reason'] == reason, (kind, r.stderr, result(p))
+    assert (p / 'output/upload').exists() == (reason != 'clean-pushed')
+    empty(state)
+print('ok - a detached HEAD is classified by its commit like a branch')
+
+real_git = shutil.which('git')
+for fault in ('git-fails', 'head-moves'):
+    p, state, env = case('upload-unknown-' + fault)
+    snapshot(p, 'clean-pushed')
+    shim = p / 'git-shim'
+    shim.mkdir()
+    action = ('exit 1' if fault == 'git-fails' else
+              shlex.join([real_git, '-C', str(p / 'work'), '-c', 'user.name=Fixture', '-c',
+                          'user.email=fixture@example.invalid', 'commit', '-q', '--allow-empty',
+                          '-m', 'moved']) + ' || exit 1')
+    (shim / 'git').write_text('#!/bin/bash\ncase " $* " in *" --ignore-submodules=none "*) ' +
+                              action + ' ;; esac\nexec ' + shlex.quote(real_git) + ' "$@"\n')
+    (shim / 'git').chmod(0o755)
+    r = launch(p, dict(env, PATH=str(shim) + os.pathsep + env['PATH']))
+    evidence = result(p)
+    assert r.returncode == 0, (fault, r.stderr)
+    assert (evidence['upload_kept'], evidence['upload_reason']) == (True, 'snapshot-unknown'), evidence
+    assert (p / 'output/upload/source.tar.gz').exists()
+    moved = git(p / 'work', 'rev-parse', 'HEAD').stdout.decode().strip() != evidence['source_head']
+    assert moved == (fault == 'head-moves'), (fault, evidence)
+    empty(state)
+print('ok - a git failure or a HEAD that moves during classification keeps upload/ as snapshot-unknown')
+
+unrecorded = subprocess.run([sys.executable, '-c', '''import importlib.util, json, pathlib, sys
+spec = importlib.util.spec_from_file_location('adapter', sys.argv[1])
+adapter = importlib.util.module_from_spec(spec)
+sys.modules[spec.name] = adapter
+spec.loader.exec_module(adapter)
+base = pathlib.Path(sys.argv[2])
+state, upload = base / 'state', base / 'output/upload'
+state.mkdir(parents=True)
+upload.mkdir(parents=True)
+(upload / 'source.tar.gz').write_bytes(b'archive')
+claim = adapter.claim_upload(state, upload)
+claim[2]['keep'] = False
+adapter.release_upload(upload.parent, claim, False)
+assert (upload / 'source.tar.gz').exists()
+assert json.loads((upload / '.fm-boat-claim').read_text())['keep'] is True
+assert len(list((state / 'uploads').glob('*.json'))) == 1
+''', str(repo / 'bin/fm-boat-run.py'), str(base / 'upload-unrecorded')], capture_output=True, text=True)
+assert unrecorded.returncode == 0, unrecorded.stderr
+print('ok - a clean pushed upload is kept for seven days when result.json could not be written')
+
 p, state, env = case('upload-kept-expires-by-reap')
 r = launch(p, env)
 assert r.returncode == 0 and result(p)['upload_kept'], r.stderr
@@ -1225,25 +1300,31 @@ assert (p / 'output-next/upload/source.tar.gz').exists() and len(claims(state)) 
 empty(state)
 print('ok - a kept upload is deleted after seven days by reap or the next run, never sooner')
 
-def start_held(p, env, output):
-    started, release = output.parent / (output.name + '-started'), output.parent / (output.name + '-release')
-    started.unlink(missing_ok=True)
-    command = (f'touch {shlex.quote(str(started))}; '
-               f'while [ ! -e {shlex.quote(str(release))} ]; do sleep 0.05; done')
+def start_held(p, state, env, output):
+    """Start a run whose command waits; markers sit in the fake VM's job directory.
+
+    Relative paths keep them independent of the scratch location, which on a
+    Boat VM itself lies under /home/user/fm-job and is rewritten by the fixture.
+    """
+    for stale in state.glob('*/fm-job/started'):
+        stale.unlink()
+    command = 'touch ../started; while [ ! -e ../release ]; do sleep 0.05; done'
     argv = ['bash', str(repo / 'bin/fm-boat-run.sh'), 'run', '--worktree', str(p / 'work'),
             '--output', str(output), '--', 'bash', '-c', command]
     proc = subprocess.Popen(argv, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                             start_new_session=True)
     deadline = time.monotonic() + 20
-    while not started.exists():
+    while True:
+        started = list(state.glob('*/fm-job/started'))
+        if started:
+            return proc, started[0].parent / 'release'
         assert proc.poll() is None and time.monotonic() < deadline, proc.communicate()
         time.sleep(0.05)
-    return proc, release
 
 def held_run(name, kind='clean-pushed'):
     p, state, env = case(name)
     snapshot(p, kind)
-    proc, release = start_held(p, env, p / 'output')
+    proc, release = start_held(p, state, env, p / 'output')
     return p, state, env, proc, release
 
 def kill(proc):
@@ -1287,6 +1368,16 @@ assert reap(env).returncode == 0
 assert not (p / 'output/upload').exists() and claims(state) == []
 print('ok - a killed run upload, Upstash parts included, is deleted by reap: clean pushed at once, dirty after seven days')
 
+p, state, env, proc, release = held_run('upload-corrupt-claim', 'clean-pushed')
+kill(proc)
+(p / 'output/upload/.fm-boat-claim').write_text('{"id": "trunc')
+assert reap(env).returncode == 0
+assert (p / 'output/upload/source.tar.gz').exists() and len(claims(state)) == 1
+age(state)
+assert reap(env).returncode == 0
+assert not (p / 'output/upload').exists() and claims(state) == []
+print('ok - an unreadable claim of a killed run is kept for seven days, then deleted')
+
 p, state, env, proc, release = held_run('upload-replaced-after-kill')
 kill(proc)
 (p / 'output').rename(p / 'output-killed')
@@ -1301,7 +1392,7 @@ kill(proc)
 [stale] = claims(state)
 stale_index = stale.read_text()
 shutil.rmtree(p / 'output')
-proc, release = start_held(p, env, p / 'output')
+proc, release = start_held(p, state, env, p / 'output')
 stale.write_text(stale_index)  # as if a sweeper read it before the new run reused the path
 assert len(claims(state)) == 2
 assert reap(env).returncode == 0
