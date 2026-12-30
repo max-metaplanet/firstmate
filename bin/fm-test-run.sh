@@ -358,7 +358,7 @@ family_for_basename() {
   case "$1" in
     fm-arm-pretool-check.test.sh|fm-ask-user-authority.test.sh|\
     fm-bearings-board.test.sh|fm-build-lock.test.sh|fm-heavy-route.test.sh|\
-    fm-boat-run.test.sh|fm-boat-reserve.test.sh|fm-boat-test-wrapper.test.sh|\
+    fm-boat-run.test.sh|fm-boat-reserve.test.sh|fm-boat-self-test.test.sh|fm-boat-test-wrapper.test.sh|\
     fm-boat-prepush.test.sh|fm-boat-prepush-lib.test.sh|\
     fm-brief.test.sh|fm-dod-lib.test.sh|fm-vendor-auth-probe.test.sh|fm-seat-renew.test.sh|fm-seat-lock.test.sh|fm-seat-vendor-renew.test.sh|\
     fm-calm-pi-extension.test.sh|fm-cd-pretool-check.test.sh|\
@@ -804,6 +804,7 @@ tests/fm-bearings-snapshot.test.sh 203994
 tests/fm-boat-prepush-lib.test.sh 263
 tests/fm-boat-prepush.test.sh 8570
 tests/fm-boat-reserve.test.sh 6000
+tests/fm-boat-self-test.test.sh 6000
 tests/fm-boat-run.test.sh 49904
 tests/fm-boat-test-wrapper.test.sh 3795
 tests/fm-bootstrap-network-parallel.test.sh 77191
@@ -1821,6 +1822,9 @@ families_for_changed_path() {
       printf '%s\n' '__script__:fm-boat-reserve.test.sh'
       printf '%s\n' '__script__:fm-boat-test-wrapper.test.sh'
       printf '%s\n' '__script__:fm-heavy-route.test.sh'
+      ;;
+    bin/fm-boat-self-test.sh)
+      printf '%s\n' '__script__:fm-boat-self-test.test.sh'
       ;;
     bin/fm-boat-reserve.sh)
       printf '%s\n' '__script__:fm-boat-reserve.test.sh'
