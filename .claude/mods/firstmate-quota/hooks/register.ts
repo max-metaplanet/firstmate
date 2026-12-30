@@ -315,7 +315,7 @@ export const register: Register = (on) => {
     if (e.requestId !== SEATS_COMMAND) return next(e);
     const { Box, Text, Button } = $.ui.resolve(e);
     const now = await $.clock.now();
-    const children: unknown[] = [];
+    const children: RenderElement[] = [];
     const ours = liveBandSegment(liveSeatLabel(), live);
     children.push(
       Text({

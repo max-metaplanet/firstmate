@@ -36,7 +36,7 @@
 // hook before `session.start`, so every activated hook awaits the load that resolves the
 // reading command and starts the clock. Whether the session can draw is the one fact
 // only `session.start` knows; it is kept in `$.state`, which a reload leaves alone.
-import type { EngineInterface, NextBudget, Register, RenderElement, RenderInput } from "claude-code";
+import type { EngineInterface, NextBudget, Register, RenderElement, RenderInputOf, RenderSurface } from "claude-code";
 import { fleetActivationFromEnv } from "../lib/fm-fleet-activation.ts";
 import {
   fleetBand,
@@ -245,7 +245,7 @@ async function readForText($: EngineInterface, budget: NextBudget): Promise<void
   }
 }
 
-function paneTree($: EngineInterface, e: RenderInput, fleet: FleetView): RenderElement {
+function paneTree($: EngineInterface, e: RenderInputOf<"Pane", RenderSurface>, fleet: FleetView): RenderElement {
   const { Box, Text, Button } = $.ui.resolve(e);
   const width = typeof e.props.bodyColumns === "number" ? e.props.bodyColumns : 80;
   const freshness = fleetFreshness(fleet);

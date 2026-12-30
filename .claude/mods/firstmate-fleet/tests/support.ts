@@ -37,6 +37,8 @@ export type Journal = {
   stock: string[];
   /** Every command that reached the engine's own run, in order. */
   stockCommands: string[];
+  /** The hook budget this build gave `session.start`, in milliseconds. */
+  hookBudgetMs: number;
 };
 
 /** One fleet reading the mocked command answers with. */
@@ -94,6 +96,7 @@ export function world(on: On, options: WorldOptions = {}): World {
     opens: [],
     stock: [],
     stockCommands: [],
+    hookBudgetMs: 0,
   };
   let reading: Reading = options.reading ?? { exitCode: 0, stdout: snapshotJson(), stderr: "" };
   let held: ((value: void) => void)[] | undefined;
@@ -107,7 +110,7 @@ export function world(on: On, options: WorldOptions = {}): World {
     }
     const answer = reading;
     if ("reject" in answer) return { deny: answer.reject };
-    return { value: answer };
+    return { value: { ...answer, isStdoutTruncated: false, isStderrTruncated: false } };
   });
   on("command.register", async (_$, e) => {
     journal.commands.push(e.name);
@@ -123,12 +126,15 @@ export function world(on: On, options: WorldOptions = {}): World {
   });
   on("ui.open", async (_$, e) => {
     journal.opens.push({ id: e.id, title: e.title });
-    return { value: undefined };
+    return { value: { isPlaced: true as const } };
   });
-  on("session.start", async (_$, e) => ({ cwd: e.cwd }));
+  on("session.start", async (_$, e, next) => {
+    journal.hookBudgetMs = next.budget.ms;
+    return { cwd: e.cwd };
+  });
   on("command.run", async (_$, e) => {
     journal.stockCommands.push(e.command);
-    return { value: { text: STOCK_COMMAND_TEXT } };
+    return { text: STOCK_COMMAND_TEXT };
   });
   on("ui.render", async (_$, e) => {
     journal.stock.push(e.component);
@@ -247,7 +253,7 @@ export function pane(requestId = "fleet") {
       isFocused: true,
       bodyColumns: 60,
       placement: "dock" as const,
-      scroll: { offset: 0, bodyRows: 30, isAtStart: true, isAtEnd: true },
+      scroll: { offset: 0, bodyRows: 30 },
       view: {},
     },
   };
@@ -260,10 +266,12 @@ export function band(requestId = "band-1") {
     requestId,
     viewport: PANE_VIEWPORT,
     props: {
+      hasSurvey: false,
+      isCollapsed: false,
       isWorking: false,
       maxRows: 10,
       bodyColumns: 120,
-      scroll: { offset: 0, bodyRows: 9, isAtStart: true, isAtEnd: true },
+      scroll: { offset: 0, bodyRows: 9 },
       view: {},
     },
   };

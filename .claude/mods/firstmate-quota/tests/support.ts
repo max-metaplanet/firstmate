@@ -191,7 +191,16 @@ export function measurement(rateLimits: { kind: string; percentUsed: number; res
 export const BAND = {
   surface: "terminal" as const,
   component: "AbovePrompt" as const,
-  props: { maxRows: 4, bodyColumns: 100, scroll: { offset: 0, bodyRows: 4, isAtEnd: true }, view: {} },
+  requestId: "band",
+  props: {
+    hasSurvey: false,
+    isCollapsed: false,
+    isWorking: false,
+    maxRows: 4,
+    bodyColumns: 100,
+    scroll: { offset: 0, bodyRows: 4 },
+    view: {},
+  },
 } as const;
 
 export const PANE = {
@@ -203,7 +212,8 @@ export const PANE = {
     isFocused: false,
     bodyColumns: 100,
     placement: "inline" as const,
-    scroll: { offset: 0, bodyRows: 20, isAtEnd: true },
+    scroll: { offset: 0, bodyRows: 20 },
+    view: {},
   },
 } as const;
 
