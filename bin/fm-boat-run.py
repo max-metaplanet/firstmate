@@ -977,7 +977,7 @@ def classify_upload(claim, root, head, inputs, digest, key_files):
     handle, _, record = claim
     try:
         common = os.fsdecode(git(root, 'rev-parse', '--git-common-dir').strip())
-        record.update(head=head, sha256=digest, git_dir=str((root / common).resolve()),
+        record.update(head=head, sha256=digest, git_dir=str((root / common).resolve()), worktree=str(root),
                       withheld=withheld_paths(root, key_files))
         status = git(root, '-c', 'core.fsmonitor=false', '--no-optional-locks', 'status',
                      '--porcelain', '-z', '--untracked-files=no', '--ignore-submodules=none')
@@ -1319,10 +1319,11 @@ def salvage_failed(exc):
     return str(exc) if isinstance(exc, Held) else 'salvage failed: %s: %s' % (type(exc).__name__, exc)
 
 
-def shed_archive(state, output, claim):
+def shed_archive(state, output, claim, complete=True, warn=True):
     """Delete this run's own OUTPUT/upload/source.tar.gz once nothing needs it; return what happened.
 
-    A clean pushed or never-classified archive is deleted outright. A kept one
+    A clean pushed archive, or a partial one the run never finished building,
+    is deleted outright. A finished archive the run never classified stays. A kept one
     is first salvaged into state/salvaged/<claim id> (the files that differ from
     its commit plus a bundle of unpushed commits), its index is marked salvaged
     so sweeps skip it, and only then is it deleted. When that salvage cannot be
@@ -1339,15 +1340,21 @@ def shed_archive(state, output, claim):
             try:
                 os.stat('source.tar.gz', dir_fd=fds[1], follow_symlinks=False)
             except FileNotFoundError:
-                return 'gone'
+                return 'salvaged' if os.path.lexists(os.path.join(f'/dev/fd/{fds[1]}', 'salvaged.json')) else 'gone'
             outcome = 'deleted'
+            if record.get('keep') is None and complete:
+                if warn:
+                    print('boat-offload: kept upload archive %s: the run ended before it was classified'
+                          % (output / 'upload/source.tar.gz'), file=sys.stderr)
+                return 'kept'
             if record.get('keep'):
                 destination = state / 'salvaged' / record['id']
                 try:
                     manifest = salvage(fds[1], record, output, destination)
                 except (Held, *SALVAGE_FAILURES) as exc:
-                    print('boat-offload: kept upload archive %s: %s'
-                          % (output / 'upload/source.tar.gz', salvage_failed(exc)), file=sys.stderr)
+                    if warn:
+                        print('boat-offload: kept upload archive %s: %s'
+                              % (output / 'upload/source.tar.gz', salvage_failed(exc)), file=sys.stderr)
                     return 'kept'
                 note = dict(id=record['id'], salvaged=str(destination), reason=manifest['reason'],
                             source_head=manifest['source_head'], files=len(manifest['files']),
@@ -1363,8 +1370,9 @@ def shed_archive(state, output, claim):
             os.unlink('source.tar.gz', dir_fd=fds[1])
             return outcome
     except OSError as exc:
-        print('boat-offload: could not delete upload archive %s: %s: %s'
-              % (output / 'upload/source.tar.gz', type(exc).__name__, exc), file=sys.stderr)
+        if warn:
+            print('boat-offload: could not delete upload archive %s: %s: %s'
+                  % (output / 'upload/source.tar.gz', type(exc).__name__, exc), file=sys.stderr)
         return 'delete-failed'
 
 
@@ -1398,6 +1406,7 @@ def salvage(upload_fd, record, output, destination):
                 upload_fd, staging, repo, head, object_format, digest, set(record.get('withheld') or ()))
             bundle = bundle_unpushed(repo, head, tips, staging, object_format)
             manifest = dict(schema='fm-boat-salvage.v2', id=record.get('id'), upload=str(output / 'upload'),
+                            worktree=record.get('worktree'),
                             reason=reason, source_head=head, git_dir=git_dir, archive_sha256=digest,
                             archive_bytes=os.stat('source.tar.gz', dir_fd=upload_fd).st_size,
                             saved_at=datetime.datetime.now(datetime.timezone.utc).isoformat(timespec='seconds'),
@@ -1473,6 +1482,31 @@ def sweep_upload(output, claim_id, salvaged):
             return dict(salvaged=str(destination))
 
 
+def drop_salvaged_archive(output, claim_id, destination):
+    """Delete an ended run's archive that its salvage already covers but whose own delete failed."""
+    if not (destination / 'MANIFEST.json').is_file():
+        return
+    with upload_directory(output) as fds:
+        if fds is None:
+            return
+        try:
+            handle = os.fdopen(os.open(UPLOAD_CLAIM, os.O_RDWR | os.O_NOFOLLOW, dir_fd=fds[1]), 'r+')
+        except FileNotFoundError:
+            return
+        with handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return
+            try:
+                if json.loads(handle.read()).get('id') != claim_id:
+                    return
+            except (ValueError, AttributeError):
+                return
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink('source.tar.gz', dir_fd=fds[1])
+
+
 def sweep_uploads(state):
     """Discard clean pushed uploads of ended runs now; salvage or hold the rest after seven days.
 
@@ -1508,6 +1542,7 @@ def sweep_uploads(state):
                     continue
                 index = json.loads(handle.read())
                 if index.get('salvaged'):
+                    drop_salvaged_archive(Path(index['output']), index['id'], Path(index['salvaged']))
                     continue
                 upload = str(Path(index['output']) / 'upload')
                 if index.get('retry_after') and time.time() < index['retry_after']:
@@ -1534,6 +1569,113 @@ def sweep_uploads(state):
     with contextlib.suppress(OSError):
         if held or report.exists():
             save(report, dict(schema='fm-boat-salvage-held.v1', uploads=held))
+    with contextlib.suppress(OSError), lock(state / 'salvage-expiry.lock', wait=False) as owner:
+        if owner:
+            expire_salvages(state)
+
+
+SALVAGE_EXPIRE_SECONDS = 14 * 86400
+SALVAGE_EXPIRY_EVERY = 3600
+SALVAGE_LIST_EVERY = 7 * 86400
+
+
+def salvage_on_github(manifest):
+    """True when a remote-tracking ref holds source_head and every saved file and deletion as salvaged."""
+    repo = Path(manifest['git_dir'])
+    tips = git(repo, 'for-each-ref', '--contains', manifest['source_head'], '--format=%(objectname)',
+               'refs/remotes').decode().split()
+    for tip in tips[:50]:
+        matched = True
+        for entry in manifest['files']:
+            try:
+                committed = git(repo, 'rev-parse', '--verify', '-q', tip + ':' + entry['path']).decode().strip()
+                kind = git(repo, 'cat-file', '-t', committed).decode().strip()
+                data = git(repo, 'cat-file', 'blob', committed) if kind == 'blob' else None
+            except subprocess.SubprocessError:
+                data = None
+            if data is None or hashlib.sha256(data).hexdigest() != entry['sha256']:
+                matched = False
+                break
+        for gone in manifest.get('deleted') or ():
+            name = gone['path'] if isinstance(gone, dict) else gone
+            if matched and subprocess.run(['git', '-C', str(repo), 'cat-file', '-e', tip + ':' + name],
+                                          capture_output=True).returncode == 0:
+                matched = False
+        if matched:
+            return True
+    return False
+
+
+def salvage_bytes(directory):
+    return sum(entry.stat().st_size for entry in directory.rglob('*') if entry.is_file())
+
+
+def expire_salvages(state):
+    """Delete a salvage older than 14 days once a newer salvage of its worktree exists or GitHub holds it.
+
+    Runs at most hourly. Every other old salvage stays, is listed with worktree
+    and size in salvage-old.json, and is named on stderr at most once a week.
+    """
+    root = state / 'salvaged'
+    stamp = state / 'salvage-expiry.stamp'
+    now = time.time()
+    with contextlib.suppress(OSError):
+        if now - stamp.stat().st_mtime < SALVAGE_EXPIRY_EVERY:
+            return
+    if not root.is_dir():
+        return
+    stamp.touch()
+    os.utime(stamp, (now, now))
+    salvages = []
+    for directory in root.iterdir():
+        if directory.name.startswith('.') or not directory.is_dir():
+            continue
+        try:
+            manifest = json.loads((directory / 'MANIFEST.json').read_text())
+            saved = datetime.datetime.fromisoformat(manifest['saved_at']).timestamp()
+        except (OSError, ValueError, KeyError, TypeError):
+            continue
+        salvages.append((directory, manifest, saved))
+    newest = {}
+    for directory, manifest, saved in salvages:
+        worktree = manifest.get('worktree')
+        if worktree:
+            newest[worktree] = max(newest.get(worktree, 0), saved)
+    old = []
+    for directory, manifest, saved in salvages:
+        if now - saved < SALVAGE_EXPIRE_SECONDS:
+            continue
+        worktree = manifest.get('worktree')
+        try:
+            done = bool(worktree and newest[worktree] > saved) or salvage_on_github(manifest)
+        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+            done = False
+        if done:
+            parent = os.open(root, DIRECTORY_FLAGS)
+            try:
+                remove_tree_at(parent, directory.name)
+            finally:
+                os.close(parent)
+            with contextlib.suppress(OSError):
+                (state / 'uploads' / (directory.name + '.json')).unlink()
+            continue
+        old.append(dict(id=directory.name, worktree=worktree, bytes=salvage_bytes(directory),
+                        saved_at=manifest['saved_at'], source_head=manifest.get('source_head')))
+    report = state / 'salvage-old.json'
+    listed = state / 'salvage-old.stamp'
+    if old or report.exists():
+        save(report, dict(schema='fm-boat-salvage-old.v1', salvages=old))
+    with contextlib.suppress(OSError):
+        if old and now - listed.stat().st_mtime < SALVAGE_LIST_EVERY:
+            return
+    if old:
+        print('boat-offload: %d salvages older than 14 days are not on GitHub; see %s' % (len(old), report),
+              file=sys.stderr)
+        for entry in old:
+            print('boat-offload:   %s %d bytes %s' % (entry['worktree'] or 'unknown worktree', entry['bytes'],
+                                                       entry['id']), file=sys.stderr)
+        listed.touch()
+        os.utime(listed, (now, now))
 
 
 @contextlib.contextmanager
@@ -3088,6 +3230,7 @@ def run(args, boats):
     claim = None
     code = 2
     start = dict(id=None, started=False, admitting=False)
+    archived = False
     try:
         check_start(args, root, boat.state, result, start)
         eligible = [b for b in boats if args.type in b.account.types]
@@ -3114,6 +3257,7 @@ def run(args, boats):
         result['upload_wait_before_sandbox_seconds'] = round(slot.waited, 1)
         head, digest, history_result = source(
             root, args.input, upload / 'source.tar.gz', key_files, args.history_depth, args.history_input)
+        archived = True
         slot.hold_through_admission()
         result.update(history_result)
         upload_kept, upload_reason = classify_upload(claim, root, head, args.input, digest, key_files)
@@ -3298,14 +3442,26 @@ def run(args, boats):
         result['adapter_exit'] = code
         if claim is not None and 'upload_kept' not in result:
             result.update(upload_kept=True, upload_reason='snapshot-unknown')
-        if claim is not None and result.get('upload_archive') in (None, 'delete-failed'):
-            result['upload_archive'] = shed_archive(boats[0].state, output, claim)
         recorded = False
         try:
             save(output / 'result.json', result)
             recorded = True
         finally:
             if claim is not None:
+                if result.get('upload_archive') in (None, 'delete-failed'):
+                    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                        signal.signal(sig, signal.SIG_IGN)
+                    try:
+                        shed = shed_archive(boats[0].state, output, claim, archived,
+                                            warn=result.get('upload_archive') is None)
+                    except Exception as exc:
+                        print('boat-offload: could not delete upload archive: %s' % type(exc).__name__,
+                              file=sys.stderr)
+                        shed = 'delete-failed'
+                    if shed != result.get('upload_archive') and recorded:
+                        result['upload_archive'] = shed
+                        with contextlib.suppress(OSError):
+                            save(output / 'result.json', result)
                 release_upload(output, claim, recorded)
     if result.get('error'):
         print('boat-offload: ' + result['error'], file=sys.stderr)

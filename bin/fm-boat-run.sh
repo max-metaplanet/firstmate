@@ -351,7 +351,17 @@
 # sparse-absent files; never apply these as deletions) and the bundle's refs
 # and base. Saved files are re-hashed and the bundle verified and
 # test-unbundled before the archive is deleted; upload/salvaged.json and the
-# uploads/ index then name the salvage directory, which nothing expires. An
+# uploads/ index then name the salvage directory. Salvage files are created
+# under umask 077 (files 600, directories 700) and hold only what the archive
+# held, so ignored files and credential-looking files never reach them. A
+# salvage older than 14 days is deleted, with its uploads/ index, once a newer
+# salvage of the same worktree exists or a remote-tracking ref (a GitHub
+# branch, or the default branch after a merged PR) contains source_head with
+# every saved file at the same content and every deletion; this check runs at
+# most hourly, under FM_HOME/state/boat-offload/salvage-expiry.lock. Every
+# other old salvage stays and is listed with worktree and size in
+# FM_HOME/state/boat-offload/salvage-old.json and, at most once a week, on
+# stderr. An
 # unreadable, unclassified or pre-salvage claim, snapshot-unknown, a missing
 # commit, an archive that no longer matches its sha256, an unexpected archive
 # member, a write or Git failure or less than 1 GiB free beyond the files,
@@ -368,10 +378,12 @@
 # marks its index salvaged so sweeps skip it. A run that fails or is stopped
 # before that point does the same as it ends. A reuse-fallback replacement
 # uploads the archive again before it is deleted. When the salvage cannot be
-# made (for example snapshot-unknown), the archive stays for the seven-day
-# sweep, with one stderr line saying why. A failed delete prints one stderr
-# line and is retried once at run end; the run's exit code and kind never
-# depend on it. result.json records upload_archive: deleted, salvaged, kept,
+# made (for example snapshot-unknown, which the sweep also holds), the
+# archive stays, with one stderr line saying why. A finished archive the run
+# never classified stays the same way; a partial one is deleted. A failed
+# delete prints one stderr line and is retried once, silently, at run end,
+# after result.json is written and with signals ignored; the run's exit code
+# and kind never depend on it. result.json records upload_archive: deleted, salvaged, kept,
 # delete-failed or gone. Every other file in OUTPUT stays as before.
 # Unavailable request errors name timeout, OS error or bad response and the exception class,
 # without exception messages or output that could contain credentials.

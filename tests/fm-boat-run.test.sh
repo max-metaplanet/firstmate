@@ -18,6 +18,7 @@ from decimal import Decimal
 import runpy
 from pathlib import Path
 import signal
+import stat
 import shlex
 import shutil
 import subprocess
@@ -1057,6 +1058,10 @@ def shed_cases():
             assert note['salvaged'] == str(destination) and saved['archive_sha256'] == evidence['source_sha256']
             assert destination.parent == state / 'salvaged' and saved['reason'] == evidence['upload_reason']
             assert bool(saved['files']) == (kind == 'dirty') and saved['bundle'], saved
+            assert saved['worktree'] == str((p / 'work').resolve()), saved
+            for entry in [destination, *destination.rglob('*')]:
+                assert stat.S_IMODE(entry.stat().st_mode) == (0o700 if entry.is_dir() else 0o600), entry
+            assert not any(entry.name in ('.env', '.npmrc') for entry in destination.rglob('*'))
             assert (p / 'output/upload/.fm-boat-claim').exists()
             assert reap(env).returncode == 0 and shed_index(state) == [index]
             assert not (state / 'salvage-held.json').exists() or json.loads(
@@ -1129,9 +1134,62 @@ def shed_cases():
     evidence = result(p)
     assert child.returncode == 0 and evidence['kind'] == 'completed', (err, evidence)
     assert evidence['upload_archive'] == 'delete-failed', evidence
-    assert err.count(b'boat-offload: could not delete upload archive ') == 2, err
+    assert err.count(b'boat-offload: could not delete upload archive ') == 1, err
     assert (upload / 'source.tar.gz').exists()
     print('ok - a failed archive delete warns and leaves the run result as it was')
+
+    p, state, env = shed_case('leftover', 'dirty')
+    assert launch(p, env).returncode == 0 and result(p)['upload_archive'] == 'salvaged'
+    (p / 'output/upload/source.tar.gz').write_bytes(b'left behind')
+    assert reap(env).returncode == 0 and not (p / 'output/upload/source.tar.gz').exists()
+    print('ok - a sweep removes an archive whose salvage exists but whose own delete failed')
+
+    def backdate(state, days=15):
+        stamp = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+        for manifest in sorted((state / 'salvaged').glob('*/MANIFEST.json'))[:1]:
+            saved = json.loads(manifest.read_text())
+            saved['saved_at'] = stamp.isoformat(timespec='seconds')
+            manifest.write_text(json.dumps(saved))
+            return manifest.parent
+        raise AssertionError('no salvage')
+
+    def expire(env, state):
+        (state / 'salvage-expiry.stamp').unlink(missing_ok=True)
+        return reap(env)
+
+    p, state, env = shed_case('expire-newer', 'dirty')
+    assert launch(p, env).returncode == 0
+    old = backdate(state)
+    assert next_run(p, env).returncode == 0
+    assert len(list((state / 'salvaged').iterdir())) == 2
+    r = expire(env, state)
+    assert r.returncode == 0 and not old.exists() and len(list((state / 'salvaged').iterdir())) == 1, r.stderr
+    assert not (state / 'uploads' / (old.name + '.json')).exists()
+    assert json.loads((state / 'salvage-old.json').read_text())['salvages'] == [] if (
+        state / 'salvage-old.json').exists() else True
+
+    p, state, env = shed_case('expire-github', 'dirty')
+    assert launch(p, env).returncode == 0
+    old = backdate(state)
+    git(p / 'work', 'commit', '-qam', 'the salvaged edits')
+    git(p / 'work', 'update-ref', 'refs/remotes/origin/feature', 'HEAD')
+    r = expire(env, state)
+    assert r.returncode == 0 and not old.exists(), r.stderr
+
+    p, state, env = shed_case('expire-unsaved', 'dirty')
+    assert launch(p, env).returncode == 0
+    old = backdate(state)
+    git(p / 'work', 'update-ref', 'refs/remotes/origin/feature', 'HEAD')
+    r = expire(env, state)
+    assert r.returncode == 0 and old.exists(), r.stderr
+    listed = json.loads((state / 'salvage-old.json').read_text())['salvages']
+    assert [(entry['id'], entry['worktree']) for entry in listed] == [(old.name, str((p / 'work').resolve()))]
+    assert listed[0]['bytes'] > 0
+    assert b'1 salvages older than 14 days are not on GitHub' in r.stderr, r.stderr
+    assert str((p / 'work').resolve()).encode() in r.stderr
+    r = expire(env, state)
+    assert r.returncode == 0 and old.exists() and b'older than 14 days' not in r.stderr, r.stderr
+    print('ok - a salvage older than 14 days goes once a newer one or GitHub covers it; others stay and are listed weekly')
 
     if sys.platform.startswith('linux'):
         p, state, env = shed_case('reuse-fallback', 'dirty')
