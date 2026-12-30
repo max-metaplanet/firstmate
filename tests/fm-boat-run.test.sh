@@ -783,6 +783,127 @@ if sys.argv[2:] in ([], ['--team-spend']):
 if sys.argv[2:] == ['--team-spend']:
     sys.exit(0)
 
+def start_gate(p, env, body, setting=None):
+    gate = p / 'start-gate'
+    gate.write_text('#!/bin/sh\n'
+                    'n=$(cat "$0.count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$0.count"\n'
+                    'printf "%s\\n" "$FM_BOAT_START_GATE_CALLER $FM_BOAT_UPLOAD_PRIORITY $FM_BOAT_STARTS $(pwd -P)" "$@" > "$0.seen"\n'
+                    + body + '\n')
+    gate.chmod(0o755)
+    (p / 'home/config').mkdir(parents=True, exist_ok=True)
+    (p / 'home/config/boat-start-gate').write_text(
+        setting if setting is not None else '# local gate\n\n' + str(gate) + ' --from-setting\n')
+    env.update(FM_BOAT_START_GATE_WAIT='3', FM_BOAT_START_GATE_RETRY='1')
+    env.pop('FM_BOAT_URGENT', None)
+    return gate
+
+def gate_asked(gate):
+    return int(gate.with_name(gate.name + '.count').read_text()) if gate.with_name(gate.name + '.count').exists() else 0
+
+def started(state):
+    path = state / 'starts.jsonl'
+    return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+def made(state):
+    return creates(state) if (state / 'calls.jsonl').exists() else 0
+
+
+def start_gate_cases():
+    p, state, env = case('start-gate-absent')
+    env.pop('FM_BOAT_URGENT', None)
+    r = launch(p, env)
+    assert r.returncode == 0 and result(p)['kind'] == 'completed', r.stderr
+    assert not (state / 'starts.jsonl').exists() and not (state / 'start-gate-skipped.jsonl').exists()
+    assert b'start gate' not in r.stderr
+    print('ok - without config/boat-start-gate a run starts as before and writes no start log')
+
+    p, state, env = case('start-gate-allows')
+    gate = start_gate(p, env, 'echo "spend step clear" >&2; exit 0')
+    r = launch(p, env, 'exit 0', ('--upload-priority', 'preflight'))
+    assert r.returncode == 0 and result(p)['kind'] == 'completed', r.stderr
+    assert b'boat-offload: start gate: spend step clear' in r.stderr
+    seen = gate.with_name('start-gate.seen').read_text().splitlines()
+    assert seen[0] == 'fm-boat-run preflight ' + str(state / 'starts.jsonl') + ' ' + str((p / 'work').resolve()), seen
+    assert seen[1:4] == ['--from-setting', 'run', '--worktree'] and seen[-3:] == ['bash', '-c', 'exit 0'], seen
+    rows = started(state)
+    assert len(rows) == 1 and rows[0]['worktree'] == str((p / 'work').resolve()), rows
+    assert rows[0]['vm_id'] == result(p)['vm_id'] and rows[0]['upload_priority'] == 'preflight'
+    assert rows[0]['command_sha256'] == hashlib.sha256(b"bash -c 'exit 0'").hexdigest()
+    assert gate_asked(gate) == 1 and made(state) == 1
+    empty(state)
+    print('ok - the start gate sees the run arguments and each fresh start is written to starts.jsonl')
+
+    p, state, env = case('start-gate-refuses')
+    gate = start_gate(p, env, 'echo "second start within 15 minutes" >&2; exit 3')
+    env['FM_BOAT_URGENT'] = 'security'
+    r = launch(p, env)
+    assert r.returncode == 2 and result(p)['kind'] == 'refused', (r.returncode, r.stderr)
+    assert b'start gate: second start within 15 minutes' in r.stderr
+    assert b'start gate refused this start' in r.stderr
+    assert made(state) == 0 and started(state) == [] and gate_asked(gate) == 1
+    check = subprocess.run(['bash', str(repo / 'bin/fm-boat-run.sh'), 'check-result', '--worktree', str(p / 'work'),
+                            '--result', str(p / 'output/result.json'), '--exit', '2'],
+                           env=env, capture_output=True, timeout=20)
+    assert check.stdout.strip() == b'adapter-failure', check
+    print('ok - exit 3 from the start gate refuses even an urgent start with exit 2 and no machine')
+
+    p, state, env = case('start-gate-broken-waits')
+    gate = start_gate(p, env, 'exit 1')
+    begun = time.monotonic()
+    r = launch(p, env)
+    assert r.returncode == 2 and result(p)['kind'] == 'refused', (r.returncode, r.stderr)
+    assert time.monotonic() - begun >= 2.5, (time.monotonic() - begun, r.stderr)
+    assert b'start gate not answering (exit 1); waiting' in r.stderr, r.stderr
+    assert b'after 3 s; nothing was started' in r.stderr and b'FM_BOAT_URGENT=security' in r.stderr, r.stderr
+    assert gate_asked(gate) >= 3 and made(state) == 0 and started(state) == [], (gate_asked(gate), r.stderr)
+    assert not (state / 'start-gate-skipped.jsonl').exists()
+    print('ok - a start gate that fails makes a normal start wait and then refuse without a machine')
+
+    p, state, env = case('start-gate-recovers')
+    gate = start_gate(p, env, '[ "$n" -ge 2 ] || exit 1; exit 0')
+    env['FM_BOAT_START_GATE_WAIT'] = '20'
+    r = launch(p, env)
+    assert r.returncode == 0 and result(p)['kind'] == 'completed', r.stderr
+    assert r.stderr.count(b'start gate not answering') == 1 and gate_asked(gate) == 2
+    assert len(started(state)) == 1
+    empty(state)
+    print('ok - a waiting start goes on once the start gate answers again')
+
+    for name, setting, urgent, options, problem in [
+        ('unreadable-security', 'start-gate --relative\n', 'security', (), b'must hold one command line'),
+        ('missing-live-fix', '/no/such/start-gate\n', None, ('--upload-priority', 'live-fix'), b'cannot run'),
+        ('broken-live-fix', None, 'live-fix', (), b'exit 1'),
+    ]:
+        p, state, env = case('start-gate-urgent-' + name)
+        gate = start_gate(p, env, 'exit 1', setting)
+        if urgent:
+            env['FM_BOAT_URGENT'] = urgent
+        r = launch(p, env, 'exit 0', options)
+        assert r.returncode == 0 and result(p)['kind'] == 'completed', (name, r.stderr)
+        assert b'start gate not answering (' + problem in r.stderr, (name, r.stderr)
+        assert b'start goes on, written to ' + str(state / 'start-gate-skipped.jsonl').encode() in r.stderr
+        skipped = [json.loads(line) for line in (state / 'start-gate-skipped.jsonl').read_text().splitlines()]
+        assert len(skipped) == 1 and skipped[0]['urgent'] == (urgent or 'live-fix'), skipped
+        assert skipped[0]['worktree'] == str((p / 'work').resolve()) and problem.decode() in skipped[0]['problem']
+        assert result(p)['start_gate_skipped']['urgent'] == skipped[0]['urgent']
+        assert b'waiting' not in r.stderr and len(started(state)) == 1
+        empty(state)
+    print('ok - a live fix or security start goes on past a gate that is not answering and is written down')
+
+    p, state, env = case('start-gate-bad-urgent')
+    gate = start_gate(p, env, 'exit 0')
+    env['FM_BOAT_URGENT'] = 'soon'
+    r = launch(p, env)
+    assert r.returncode == 2 and b'FM_BOAT_URGENT must be live-fix or security' in r.stderr
+    assert gate_asked(gate) == 0 and made(state) == 0
+    print('ok - an unknown FM_BOAT_URGENT value refuses before the start gate is asked')
+
+
+if sys.argv[2:] in ([], ['--start-gate']):
+    start_gate_cases()
+if sys.argv[2:] == ['--start-gate']:
+    sys.exit(0)
+
 no_git = base / 'remote-without-git'
 no_git.mkdir()
 for tool in ('bash', 'sh', 'tar', 'gzip', 'stat', 'sha256sum', 'mkdir', 'timeout', 'cat',
@@ -4653,5 +4774,7 @@ for name, settings, local_allowed, expected in [
     assert (p / 'work/local-ran').exists() == (name in (
         'local', 'upload-local', 'upload-too-large', 'upload-capacity'))
 print('ok - real wrapper orders Boat then Upstash then permitted heavy-slot local fallback')
+
+
 
 PY
