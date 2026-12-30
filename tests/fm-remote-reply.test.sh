@@ -1088,14 +1088,25 @@ assert_absent "$PARENT/state/remote-replies/ios.caught-up" \
 pass "remote reply retirement quiesces and refuses unhandled captured results"
 
 # Empty the remote log under the committed cursor and handle the break the
-# next blocking source reports. Sets RESULT_BREAK.
+# next blocking source reports. Sets RESULT_BREAK. The log needs two or more
+# lines first: losing only the last mirrored line is the reader's replaced-line
+# exception, and it waits for the new line instead of reporting a break. `start`
+# polls again after an empty window, so it returns only once a break is captured.
 break_repaired_route() { # <label> [expected-handle-status]
-  local label=$1 expected=${2:-3} runner handle_rc
+  local label=$1 expected=${2:-3} runner handle_rc _
   stop_reply_listener || fail "the reply listener did not stop before the $label continuity break"
   : > "$REMOTE/state/parent-replies.status"
   GEN=$((GEN + 1))
   remote_env "$ROOT/bin/fm-procevent.sh" start "$SID" > "$TMP_ROOT/start-$label-break.out" 2>&1 &
   runner=$!
+  for _ in $(seq 1 480); do
+    kill -0 "$runner" 2>/dev/null || break
+    sleep 0.25
+  done
+  if kill -0 "$runner" 2>/dev/null; then
+    stop_reply_listener || true
+    fail "the $label continuity break was not reported within 120 seconds; the listener is still polling"
+  fi
   wait "$runner" || fail "the $label continuity break was not captured"
   RESULT_BREAK=$(find "$PARENT/state/procevent-inbox" -name "$SID.$GEN.result" -print -quit)
   [ -n "$RESULT_BREAK" ] || fail "the $label continuity break produced no durable result"
@@ -1133,7 +1144,8 @@ resolve_and_extend_route() { # <label> <log-content>
 # The resolved break above stays closed through an unchanged re-read. Repair
 # the log, let the reader advance, and truncate again. The later break is at
 # another reader position, so its line is new and the decision opens again.
-printf 'working: route restored and readable again\n' > "$REMOTE/state/parent-replies.status"
+LOG_RESTORED=$'working: route restored\nworking: route restored and readable again\n'
+printf '%s' "$LOG_RESTORED" > "$REMOTE/state/parent-replies.status"
 restored_bytes=$(wc -c < "$REMOTE/state/parent-replies.status" | tr -d ' ')
 remote_env "$ADAPTER" arm ios >/dev/null
 GEN=$((GEN + 1))
@@ -1200,7 +1212,6 @@ pass "an old-format continuity line does not swallow the next break"
 
 # No retirement this time. The cursor leaves the escalated offset only because
 # the reader consumed new bytes, and that alone makes the next break new.
-LOG_RESTORED=$'working: route restored and readable again\n'
 LOG_EXTENDED=$LOG_RESTORED$'working: route extended without retirement\n'
 resolve_and_extend_route "second" "$LOG_EXTENDED"
 break_repaired_route "third" 3
