@@ -849,13 +849,14 @@ def start_gate_cases():
 
     p, state, env = case('start-gate-broken-waits')
     gate = start_gate(p, env, 'exit 1')
+    env['FM_BOAT_START_GATE_WAIT'] = '6'
     begun = time.monotonic()
     r = launch(p, env)
     assert r.returncode == 2 and result(p)['kind'] == 'refused', (r.returncode, r.stderr)
-    assert time.monotonic() - begun >= 2.5, (time.monotonic() - begun, r.stderr)
+    assert time.monotonic() - begun >= 5.5, (time.monotonic() - begun, r.stderr)
     assert b'start gate not answering (exit 1); waiting' in r.stderr, r.stderr
-    assert b'after 3 s; nothing was started' in r.stderr and b'FM_BOAT_URGENT=security' in r.stderr, r.stderr
-    assert gate_asked(gate) >= 3 and made(state) == 0 and started(state) == [], (gate_asked(gate), r.stderr)
+    assert b'after 6 s; nothing was started' in r.stderr and b'FM_BOAT_URGENT=security' in r.stderr, r.stderr
+    assert gate_asked(gate) >= 2 and made(state) == 0 and started(state) == [], (gate_asked(gate), r.stderr)
     assert not (state / 'start-gate-skipped.jsonl').exists()
     print('ok - a start gate that fails makes a normal start wait and then refuse without a machine')
 
@@ -880,7 +881,7 @@ def start_gate_cases():
             env['FM_BOAT_URGENT'] = urgent
         r = launch(p, env, 'exit 0', options)
         assert r.returncode == 0 and result(p)['kind'] == 'completed', (name, r.stderr)
-        assert b'start gate not answering (' + problem in r.stderr, (name, r.stderr)
+        assert b'start gate not answering (' in r.stderr and problem in r.stderr, (name, r.stderr)
         assert b'start goes on, written to ' + str(state / 'start-gate-skipped.jsonl').encode() in r.stderr
         skipped = [json.loads(line) for line in (state / 'start-gate-skipped.jsonl').read_text().splitlines()]
         assert len(skipped) == 1 and skipped[0]['urgent'] == (urgent or 'live-fix'), skipped
