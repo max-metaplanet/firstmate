@@ -1487,30 +1487,38 @@ def sweep_upload(output, claim_id, salvaged):
 
 
 def drop_salvaged_archive(output, claim_id, destination):
-    """Delete an ended run's archive that its salvage already covers but whose own delete failed."""
+    """Delete an ended run's archive that its salvage already covers but whose own delete failed.
+
+    Returns False while that archive is still there.
+    """
     if not (destination / 'MANIFEST.json').is_file():
-        return
+        return True
     with upload_directory(output) as fds:
         if fds is None:
-            return
+            return True
+        try:
+            os.stat('source.tar.gz', dir_fd=fds[1], follow_symlinks=False)
+        except FileNotFoundError:
+            return True
         try:
             handle = os.fdopen(os.open(UPLOAD_CLAIM, os.O_RDWR | os.O_NOFOLLOW, dir_fd=fds[1]), 'r+')
         except FileNotFoundError:
-            return
+            return False
         with handle:
             try:
                 fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                return
+                return False
             try:
                 record = json.loads(handle.read())
                 if record.get('id') != claim_id:
-                    return
+                    return False
                 verify_salvage(destination, record['sha256'])
             except (ValueError, AttributeError, KeyError, TypeError, Held):
-                return
+                return False
             with contextlib.suppress(FileNotFoundError):
                 os.unlink('source.tar.gz', dir_fd=fds[1])
+            return True
 
 
 def sweep_uploads(state):
@@ -1592,11 +1600,15 @@ def salvage_pushed(manifest, directory):
     """True when the remote default branch, as last fetched, holds everything this salvage saved.
 
     Every bundled commit must be in it, and its tree must hold each saved file
-    at the same mode and content and none of the deleted paths. Any Git error
-    means not covered. A negative answer is remembered until that branch moves.
+    at the same mode and content and none of the deleted paths. Any error
+    means not covered. A definite negative answer is remembered until that
+    branch moves; an error is retried at the next expiry pass.
     """
     repo = Path(manifest['git_dir'])
-    base = pushed_base(repo)
+    try:
+        base = pushed_base(repo)
+    except (OSError, subprocess.SubprocessError):
+        return False
     if base is None:
         return False
     tip = base[1]
@@ -1604,15 +1616,21 @@ def salvage_pushed(manifest, directory):
     with contextlib.suppress(OSError):
         if checked.read_text().strip() == tip:
             return False
-    covered = False
+    covered = definite = False
     try:
         commits = {manifest['source_head'], *((manifest.get('bundle') or {}).get('refs') or {}).values()}
         for commit in commits:
-            git(repo, 'merge-base', '--is-ancestor', commit, tip)
+            try:
+                git(repo, 'merge-base', '--is-ancestor', commit, tip)
+            except subprocess.CalledProcessError as error:
+                if error.returncode != 1:
+                    raise
+                definite = True
+                raise
         entries = {}
         names = [entry['path'] for entry in manifest['files']] + list(manifest.get('deleted') or ())
         if names:
-            listing = git(repo, '--literal-pathspecs', 'ls-tree', '-z', '--full-tree', tip, '--', *names)
+            listing = git(repo, '-c', 'core.precomposeunicode=false', '--literal-pathspecs', 'ls-tree', '-z', '--full-tree', tip, '--', *names)
             for line in filter(None, listing.split(b'\0')):
                 meta, name = line.split(b'\t', 1)
                 mode, _, oid = meta.decode().split()
@@ -1626,9 +1644,10 @@ def salvage_pushed(manifest, directory):
             if entries.get(entry['path']) != (entry['mode'], blob.hexdigest()):
                 covered = False
                 break
+        definite = True
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         covered = False
-    if not covered:
+    if not covered and definite:
         with contextlib.suppress(OSError):
             checked.write_text(tip + '\n')
     return covered
@@ -1683,13 +1702,18 @@ def expire_salvages(state):
         worktree = manifest.get('worktree')
         if not isinstance(worktree, str):
             worktree = None
+        size = None
         try:
             done = bool(worktree and newest[worktree] > saved) or salvage_pushed(manifest, directory)
             if done:
                 index = state / 'uploads' / (directory.name + '.json')
-                with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                try:
                     record = json.loads(index.read_text())
-                    drop_salvaged_archive(Path(record['output']), record['id'], directory)
+                except (OSError, ValueError):
+                    record = None
+                if isinstance(record, dict) and not drop_salvaged_archive(
+                        Path(record['output']), record['id'], directory):
+                    raise Held('its upload archive is still there')
                 parent = os.open(root, DIRECTORY_FLAGS)
                 try:
                     expiring = '.' + directory.name + '.expiring'
@@ -1700,9 +1724,10 @@ def expire_salvages(state):
                 with contextlib.suppress(OSError):
                     index.unlink()
                 continue
-            size = salvage_bytes(directory)
         except Exception:
-            continue
+            pass
+        with contextlib.suppress(OSError):
+            size = salvage_bytes(directory)
         old.append(dict(id=directory.name, worktree=worktree, bytes=size,
                         saved_at=manifest['saved_at'], source_head=manifest.get('source_head')))
     report = state / 'salvage-old.json'
@@ -1716,7 +1741,8 @@ def expire_salvages(state):
         print('boat-offload: %d salvages older than 14 days are not on GitHub; see %s' % (len(old), report),
               file=sys.stderr)
         for entry in old:
-            print('boat-offload:   %s %d bytes %s' % (entry['worktree'] or 'unknown worktree', entry['bytes'],
+            print('boat-offload:   %s %s bytes %s' % (entry['worktree'] or 'unknown worktree',
+                                                       'unknown' if entry['bytes'] is None else entry['bytes'],
                                                        entry['id']), file=sys.stderr)
         listed.touch()
         os.utime(listed, (now, now))

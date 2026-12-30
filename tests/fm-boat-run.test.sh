@@ -1179,6 +1179,49 @@ def shed_cases():
     r = expire(env, state)
     assert r.returncode == 0 and not old.exists() and not list((state / 'salvaged').glob('.*')), r.stderr
 
+    p, state, env = shed_case('expire-bundle-ref', 'dirty')
+    assert launch(p, env).returncode == 0
+    old = backdate(state)
+    work = p / 'work'
+    git(work, 'commit', '-qam', 'the salvaged edits')
+    git(work, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+    git(work, 'checkout', '-qb', 'side')
+    (work / 'side.txt').write_text('only on a side branch\n')
+    git(work, 'add', 'side.txt')
+    git(work, 'commit', '-qm', 'side')
+    side = git(work, 'rev-parse', 'HEAD').stdout.decode().strip()
+    git(work, 'checkout', '-q', '-')
+    manifest = json.loads((old / 'MANIFEST.json').read_text())
+    manifest['bundle'] = dict(manifest.get('bundle') or {}, refs={'refs/heads/side': side})
+    (old / 'MANIFEST.json').write_text(json.dumps(manifest))
+    r = expire(env, state)
+    assert r.returncode == 0 and old.exists() and (old / '.pushed-check').exists(), r.stderr
+
+    p, state, env = shed_case('expire-git-error', 'dirty')
+    assert launch(p, env).returncode == 0
+    old = backdate(state)
+    manifest = json.loads((old / 'MANIFEST.json').read_text())
+    manifest['git_dir'] = str(p / 'missing-repository')
+    (old / 'MANIFEST.json').write_text(json.dumps(manifest))
+    r = expire(env, state)
+    assert r.returncode == 0 and old.exists() and not (old / '.pushed-check').exists(), r.stderr
+    assert [entry['id'] for entry in json.loads((state / 'salvage-old.json').read_text())['salvages']] == [old.name]
+
+    p, state, env = shed_case('expire-archive-left', 'dirty')
+    assert launch(p, env).returncode == 0
+    old = backdate(state)
+    assert next_run(p, env).returncode == 0
+    index = state / 'uploads' / (old.name + '.json')
+    record = json.loads(index.read_text())
+    record['output'] = str(p / 'output-1')
+    index.write_text(json.dumps(record))
+    left = p / 'output-1/upload'
+    (left / 'source.tar.gz').write_bytes(b'left behind')
+    (left / '.fm-boat-claim').write_text('{}')
+    r = expire(env, state)
+    assert r.returncode == 0 and old.exists() and (state / 'uploads' / (old.name + '.json')).exists(), r.stderr
+    assert old.name in [entry['id'] for entry in json.loads((state / 'salvage-old.json').read_text())['salvages']]
+
     for name, change in (('mode', 'chmod'), ('deletion', 'restore')):
         p, state, env = shed_case('expire-' + name, 'clean-pushed')
         work = p / 'work'
