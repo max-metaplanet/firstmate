@@ -465,10 +465,17 @@
 # live-fix, does not wait for a gate that is not answering: it goes on, and
 # one JSON line (at, worktree, output, urgent, problem) is appended to
 # FM_HOME/state/boat-offload/start-gate-skipped.jsonl. An urgent start is
-# still refused by exit 3. Exit 2 is also the usage-error code: result.json
-# start_gate tells them apart (allowed, skipped, refused or not-answering;
-# absent without the setting), and both refusals record kind=refused, which
-# check-result reports as adapter-failure, so no caller falls back to local.
+# still refused by exit 3, and an unknown FM_BOAT_URGENT value is refused
+# before the gate is asked. Exit 2 is also the usage-error code: result.json
+# start_gate tells them apart. It is absent without the setting and for usage
+# errors found before the gate is asked; otherwise it is asking (the run was
+# stopped while asking or waiting), allowed, skipped, refused or
+# not-answering. Every refusal records kind=refused, which check-result
+# reports as adapter-failure, so no caller falls back to local. A malformed
+# setting (a relative path, or more than one command line) counts as one that
+# cannot be read, so normal runs wait and then refuse until it is fixed. Asking
+# the gate and writing the "allowed" line below happen under one lock,
+# FM_HOME/state/boat-offload/start-gate.lock, so two runs never ask at once.
 # While the setting exists, FM_BOAT_STARTS (FM_HOME/state/boat-offload/
 # starts.jsonl) gets JSON lines that share one run_id per run: "allowed" as
 # soon as the gate lets the run go on (at, worktree, output, type,

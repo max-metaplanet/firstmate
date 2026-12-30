@@ -787,7 +787,7 @@ def start_gate(p, env, body, setting=None):
     gate = p / 'start-gate'
     gate.write_text('#!/bin/sh\n'
                     'n=$(cat "$0.count" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" > "$0.count"\n'
-                    'printf "%s\\n" "$FM_BOAT_START_GATE_CALLER $FM_BOAT_UPLOAD_PRIORITY $FM_BOAT_STARTS $(pwd -P)" "$@" > "$0.seen"\n'
+                    'printf "%s\\n" "$FM_BOAT_START_GATE_CALLER $FM_BOAT_UPLOAD_PRIORITY $FM_BOAT_STARTS $(pwd -P) ${GIT_DIR:-no-git-dir}" "$@" > "$0.seen"\n'
                     + body + '\n')
     gate.chmod(0o755)
     (p / 'home/config').mkdir(parents=True, exist_ok=True)
@@ -825,11 +825,13 @@ def start_gate_cases():
 
     p, state, env = case('start-gate-allows')
     gate = start_gate(p, env, 'echo "spend step clear" >&2; exit 0')
+    env['GIT_DIR'] = str(p / 'work/.git')
     r = launch(p, env, 'exit 0', ('--upload-priority', 'preflight'))
     assert r.returncode == 0 and result(p)['kind'] == 'completed', r.stderr
     assert b'boat-offload: start gate: spend step clear' in r.stderr
     seen = gate.with_name('start-gate.seen').read_text().splitlines()
-    assert seen[0] == 'fm-boat-run preflight ' + str(state / 'starts.jsonl') + ' ' + str((p / 'work').resolve()), seen
+    assert seen[0] == ('fm-boat-run preflight ' + str(state / 'starts.jsonl') + ' ' + str((p / 'work').resolve())
+                       + ' no-git-dir'), seen
     assert seen[1:4] == ['--from-setting', 'run', '--worktree'] and seen[-3:] == ['bash', '-c', 'exit 0'], seen
     allowed, begun = start_rows(state)
     assert allowed['event'] == 'allowed' and begun['event'] == 'started', start_rows(state)
@@ -912,7 +914,8 @@ def start_gate_cases():
     env['FM_BOAT_URGENT'] = 'soon'
     r = launch(p, env)
     assert r.returncode == 2 and b'FM_BOAT_URGENT must be live-fix or security' in r.stderr
-    assert gate_asked(gate) == 0 and made(state) == 0
+    assert result(p)['kind'] == 'refused' and result(p)['start_gate'] == 'refused'
+    assert gate_asked(gate) == 0 and made(state) == 0 and start_rows(state) == []
     print('ok - an unknown FM_BOAT_URGENT value refuses before the start gate is asked')
 
     p, state, env = case('start-gate-timeout')
@@ -926,6 +929,31 @@ def start_gate_cases():
     time.sleep(1)
     assert not gate.with_name('start-gate.orphan').exists() and made(state) == 0
     print('ok - a start gate that does not answer in time is killed with its children and refuses')
+
+    if shutil.which('setsid'):
+        p, state, env = case('start-gate-escaped-child')
+        gate = start_gate(p, env, 'setsid sleep 60 & sleep 60')
+        env.update(FM_BOAT_START_GATE_TIMEOUT='1', FM_BOAT_START_GATE_WAIT='0')
+        begun = time.monotonic()
+        r = launch(p, env)
+        assert r.returncode == 2 and result(p)['start_gate'] == 'not-answering', r.stderr
+        assert time.monotonic() - begun < 15, time.monotonic() - begun
+        print('ok - a gate child outside its process group cannot hold a run past the timeout')
+
+    p, state, env = case('start-gate-interrupted')
+    gate = start_gate(p, env, 'exit 1')
+    env['FM_BOAT_START_GATE_WAIT'] = '60'
+    child = launch(p, env, wait=False)
+    for _ in range(100):
+        if gate_asked(gate):
+            break
+        time.sleep(.1)
+    time.sleep(.5)
+    child.send_signal(signal.SIGTERM)
+    child.communicate(timeout=30)
+    assert child.returncode != 0 and result(p)['kind'] == 'interrupted', result(p)
+    assert result(p)['start_gate'] == 'asking' and made(state) == 0 and start_rows(state) == []
+    print('ok - a run stopped while it waits for the start gate records start_gate asking')
 
     p, state, env = case('start-gate-lost-create', {'lost_create': True})
     gate = start_gate(p, env, 'exit 0')

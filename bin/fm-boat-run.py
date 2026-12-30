@@ -2905,8 +2905,14 @@ def ask_start_gate(gate, args, root, state, timeout):
         out, err = child.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         kill_gate(child)
-        out, err = child.communicate()
         problem = f'no answer in {int(timeout)} s'
+        try:
+            out, err = child.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            for stream in (child.stdout, child.stderr):
+                stream.close()
+            child.wait()
+            out, err = b'', b''
     except BaseException:
         kill_gate(child)
         child.wait()
@@ -2946,20 +2952,28 @@ def check_start(args, root, state, result):
     gate, problem = read_gate(home)
     if gate is None and problem is None:
         return None
+    result['start_gate'] = 'asking'
     urgent = os.environ.get('FM_BOAT_URGENT') or ('live-fix' if args.upload_priority == 'live-fix' else '')
     if urgent not in ('', *URGENT_STARTS):
-        raise Failure('FM_BOAT_URGENT must be live-fix or security', 2)
+        result['start_gate'] = 'refused'
+        raise StartRefused('FM_BOAT_URGENT must be live-fix or security', 2)
     output = str(Path(args.output).resolve())
     wait = env_seconds('FM_BOAT_START_GATE_WAIT', 600)
     retry = max(1, env_seconds('FM_BOAT_START_GATE_RETRY', 15))
     timeout = max(1, env_seconds('FM_BOAT_START_GATE_TIMEOUT', 30))
     deadline = time.monotonic() + wait
-    result['start_gate'] = 'allowed'
+    run_id = uuid.uuid4().hex
+    row = dict(event='allowed', run_id=run_id, worktree=str(root), output=output, type=args.type,
+               upload_priority=args.upload_priority, urgent=urgent or None,
+               command_sha256=hashlib.sha256(shlex.join(args.command).encode()).hexdigest())
     while True:
         if gate is not None:
-            code, problem = ask_start_gate(gate, args, root, state, timeout)
-            if code == 0:
-                break
+            with lock(state / 'start-gate.lock'):
+                code, problem = ask_start_gate(gate, args, root, state, timeout)
+                if code == 0:
+                    result['start_gate'] = 'allowed'
+                    write_start(state, row)
+                    return run_id
             if code == START_GATE_REFUSED:
                 result['start_gate'] = 'refused'
                 raise StartRefused('start gate refused this start; nothing was started', 2)
@@ -2974,7 +2988,8 @@ def check_start(args, root, state, result):
                 where = f'not written down ({type(exc).__name__})'
             print(f'boat-offload: start gate not answering ({problem}); {urgent} start goes on, {where}',
                   file=sys.stderr)
-            break
+            write_start(state, row)
+            return run_id
         left = deadline - time.monotonic()
         if left <= 0:
             result['start_gate'] = 'not-answering'
@@ -2986,12 +3001,9 @@ def check_start(args, root, state, result):
         time.sleep(min(retry, left))
         gate, problem = read_gate(home)
         if gate is None and problem is None:
-            break
-    run_id = uuid.uuid4().hex
-    write_start(state, dict(event='allowed', run_id=run_id, worktree=str(root), output=output, type=args.type,
-                            upload_priority=args.upload_priority, urgent=urgent or None,
-                            command_sha256=hashlib.sha256(shlex.join(args.command).encode()).hexdigest()))
-    return run_id
+            result['start_gate'] = 'allowed'
+            write_start(state, row)
+            return run_id
 
 
 def run(args, boats):
