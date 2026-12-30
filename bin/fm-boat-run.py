@@ -2947,7 +2947,7 @@ def read_gate(home):
         return None, str(exc)
 
 
-def check_start(args, root, state, result):
+def check_start(args, root, state, result, start):
     home = state.parent.parent
     gate, problem = read_gate(home)
     if gate is None and problem is None:
@@ -2968,12 +2968,18 @@ def check_start(args, root, state, result):
                command_sha256=hashlib.sha256(shlex.join(args.command).encode()).hexdigest())
     while True:
         if gate is not None:
-            with lock(state / 'start-gate.lock'):
-                code, problem = ask_start_gate(gate, args, root, state, timeout)
-                if code == 0:
-                    result['start_gate'] = 'allowed'
-                    write_start(state, row)
-                    return run_id
+            held = wait_lock(state / 'start-gate.lock',
+                             timeout if urgent else max(0.0, deadline - time.monotonic()))
+            if held is None:
+                code, problem = None, 'another run is asking it'
+            else:
+                with held:
+                    code, problem = ask_start_gate(gate, args, root, state, timeout)
+                    if code == 0:
+                        result['start_gate'] = 'allowed'
+                        start['id'] = run_id
+                        write_start(state, row)
+                        return run_id
             if code == START_GATE_REFUSED:
                 result['start_gate'] = 'refused'
                 raise StartRefused('start gate refused this start; nothing was started', 2)
@@ -2988,6 +2994,7 @@ def check_start(args, root, state, result):
                 where = f'not written down ({type(exc).__name__})'
             print(f'boat-offload: start gate not answering ({problem}); {urgent} start goes on, {where}',
                   file=sys.stderr)
+            start['id'] = run_id
             write_start(state, row)
             return run_id
         left = deadline - time.monotonic()
@@ -3002,6 +3009,7 @@ def check_start(args, root, state, result):
         gate, problem = read_gate(home)
         if gate is None and problem is None:
             result['start_gate'] = 'allowed'
+            start['id'] = run_id
             write_start(state, row)
             return run_id
 
@@ -3032,7 +3040,7 @@ def run(args, boats):
     code = 2
     start = dict(id=None, started=False, admitting=False)
     try:
-        start['id'] = check_start(args, root, boat.state, result)
+        check_start(args, root, boat.state, result, start)
         eligible = [b for b in boats if args.type in b.account.types]
         if args.boat_account is not None:
             selected = Path(args.boat_account).expanduser()

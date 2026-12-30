@@ -932,13 +932,29 @@ def start_gate_cases():
 
     if shutil.which('setsid'):
         p, state, env = case('start-gate-escaped-child')
-        gate = start_gate(p, env, 'setsid sleep 60 & sleep 60')
+        gate = start_gate(p, env, 'setsid sleep 12 & sleep 12')
         env.update(FM_BOAT_START_GATE_TIMEOUT='1', FM_BOAT_START_GATE_WAIT='0')
         begun = time.monotonic()
         r = launch(p, env)
         assert r.returncode == 2 and result(p)['start_gate'] == 'not-answering', r.stderr
         assert time.monotonic() - begun < 15, time.monotonic() - begun
         print('ok - a gate child outside its process group cannot hold a run past the timeout')
+
+    p, state, env = case('start-gate-lock-held')
+    gate = start_gate(p, env, 'exit 0')
+    env['FM_BOAT_START_GATE_TIMEOUT'] = '1'
+    with (state / 'start-gate.lock').open('a') as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        begun = time.monotonic()
+        r = launch(p, dict(env, FM_BOAT_URGENT='security'))
+        assert r.returncode == 0 and result(p)['start_gate'] == 'skipped', r.stderr
+        assert time.monotonic() - begun < 20, time.monotonic() - begun
+        assert b'start gate not answering (another run is asking it); security start goes on' in r.stderr, r.stderr
+        r = next_run(p, dict(env, FM_BOAT_START_GATE_WAIT='2'))
+        assert r.returncode == 2 and result(p)['start_gate'] == 'not-answering', r.stderr
+    assert gate_asked(gate) == 0 and events(state) == ['allowed', 'started'], events(state)
+    empty(state)
+    print('ok - a held start-gate lock delays an urgent start by at most the gate timeout and a normal one by the wait')
 
     p, state, env = case('start-gate-interrupted')
     gate = start_gate(p, env, 'exit 1')

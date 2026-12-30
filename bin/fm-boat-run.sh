@@ -476,6 +476,10 @@
 # cannot be read, so normal runs wait and then refuse until it is fixed. Asking
 # the gate and writing the "allowed" line below happen under one lock,
 # FM_HOME/state/boat-offload/start-gate.lock, so two runs never ask at once.
+# Time spent waiting for that lock counts toward the wait; an urgent run waits
+# for it at most the gate timeout and then treats the gate as not answering.
+# The gate must not leave children holding its output: its answer counts only
+# once its output closes, and anything it printed is lost when it does not.
 # While the setting exists, FM_BOAT_STARTS (FM_HOME/state/boat-offload/
 # starts.jsonl) gets JSON lines that share one run_id per run: "allowed" as
 # soon as the gate lets the run go on (at, worktree, output, type,
