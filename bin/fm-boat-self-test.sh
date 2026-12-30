@@ -6,10 +6,12 @@
 # A plain fm-boat-run.sh upload leaves out files, links, history and the remote
 # that some of these tests need, and the machine has no UTF-8 locale and older
 # tools. This command clones HEAD from origin there and installs what CI uses.
+# Tests run several at a time, each with its own home and scratch folder.
 #
 # Each test ends as one line: "passed", "FAILED" or "not run: <reason>".
 # A test that skips a case, needs something the machine lacks, or has no time
-# left counts as not run, never as passed.
+# left counts as not run, never as passed. Any other line of a passed test that
+# mentions a skip is printed below it.
 # Exit: 0 all passed, 1 a test failed, 3 none failed but some did not fully run,
 # 2 wrong use, 4 setup failed. fm-boat-run.sh owns every other exit code.
 #
@@ -48,6 +50,17 @@ unsupported_reason() {  # <test>: prints why this machine cannot run it
   esac
 }
 
+skip_lines() {  # <log>: every form in which the tests say a case did not run
+  grep -iE \
+    -e '^(ok - )?(# )?skip(ped)?( -|:| \()' \
+    -e '^(ok - )?not run' \
+    -e '[,;] skipping( on .*)?$|^note: .*; skipping|[;(] ?skipped' \
+    -e ' skipped(:| \(|,? (without|as root|because|on |since|where)|, [a-z0-9]+ not found)' \
+    -e '^ok - skipped .* case \(' \
+    -e '^#.*: skipped' \
+    -e 'unverified (by this|here|on this)|unverified .*not installed|not exercised|; absent:' "$1" | grep -vE '(is|are) skipped' | sort -u
+}
+
 run_one() {  # <test>
   local test=$1 dir limit rc start reason skips
   reason=$(unsupported_reason "$test")
@@ -58,17 +71,19 @@ run_one() {  # <test>
     printf 'not run: %s: %s\n' "$test" "$reason"
     return
   fi
-  dir=$(mktemp -d "$RESULTS/run.XXXXXX")
-  mkdir "$dir/home" "$dir/tmp"
+  dir=$(mktemp -d "$RESULTS/XXXXXX")
+  mkdir "$dir/h" "$dir/t"
   # This runner bounds its own load. The contract test checks the lock itself.
   local bypass=FM_BUILD_LOCK_BYPASS=1
   [ "$test" != tests/fm-nm-test-contract.test.sh ] || bypass=FM_BOAT_SELF_TEST=1
   start=$SECONDS
-  env HOME="$dir/home" TMPDIR="$dir/tmp" TMUX_TMPDIR="$dir/tmp" "$bypass" \
+  # Tests of one checkout share a scratch folder unless each is given its own.
+  env HOME="$dir/h" TMPDIR="$dir/t" TMUX_TMPDIR="$dir/t" FM_TEST_SCRATCH_ROOT="$dir/t" \
+    GIT_CEILING_DIRECTORIES="$dir/t" "$bypass" \
     timeout --kill-after=10 "$limit" bash "$test" >"$dir/log" 2>&1 </dev/null
   rc=$?
-  skips=$(grep -iE '^(# |ok - )?skip(ped)?( -|:)' "$dir/log" | sort -u)
-  if [ "$rc" -eq 124 ] && [ "$limit" -lt "$TEST_LIMIT" ]; then
+  skips=$(skip_lines "$dir/log")
+  if [[ "$rc" = 124 || "$rc" = 137 ]] && [ "$limit" -lt "$TEST_LIMIT" ] && [ "$(date +%s)" -ge "$DEADLINE" ]; then
     printf 'not run: %s: no time left, stopped after %ss\n' "$test" "$limit"
   elif [ "$rc" -ne 0 ]; then
     printf 'FAILED: %s: exit %s after %ss\n' "$test" "$rc" "$((SECONDS - start))"
@@ -77,6 +92,8 @@ run_one() {  # <test>
     printf '%s\n' "$skips" | cut -c1-300 | sed "s|^|not run: $test: |"
   else
     printf 'passed: %s: %s checks, %ss\n' "$test" "$(grep -c '^ok' "$dir/log")" "$((SECONDS - start))"
+    # A wording skip_lines does not know stays visible instead of hidden.
+    grep -iE 'skip|not run|unverified|absent:' "$dir/log" | sort -u | cut -c1-300 | sed 's/^/    mentions: /'
   fi
 }
 
@@ -113,9 +130,11 @@ on_boat() {  # <sha> <url> <deadline seconds> <test>...
   git checkout -q "$sha" || die 4 "cannot check out $sha"
   bin/fm-install-shellcheck.sh "$HOME/bin" >/dev/null || die 4 'installing the pinned ShellCheck failed'
   bin/fm-install-actionlint.sh "$HOME/bin" >/dev/null || die 4 'installing the pinned actionlint failed'
-  RESULTS=$(mktemp -d "${TMPDIR:-/tmp}/self-test.XXXXXX")
+  # Short, because tmux sockets below it have a path limit.
+  RESULTS=$(mktemp -d /tmp/st.XXXXXX) || die 4 'cannot create a results folder'
+  trap 'rm -rf "$RESULTS"' EXIT
   export RESULTS
-  export -f run_one unsupported_reason wrapped
+  export -f run_one skip_lines unsupported_reason wrapped
   printf 'machine: %s cpus, %s, node %s, %s\n' "$(nproc)" "$(git --version)" "$(node -v)" "$(tmux -V)"
   for tool in claude codex kimi pi python3.9; do
     printf 'machine: %s: %s\n' "$tool" "$(command -v "$tool" >/dev/null && file -bL "$(command -v "$tool")" | cut -c1-80 || echo none)"
@@ -148,12 +167,19 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 ROOT=$(git rev-parse --show-toplevel) || die 2 'run it from a firstmate worktree'
 cd "$ROOT" || die 2 "cannot enter $ROOT"
 for test in "$@"; do
-  [[ "$test" =~ ^tests/[A-Za-z0-9_-]+\.test\.sh$ && -f "$test" ]] || die 2 "no such test: $test"
+  if ! [[ "$test" =~ ^tests/[A-Za-z0-9_-]+\.test\.sh$ ]] || ! git cat-file -e "HEAD:$test" 2>/dev/null; then
+    die 2 "no such test in HEAD: $test"
+  fi
 done
 [ -z "$(git status --porcelain --untracked-files=no)" ] || die 2 'commit your changes first: Boat clones HEAD'
 sha=$(git rev-parse HEAD)
 git fetch -q origin || die 2 'cannot reach origin'
-[ -n "$(git branch -r --contains "$sha" --list 'origin/*')" ] || die 2 "push $sha first: Boat clones it from origin"
+pushed=''
+# Ask origin itself: a local origin/ ref outlives its deleted branch.
+while read -r head _; do
+  if git merge-base --is-ancestor "$sha" "$head" 2>/dev/null; then pushed=1; fi
+done < <(git ls-remote --heads origin)
+[ -n "$pushed" ] || die 2 "push $sha first: Boat clones it from origin"
 url=$(git config remote.origin.url | sed -E 's#^(git@|ssh://git@)github\.com[:/]#https://github.com/#')
 [[ "$url" =~ ^https://github\.com/[A-Za-z0-9._/-]+$ ]] || die 2 'origin must be a GitHub repository without credentials in its address'
 timeout=${FM_BOAT_SELF_TEST_TIMEOUT:-2700}
