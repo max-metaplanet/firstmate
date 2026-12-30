@@ -326,8 +326,9 @@
 # not own it. bin/fm-chrome-bridge-lib.sh stops the task's own bridge once
 # cleanup is authorized, and the same stop runs for each child of a retired
 # secondmate. A missing tool is success. A stop that fails keeps the records
-# so a rerun can retry. A second stop, after the bridge is already gone, is
-# success.
+# so a rerun can retry. The pending-close record is kept too: the next session
+# start stops the same bridge before it finishes that close. A second stop,
+# after the bridge is already gone, is success.
 #   Fix 3 - sweep abandoned remote job workers. A remote job worker started
 #     from a worktree's own bin/ outlives that worktree's removal without
 #     being reachable by Fix 2, because its working directory is wherever it
@@ -525,16 +526,8 @@ DESCENDANT_TASK_IDS=()
 DESCENDANT_TASK_KINDS=()
 DESCENDANT_TASK_HOMES=()
 DESCENDANT_TREEHOUSE_LOCK_PATHS=()
-TEARDOWN_PENDING_BROWSER_MARKERS=()
 teardown_release_locks() {
-  local status=$? i marker
-  for marker in "${TEARDOWN_PENDING_BROWSER_MARKERS[@]+"${TEARDOWN_PENDING_BROWSER_MARKERS[@]}"}"; do
-    [ -n "$marker" ] || continue
-    if ! fm_backlog_close_marker_remove "$marker" "${marker%/*}"; then
-      echo "error: could not clear pending close $marker before browser cleanup ($FM_BACKLOG_TRANSITION_ERROR)" >&2
-      status=1
-    fi
-  done
+  local status=$? i
   if declare -F teardown_release_herdr_locks >/dev/null 2>&1; then
     teardown_release_herdr_locks || true
   fi
@@ -591,9 +584,6 @@ fm_backlog_record_present "$META" "task record" "$STATE" || {
 META_LOCK=$(fm_meta_lock_path "$META") || exit 1
 fm_lock_acquire_wait "$META_LOCK"
 META_LOCK_HELD=1
-TEARDOWN_BROWSER_MARKER=$(fm_backlog_close_marker_path "$STATE" "$ID") || exit 1
-TEARDOWN_BROWSER_GUARD=${#TEARDOWN_PENDING_BROWSER_MARKERS[@]}
-TEARDOWN_PENDING_BROWSER_MARKERS+=("$TEARDOWN_BROWSER_MARKER")
 fm_backlog_record_present "$META" "task record" "$STATE" || {
   echo "error: teardown refused after locking: $FM_BACKLOG_TRANSITION_ERROR" >&2
   exit 1
@@ -3165,7 +3155,7 @@ collect_descendant_task_locks() {
 }
 
 preflight_descendant_task_locks() {
-  local home=$1 i state task_id meta control_lock meta_lock kind child_wt child_home child_marker
+  local home=$1 i state task_id meta control_lock meta_lock kind child_wt child_home
   DESCENDANT_TASK_STATES=()
   DESCENDANT_TASK_IDS=()
   DESCENDANT_TASK_KINDS=()
@@ -3198,8 +3188,6 @@ preflight_descendant_task_locks() {
       return 1
     fi
     DESCENDANT_LOCK_PATHS+=("$meta_lock")
-    child_marker=$(fm_backlog_close_marker_path "$state" "$task_id") || return 1
-    TEARDOWN_PENDING_BROWSER_MARKERS+=("$child_marker")
     [ -f "$meta" ] || {
       echo "REFUSED: descendant task $task_id changed while forced teardown acquired its locks; forced teardown changed nothing" >&2
       return 1
@@ -3494,13 +3482,12 @@ endpoint_close_refusal() {  # <subject> <backend> <target> <honors-force>
 }
 
 cleanup_firstmate_home_children() {
-  local home=$1 sub_state child_meta child_id child_t child_wt child_proj child_kind child_home child_backend child_orca_worktree_id child_return_rc child_busy_gen child_owner_rc child_pool_slot child_browser_guard child_marker
+  local home=$1 sub_state child_meta child_id child_t child_wt child_proj child_kind child_home child_backend child_orca_worktree_id child_return_rc child_busy_gen child_owner_rc child_pool_slot
   sub_state="$home/state"
   [ -d "$sub_state" ] || return 0
   for child_meta in "$sub_state"/*.meta; do
     [ -e "$child_meta" ] || continue
     child_id=$(basename "$child_meta" .meta)
-    child_marker=$(fm_backlog_close_marker_path "$sub_state" "$child_id") || return 1
     child_wt=$(meta_value "$child_meta" worktree)
     child_proj=$(meta_value "$child_meta" project)
     child_kind=$(meta_value "$child_meta" kind)
@@ -3596,11 +3583,6 @@ cleanup_firstmate_home_children() {
       echo "error: could not stop the browser bridge for child $child_id; stopping forced cleanup" >&2
       return 1
     fi
-    for child_browser_guard in "${!TEARDOWN_PENDING_BROWSER_MARKERS[@]}"; do
-      if [ "${TEARDOWN_PENDING_BROWSER_MARKERS[$child_browser_guard]}" = "$child_marker" ]; then
-        TEARDOWN_PENDING_BROWSER_MARKERS[child_browser_guard]=
-      fi
-    done
     remove_grok_turnend_auth "$sub_state" "$child_id" || return 1
     remove_kimi_turnend_auth "$sub_state" "$child_id" || return 1
     remove_pr_poll_artifacts "$sub_state" "$child_id" || return 1
@@ -4080,7 +4062,6 @@ if ! fm_chrome_bridge_stop "$FM_HOME" "$ID"; then
   echo "error: could not stop the browser bridge for $ID; retaining every durable task record so a rerun can retry" >&2
   exit 1
 fi
-TEARDOWN_PENDING_BROWSER_MARKERS[TEARDOWN_BROWSER_GUARD]=
 if [ "$KIND" != secondmate ]; then
   if ! FM_HOME="$FM_HOME" FM_STATE_OVERRIDE="$STATE" FM_DATA_OVERRIDE="$DATA" \
       "$SCRIPT_DIR/fm-inactive-reconcile.sh" report "$ID"; then

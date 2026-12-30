@@ -20,7 +20,6 @@ fm_chrome_bridge_session_name() {
   case "$id" in
     ''|.*|*[!A-Za-z0-9._-]*) return 1 ;;
   esac
-  [ "${#id}" -le 64 ] || return 1
   if root=$(CDPATH='' cd -- "$home" 2>/dev/null && pwd -P); then
     :
   else
@@ -89,14 +88,16 @@ EOF
   chmod -- 700 "$tool" || return 1
 }
 
-# fm_chrome_bridge_stop <home> <task-id>
+# fm_chrome_bridge_stop <home> <task-id> [seconds]
 # Stops that task's bridge. Missing tool is success: there is no bridge to
-# stop. A second call after the bridge is gone is success.
+# stop. A second call after the bridge is gone is success. With [seconds] the
+# stop is bounded, and the caller must have sourced bin/fm-timeout-lib.sh.
 fm_chrome_bridge_stop() {
-  local session tool
+  local session tool bound=()
+  [ -z "${3-}" ] || bound=(fm_run_timed "$3")
   session=$(fm_chrome_bridge_session_name "$1" "$2") || return 1
   fm_chrome_bridge_session_valid "$session" || return 1
   tool=$(fm_chrome_bridge_executable) || return 0
-  env -u CHROME_DEVTOOLS_AXI_PORT CHROME_DEVTOOLS_AXI_SESSION="$session" \
+  "${bound[@]+"${bound[@]}"}" env -u CHROME_DEVTOOLS_AXI_PORT CHROME_DEVTOOLS_AXI_SESSION="$session" \
     "$tool" stop
 }
