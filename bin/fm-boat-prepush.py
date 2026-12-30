@@ -121,12 +121,14 @@ def command_string(files: list, timeout: int = 2700) -> str:
 
 def attempt(worktree: Path, output: Path, size: str, timeout: int,
             history_depth: int | None, command: str, history_input: str | None = None,
-            reuse_only: bool = False) -> dict:
+            reuse_only: bool = False, again: str | None = None) -> dict:
     """One whole-machine run, start to finish, on one machine size."""
     log = output / ('attempt-%s.log' % size)
     env = dict(os.environ)
     if reuse_only:
         env['FM_BOAT_REUSE_ONLY'] = '1'
+    if again:
+        env['HEAVY_RUN_AGAIN'] = again
     env['FM_BOAT_TYPE'] = size
     env['FM_BOAT_TEST_TIMEOUT'] = str(timeout)
     env['FM_BOAT_TEST_LOCAL_FALLBACK'] = '0'
@@ -377,7 +379,8 @@ def main(argv: list) -> int:
         sys.stderr.write('fm-boat-prepush: every failing lane ran out of memory; '
                          'retrying once on the large machine\n')
         runs.append(attempt(worktree, output, 'large', args.timeout,
-                            args.history_depth, command, args.history_input, args.reuse_only))
+                            args.history_depth, command, args.history_input, args.reuse_only,
+                            again='retry on large after out of memory'))
     ok, failed, _ = verdict(runs[-1])
 
     report(runs, sys.stdout)

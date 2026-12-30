@@ -3018,7 +3018,7 @@ def run(args, boats):
     job = None
     claim = None
     code = 2
-    start = dict(id=None, started=False)
+    start = dict(id=None, started=False, admitting=False)
     try:
         start['id'] = check_start(args, root, boat.state, result)
         eligible = [b for b in boats if args.type in b.account.types]
@@ -3065,6 +3065,7 @@ def run(args, boats):
             nonlocal boat
             if args.reuse_only:
                 raise Failure('reuse-only forbids fresh provider allocation', 70)
+            start['admitting'] = True
             result['kind'] = 'unavailable'
             try:
                 try:
@@ -3217,7 +3218,7 @@ def run(args, boats):
     finally:
         slot.finish()
         if start['id'] and not start['started']:
-            uncertain = bool(job and job.get('create_started'))
+            uncertain = bool(start['admitting'] and job and job.get('create_started'))
             write_start(boats[0].state, dict(event='create-uncertain' if uncertain else 'no-start',
                                              run_id=start['id'], vm_id=(job or {}).get('vm_id')))
         result['upload_wait_seconds'] = round(slot.waited, 1)

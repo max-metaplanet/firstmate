@@ -453,7 +453,9 @@
 # Exit 0 lets the run go on. Exit 3 refuses it: nothing starts and the run
 # exits 2. A refused second start needs the reason the gate's message asks
 # for; the heavy-run start gate asks for HEAVY_RUN_AGAIN='why' before the same
-# command, and that variable reaches the gate unchanged. Any other exit, a
+# command, and that variable reaches the gate unchanged. A refused run has
+# already created --output, so run again with a new --output and the reason
+# directly before fm-boat-run.sh. Any other exit, a
 # timeout (which kills the gate's process group), a command that cannot run,
 # or a setting that cannot be read is "not answering": the run waits, asking
 # again every FM_BOAT_START_GATE_RETRY seconds (default 15) for up to

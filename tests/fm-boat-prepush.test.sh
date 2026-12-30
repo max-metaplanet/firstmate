@@ -250,6 +250,25 @@ finally:
     local.WRAPPER = original_wrapper
 print('ok - partial stream-framed logs preserve lane verdicts and name unreported lanes')
 
+import shlex
+reason_wrapper = base / 'reason-wrapper.sh'
+reason_seen = base / 'reason-seen'
+reason_wrapper.write_text('#!/usr/bin/env bash\nprintf "%s %s\\n" "$FM_BOAT_TYPE" "${HEAVY_RUN_AGAIN:-none}" >> ' +
+                          shlex.quote(str(reason_seen)) + '\nexit 70\n')
+reason_wrapper.chmod(0o755)
+local.WRAPPER = reason_wrapper
+os.environ.pop('HEAVY_RUN_AGAIN', None)
+try:
+    for size, again in (('default', None), ('large', 'retry on large after out of memory')):
+        reason_output = base / ('reason-output-' + size)
+        reason_output.mkdir()
+        local.attempt(base, reason_output, size, 30, None, 'unused', again=again)
+finally:
+    local.WRAPPER = original_wrapper
+assert reason_seen.read_text().splitlines() == [
+    'default none', 'large retry on large after out of memory'], reason_seen.read_text()
+print('ok - only the large retry gives the start gate a reason for a second start')
+
 # ── a failure that reads absent history says so, and still fails ────────────
 # The screened upload carries no real ancestry, so a fixture reading a pinned
 # commit fails for the transport. Labelling it is useful; excusing it would
