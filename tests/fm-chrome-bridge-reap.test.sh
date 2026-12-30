@@ -175,6 +175,12 @@ run_bootstrap() {
     "$ROOT/bin/fm-bootstrap.sh" 2>&1
 }
 
+write_pending_close() {  # <state-dir> <id> <data-dir> <spawn-gen>
+  # shellcheck disable=SC2016 # the inner shell expands its own arguments
+  bash -c '. "$1/bin/fm-tasks-axi-lib.sh"; . "$1/bin/fm-backlog-transition-lib.sh"; shift
+    fm_backlog_close_marker_write "$@" --note "local main"' _ "$ROOT" "$@"
+}
+
 prepare_scout() {
   local case_dir=$1
   mkdir -p "$case_dir/data/task-x1"
@@ -425,11 +431,7 @@ test_stale_close_leaves_a_newer_browser_alone() {
   printf '%s\n' '# Backlog' '' '## In flight' '' '## Queued' '' '## Done' > "$case_dir/data/backlog.md"
   tasks-axi add task-x1 "browser cleanup" --kind scout --file "$case_dir/data/backlog.md" >/dev/null
   tasks-axi start task-x1 --file "$case_dir/data/backlog.md" >/dev/null
-  (
-    . "$ROOT/bin/fm-tasks-axi-lib.sh"
-    . "$ROOT/bin/fm-backlog-transition-lib.sh"
-    fm_backlog_close_marker_write "$case_dir/state" task-x1 "$case_dir/data" older-generation --note "local main"
-  ) || fail "could not seed the older pending close"
+  write_pending_close "$case_dir/state" task-x1 "$case_dir/data" older-generation || fail "could not seed the older pending close"
   export FM_REAP_LOG="$case_dir/stop.log" FM_REAP_STOP_RC=0
   : > "$FM_REAP_LOG"
   out=$(run_bootstrap "$case_dir") || fail "session start failed: $out"
@@ -444,11 +446,7 @@ test_refused_rerun_keeps_an_earlier_pending_close() {
   case_dir=$(make_case reap-refused-rerun)
   prepare_scout "$case_dir"
   marker="$case_dir/state/task-x1.backlog-close"
-  (
-    . "$ROOT/bin/fm-tasks-axi-lib.sh"
-    . "$ROOT/bin/fm-backlog-transition-lib.sh"
-    fm_backlog_close_marker_write "$case_dir/state" task-x1 "$case_dir/data" teardown-test-task-x1 --note "local main"
-  ) || fail "could not seed the earlier pending close"
+  write_pending_close "$case_dir/state" task-x1 "$case_dir/data" teardown-test-task-x1 || fail "could not seed the earlier pending close"
   before=$(cat "$marker")
   rm "$case_dir/data/task-x1/report.md"
   export FM_REAP_LOG="$case_dir/stop.log" FM_REAP_STOP_RC=0
@@ -492,11 +490,7 @@ test_failed_child_cleanup_keeps_its_pending_close() {
     "window=firstmate:fm-child-a" "endpoint_task_id=child-a" "kind=ship" \
     "worktree=$case_dir/child-wt" "project=$case_dir/project" \
     "mode=local-only" "spawn_gen=child-generation"
-  (
-    . "$ROOT/bin/fm-tasks-axi-lib.sh"
-    . "$ROOT/bin/fm-backlog-transition-lib.sh"
-    fm_backlog_close_marker_write "$home/state" child-a "$home/data" child-generation --note "local main"
-  ) || fail "could not seed the child's pending close"
+  write_pending_close "$home/state" child-a "$home/data" child-generation || fail "could not seed the child's pending close"
   export FM_REAP_LOG="$case_dir/stop.log" FM_REAP_FAIL_ENDPOINT=fm-child-a
   : > "$FM_REAP_LOG"
   set +e

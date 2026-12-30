@@ -203,6 +203,21 @@ fm_test_launch_build_prefix() {  # <launch>
   printf '%s node-env-file %s%s' "$helper" "$tail" "$end"
 }
 
+# The browser bridge exports every launch carries: this task's session, no shared
+# port, and the shim folder first on PATH. Computed from the home and the id, not
+# read back from the launch, so a wrong session or folder fails the comparison.
+fm_test_launch_bridge_prefix() {  # <home> <id>
+  local root sum home_token session
+  root=$(CDPATH='' cd -- "$1" && pwd -P) || fail "cannot resolve home $1"
+  sum=$(command -v sha256sum || printf 'shasum -a 256')
+  # shellcheck disable=SC2086 # the fallback is a command with arguments
+  home_token=$(printf '%s' "$root" | $sum) || fail "test needs shasum or sha256sum"
+  # shellcheck disable=SC2086
+  session=$(printf '%s\n%s\n' "$root" "$2" | $sum) || fail "test needs shasum or sha256sum"
+  printf "export CHROME_DEVTOOLS_AXI_SESSION='fm-%s'; unset CHROME_DEVTOOLS_AXI_PORT; export PATH='/tmp/fm-%s+%s/chrome-bridge-shim':\$PATH; " \
+    "${session:0:32}" "$2" "${home_token%% *}"
+}
+
 # The command a pane runs after the launch's configuration prefixes and its
 # leading export statements, for suites that split it into arguments.
 fm_test_launch_command() {  # <launch>
