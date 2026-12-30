@@ -95,6 +95,10 @@ ADMIN_BUILD_HEAP_MB = 3072
 WIDE_SHARD_CONCURRENCY = 2
 MEASURED_DATABASE_SUITES = ('db', 'actions', 'runtime')
 
+# Vitest 4 keeps a file whose worker died out of its JSON report and names no
+# file in the error, so a run with one of these lines is never complete.
+VITEST_RUN_ERROR = re.compile(r'Worker exited unexpectedly|\[vitest-pool\]|Unhandled (?:Error|Rejection)'
+                              r'|^ *Errors +\d+ errors?\b', re.MULTILINE)
 V8_HEAP_EXHAUSTION = re.compile(
     r'Ineffective mark-compacts near heap limit|'
     r'JavaScript heap out of memory|'
@@ -168,8 +172,11 @@ def history_failures(name: str, output: str, report: Path | None) -> tuple:
     if name == 'repository-scripts' and report is not None:
         try:
             document = json.loads(report.read_text(encoding='utf-8'))
-            complete = document.get('numRuntimeErrorTestSuites', 0) == 0
+            complete = (document.get('numRuntimeErrorTestSuites', 0) == 0
+                        and not VITEST_RUN_ERROR.search(output))
             for suite in document['testResults']:
+                if suite.get('status') not in ('passed', 'failed', 'skipped'):
+                    complete = False
                 failed = [test for test in suite['assertionResults']
                           if test['status'] == 'failed']
                 if suite.get('status') == 'failed' and not failed:
@@ -208,6 +215,30 @@ def history_failures(name: str, output: str, report: Path | None) -> tuple:
                                       output, re.MULTILINE))
     excused = [test for test in failures if test['evidence']]
     return excused, bool(complete and failures and len(excused) == len(failures))
+
+
+def unreported_files(argv: list, overlay: dict, cwd: Path, report: Path | None) -> list | None:
+    """Selected Vitest files with no result in the report, or None when they cannot be listed."""
+    if report is None or 'run' not in argv:
+        return None
+    listing = [arg for arg in argv if not arg.startswith(('--reporter', '--outputFile'))]
+    at = listing.index('run')
+    listing[at:at + 1] = ['list', '--filesOnly']
+    try:
+        listed = subprocess.run(listing, cwd=str(cwd), env=lane_env(overlay), capture_output=True,
+                                text=True, errors='replace', timeout=300, check=True).stdout
+        document = json.loads(report.read_text(encoding='utf-8'))
+        reported = {os.path.realpath(suite['name']) for suite in document['testResults']
+                    if suite.get('status') in ('passed', 'failed', 'skipped')}
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return None
+    selected = []
+    for line in listed.splitlines():
+        line = re.sub(r'^\[[^\]]*\] ', '', line.strip())
+        if line:
+            selected.append(line)
+    return sorted(name for name in selected
+                  if os.path.realpath(os.path.join(str(cwd), name)) not in reported)
 
 
 def run_lane(name: str, group: str, argv: list, overlay: dict, cwd: Path,
@@ -273,7 +304,10 @@ def run_lane(name: str, group: str, argv: list, overlay: dict, cwd: Path,
     wall = round(time.monotonic() - started, 2)
     after = cgroup_oom_kills()
     killed = before >= 0 and after > before
-    excused, history_only = history_failures(name, ''.join(output), report)
+    text = ''.join(output)
+    excused, history_only = history_failures(name, text, report)
+    run_error = exit_code != 0 and name == 'repository-scripts' and bool(VITEST_RUN_ERROR.search(text))
+    unreported = unreported_files(argv, overlay, cwd, report) if run_error else None
     oom = not timed_out.is_set() and bool(killed or exit_code == 137 or heap)
     return {
         'name': name,
@@ -286,6 +320,8 @@ def run_lane(name: str, group: str, argv: list, overlay: dict, cwd: Path,
         'oom': oom,
         'history_excused': excused if exit_code != 0 else [],
         'history_only': exit_code == 1 and history_only and not oom and not timed_out.is_set(),
+        'run_error': run_error,
+        'unreported_files': unreported,
         'oom_evidence': ('cgroup oom_kill' if killed else
                          'exit 137' if exit_code == 137 else
                          'V8 heap exhaustion' if heap else ''),

@@ -295,6 +295,10 @@ def report(runs: list, out) -> None:
                 note += ', out of memory (%s)' % lane['oom_evidence']
             if lane.get('missing_history'):
                 note += ', reads Git objects this upload does not carry'
+            if lane.get('run_error'):
+                files = lane.get('unreported_files')
+                note += (', a test worker died; no result from: %s' % ', '.join(files) if files
+                         else ', a test worker died or an error was unhandled (files not identified)')
         out.write('  %-26s %-4s %6.1fs%s\n'
                   % (lane.get('label') or lane['name'], state, lane['wall_s'], note))
         if lane.get('timeout') and lane.get('output_tail'):
