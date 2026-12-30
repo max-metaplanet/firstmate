@@ -353,15 +353,23 @@
 # test-unbundled before the archive is deleted; upload/salvaged.json and the
 # uploads/ index then name the salvage directory. Salvage files are created
 # under umask 077 (files 600, directories 700) and hold only what the archive
-# held, so ignored files and credential-looking files never reach them. A
-# salvage older than 14 days is deleted, with its uploads/ index, once a newer
-# salvage of the same worktree exists or a remote-tracking ref (a GitHub
-# branch, or the default branch after a merged PR) contains source_head with
-# every saved file at the same content and every deletion; this check runs at
-# most hourly, under FM_HOME/state/boat-offload/salvage-expiry.lock. Every
-# other old salvage stays and is listed with worktree and size in
-# FM_HOME/state/boat-offload/salvage-old.json and, at most once a week, on
-# stderr. An
+# held: the archive leaves out credential and cache names and allowlisted
+# files with credential-looking content, and names tracked ones it left out in
+# not_uploaded. Screening goes by name, so a token inside an ordinary file, or
+# an ignored file named with --input, is saved like any other change. A
+# salvage older than 14 days is deleted, with its uploads/ index and any
+# leftover archive, only when a newer salvage of the same worktree exists or
+# the remote default branch as last fetched (the same branch that counts as
+# pushed above) contains source_head and every bundled commit and its tree
+# holds each saved file at the same mode and content and none of the deleted
+# paths. Other remote-tracking refs never count, since they can outlive their
+# branch, so a squash-merged PR's salvage waits for a newer salvage of its
+# worktree. Any Git error counts as not covered, and a negative check is not
+# repeated until that branch moves. Expiry runs at most hourly, under
+# FM_HOME/state/boat-offload/salvage-expiry.lock, renaming a salvage to
+# .ID.expiring before removing it. Every other old salvage stays and is
+# listed with worktree and size in FM_HOME/state/boat-offload/salvage-old.json
+# and, at most once a week, on stderr. An
 # unreadable, unclassified or pre-salvage claim, snapshot-unknown, a missing
 # commit, an archive that no longer matches its sha256, an unexpected archive
 # member, a write or Git failure or less than 1 GiB free beyond the files,
@@ -383,7 +391,9 @@
 # never classified stays the same way; a partial one is deleted. A failed
 # delete prints one stderr line and is retried once, silently, at run end,
 # after result.json is written and with signals ignored; the run's exit code
-# and kind never depend on it. result.json records upload_archive: deleted, salvaged, kept,
+# and kind never depend on it. On an interrupt before the upload, that run-end
+# step may build the salvage (seconds; Git calls are bounded at 120 s each)
+# and a second interrupt does not cut it short. result.json records upload_archive: deleted, salvaged, kept,
 # delete-failed or gone. Every other file in OUTPUT stays as before.
 # Unavailable request errors name timeout, OS error or bad response and the exception class,
 # without exception messages or output that could contain credentials.

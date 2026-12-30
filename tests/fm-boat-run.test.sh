@@ -1171,10 +1171,27 @@ def shed_cases():
     p, state, env = shed_case('expire-github', 'dirty')
     assert launch(p, env).returncode == 0
     old = backdate(state)
-    git(p / 'work', 'commit', '-qam', 'the salvaged edits')
     git(p / 'work', 'update-ref', 'refs/remotes/origin/feature', 'HEAD')
     r = expire(env, state)
-    assert r.returncode == 0 and not old.exists(), r.stderr
+    assert r.returncode == 0 and old.exists(), r.stderr
+    git(p / 'work', 'commit', '-qam', 'the salvaged edits')
+    git(p / 'work', 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+    r = expire(env, state)
+    assert r.returncode == 0 and not old.exists() and not list((state / 'salvaged').glob('.*')), r.stderr
+
+    for name, change in (('mode', 'chmod'), ('deletion', 'restore')):
+        p, state, env = shed_case('expire-' + name, 'clean-pushed')
+        work = p / 'work'
+        if change == 'chmod':
+            (work / 'tracked.txt').chmod(0o755)
+        else:
+            (work / 'deleted.txt').unlink()
+        assert launch(p, env).returncode == 0 and result(p)['upload_archive'] == 'salvaged', result(p)
+        old = backdate(state)
+        r = expire(env, state)
+        assert r.returncode == 0 and old.exists(), (name, r.stderr)
+        assert (old / '.pushed-check').exists()
+    print('ok - only the default branch with the same files, modes and deletions counts as pushed')
 
     p, state, env = shed_case('expire-unsaved', 'dirty')
     assert launch(p, env).returncode == 0

@@ -1340,7 +1340,11 @@ def shed_archive(state, output, claim, complete=True, warn=True):
             try:
                 os.stat('source.tar.gz', dir_fd=fds[1], follow_symlinks=False)
             except FileNotFoundError:
-                return 'salvaged' if os.path.lexists(os.path.join(f'/dev/fd/{fds[1]}', 'salvaged.json')) else 'gone'
+                try:
+                    os.stat('salvaged.json', dir_fd=fds[1], follow_symlinks=False)
+                    return 'salvaged'
+                except FileNotFoundError:
+                    return 'gone'
             outcome = 'deleted'
             if record.get('keep') is None and complete:
                 if warn:
@@ -1499,9 +1503,11 @@ def drop_salvaged_archive(output, claim_id, destination):
             except BlockingIOError:
                 return
             try:
-                if json.loads(handle.read()).get('id') != claim_id:
+                record = json.loads(handle.read())
+                if record.get('id') != claim_id:
                     return
-            except (ValueError, AttributeError):
+                verify_salvage(destination, record['sha256'])
+            except (ValueError, AttributeError, KeyError, TypeError, Held):
                 return
             with contextlib.suppress(FileNotFoundError):
                 os.unlink('source.tar.gz', dir_fd=fds[1])
@@ -1569,9 +1575,12 @@ def sweep_uploads(state):
     with contextlib.suppress(OSError):
         if held or report.exists():
             save(report, dict(schema='fm-boat-salvage-held.v1', uploads=held))
-    with contextlib.suppress(OSError), lock(state / 'salvage-expiry.lock', wait=False) as owner:
-        if owner:
-            expire_salvages(state)
+    try:
+        with lock(state / 'salvage-expiry.lock', wait=False) as owner:
+            if owner:
+                expire_salvages(state)
+    except Exception as exc:
+        print('boat-offload: salvage expiry skipped: %s' % type(exc).__name__, file=sys.stderr)
 
 
 SALVAGE_EXPIRE_SECONDS = 14 * 86400
@@ -1579,31 +1588,50 @@ SALVAGE_EXPIRY_EVERY = 3600
 SALVAGE_LIST_EVERY = 7 * 86400
 
 
-def salvage_on_github(manifest):
-    """True when a remote-tracking ref holds source_head and every saved file and deletion as salvaged."""
+def salvage_pushed(manifest, directory):
+    """True when the remote default branch, as last fetched, holds everything this salvage saved.
+
+    Every bundled commit must be in it, and its tree must hold each saved file
+    at the same mode and content and none of the deleted paths. Any Git error
+    means not covered. A negative answer is remembered until that branch moves.
+    """
     repo = Path(manifest['git_dir'])
-    tips = git(repo, 'for-each-ref', '--contains', manifest['source_head'], '--format=%(objectname)',
-               'refs/remotes').decode().split()
-    for tip in tips[:50]:
-        matched = True
+    base = pushed_base(repo)
+    if base is None:
+        return False
+    tip = base[1]
+    checked = directory / '.pushed-check'
+    with contextlib.suppress(OSError):
+        if checked.read_text().strip() == tip:
+            return False
+    covered = False
+    try:
+        commits = {manifest['source_head'], *((manifest.get('bundle') or {}).get('refs') or {}).values()}
+        for commit in commits:
+            git(repo, 'merge-base', '--is-ancestor', commit, tip)
+        entries = {}
+        names = [entry['path'] for entry in manifest['files']] + list(manifest.get('deleted') or ())
+        if names:
+            listing = git(repo, '--literal-pathspecs', 'ls-tree', '-z', '--full-tree', tip, '--', *names)
+            for line in filter(None, listing.split(b'\0')):
+                meta, name = line.split(b'\t', 1)
+                mode, _, oid = meta.decode().split()
+                entries[os.fsdecode(name)] = (mode, oid)
+        object_format = git(repo, 'rev-parse', '--show-object-format').decode().strip()
+        covered = not any(name in entries for name in manifest.get('deleted') or ())
         for entry in manifest['files']:
-            try:
-                committed = git(repo, 'rev-parse', '--verify', '-q', tip + ':' + entry['path']).decode().strip()
-                kind = git(repo, 'cat-file', '-t', committed).decode().strip()
-                data = git(repo, 'cat-file', 'blob', committed) if kind == 'blob' else None
-            except subprocess.SubprocessError:
-                data = None
-            if data is None or hashlib.sha256(data).hexdigest() != entry['sha256']:
-                matched = False
+            data = (directory / 'files' / entry['path']).read_bytes()
+            blob = hashlib.new(object_format, b'blob %d\0' % len(data))
+            blob.update(data)
+            if entries.get(entry['path']) != (entry['mode'], blob.hexdigest()):
+                covered = False
                 break
-        for gone in manifest.get('deleted') or ():
-            name = gone['path'] if isinstance(gone, dict) else gone
-            if matched and subprocess.run(['git', '-C', str(repo), 'cat-file', '-e', tip + ':' + name],
-                                          capture_output=True).returncode == 0:
-                matched = False
-        if matched:
-            return True
-    return False
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        covered = False
+    if not covered:
+        with contextlib.suppress(OSError):
+            checked.write_text(tip + '\n')
+    return covered
 
 
 def salvage_bytes(directory):
@@ -1626,6 +1654,13 @@ def expire_salvages(state):
         return
     stamp.touch()
     os.utime(stamp, (now, now))
+    parent = os.open(root, DIRECTORY_FLAGS)
+    try:
+        for leftover in root.glob('.*.expiring'):
+            with contextlib.suppress(OSError):
+                remove_tree_at(parent, leftover.name)
+    finally:
+        os.close(parent)
     salvages = []
     for directory in root.iterdir():
         if directory.name.startswith('.') or not directory.is_dir():
@@ -1639,27 +1674,36 @@ def expire_salvages(state):
     newest = {}
     for directory, manifest, saved in salvages:
         worktree = manifest.get('worktree')
-        if worktree:
+        if isinstance(worktree, str):
             newest[worktree] = max(newest.get(worktree, 0), saved)
     old = []
     for directory, manifest, saved in salvages:
         if now - saved < SALVAGE_EXPIRE_SECONDS:
             continue
         worktree = manifest.get('worktree')
+        if not isinstance(worktree, str):
+            worktree = None
         try:
-            done = bool(worktree and newest[worktree] > saved) or salvage_on_github(manifest)
-        except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-            done = False
-        if done:
-            parent = os.open(root, DIRECTORY_FLAGS)
-            try:
-                remove_tree_at(parent, directory.name)
-            finally:
-                os.close(parent)
-            with contextlib.suppress(OSError):
-                (state / 'uploads' / (directory.name + '.json')).unlink()
+            done = bool(worktree and newest[worktree] > saved) or salvage_pushed(manifest, directory)
+            if done:
+                index = state / 'uploads' / (directory.name + '.json')
+                with contextlib.suppress(OSError, ValueError, KeyError, TypeError):
+                    record = json.loads(index.read_text())
+                    drop_salvaged_archive(Path(record['output']), record['id'], directory)
+                parent = os.open(root, DIRECTORY_FLAGS)
+                try:
+                    expiring = '.' + directory.name + '.expiring'
+                    os.rename(directory.name, expiring, src_dir_fd=parent, dst_dir_fd=parent)
+                    remove_tree_at(parent, expiring)
+                finally:
+                    os.close(parent)
+                with contextlib.suppress(OSError):
+                    index.unlink()
+                continue
+            size = salvage_bytes(directory)
+        except Exception:
             continue
-        old.append(dict(id=directory.name, worktree=worktree, bytes=salvage_bytes(directory),
+        old.append(dict(id=directory.name, worktree=worktree, bytes=size,
                         saved_at=manifest['saved_at'], source_head=manifest.get('source_head')))
     report = state / 'salvage-old.json'
     listed = state / 'salvage-old.stamp'
