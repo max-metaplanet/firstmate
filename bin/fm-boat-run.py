@@ -1319,6 +1319,55 @@ def salvage_failed(exc):
     return str(exc) if isinstance(exc, Held) else 'salvage failed: %s: %s' % (type(exc).__name__, exc)
 
 
+def shed_archive(state, output, claim):
+    """Delete this run's own OUTPUT/upload/source.tar.gz once nothing needs it; return what happened.
+
+    A clean pushed or never-classified archive is deleted outright. A kept one
+    is first salvaged into state/salvaged/<claim id> (the files that differ from
+    its commit plus a bundle of unpushed commits), its index is marked salvaged
+    so sweeps skip it, and only then is it deleted. When that salvage cannot be
+    made the archive stays for the seven-day sweep. A failed delete prints one
+    warning line; the run's own result never depends on it.
+    """
+    if os.environ.get('FM_TEST_SEAM') == '1' and os.environ.get('FM_BOAT_TEST_KEEP_ARCHIVE') == '1':
+        return 'kept'
+    handle, index, record = claim
+    try:
+        with upload_directory(output) as fds:
+            if fds is None or not owns_upload(fds, handle):
+                return 'gone'
+            try:
+                os.stat('source.tar.gz', dir_fd=fds[1], follow_symlinks=False)
+            except FileNotFoundError:
+                return 'gone'
+            outcome = 'deleted'
+            if record.get('keep'):
+                destination = state / 'salvaged' / record['id']
+                try:
+                    manifest = salvage(fds[1], record, output, destination)
+                except (Held, *SALVAGE_FAILURES) as exc:
+                    print('boat-offload: kept upload archive %s: %s'
+                          % (output / 'upload/source.tar.gz', salvage_failed(exc)), file=sys.stderr)
+                    return 'kept'
+                note = dict(id=record['id'], salvaged=str(destination), reason=manifest['reason'],
+                            source_head=manifest['source_head'], files=len(manifest['files']),
+                            bundle=bool(manifest['bundle']), archive_sha256=manifest['archive_sha256'])
+                descriptor = os.open('salvaged.json', os.O_WRONLY | os.O_CREAT | os.O_TRUNC | os.O_NOFOLLOW,
+                                     0o600, dir_fd=fds[1])
+                with os.fdopen(descriptor, 'w') as written:
+                    written.write(json.dumps(note, indent=2) + '\n')
+                    written.flush()
+                    os.fsync(written.fileno())
+                save(index, dict(output=str(output), id=record['id'], salvaged=str(destination)))
+                outcome = 'salvaged'
+            os.unlink('source.tar.gz', dir_fd=fds[1])
+            return outcome
+    except OSError as exc:
+        print('boat-offload: could not delete upload archive %s: %s: %s'
+              % (output / 'upload/source.tar.gz', type(exc).__name__, exc), file=sys.stderr)
+        return 'delete-failed'
+
+
 def salvage(upload_fd, record, output, destination):
     """Save what an expired kept upload holds beyond its source commit into destination."""
     reason, head, git_dir, digest = (record.get(key) for key in ('reason', 'head', 'git_dir', 'sha256'))
@@ -3124,6 +3173,7 @@ def run(args, boats):
                 try:
                     result['upload_recovered'] = prepare_source(
                         boat, job, args, upload, digest, push_timeout, reused, slot)
+                    result['upload_archive'] = shed_archive(boat.state, output, claim)
                 except Failure as exc:
                     if (args.reuse_only or not reused or not job.get('owner') or job.get('provider') != 'boat'
                             or isinstance(exc, UploadGateError) or not binding.current()):
@@ -3140,6 +3190,7 @@ def run(args, boats):
                                   creates=result['creates'] + 1, reuse_fallback=True)
                     result['upload_recovered'] = prepare_source(
                         boat, job, args, upload, digest, push_timeout, False, slot)
+                    result['upload_archive'] = shed_archive(boat.state, output, claim)
                 command = shlex.join(args.command)
                 remote = (f'cd {remote_root}/source || exit 125; '
                           f'env -i PATH="$PATH" HOME={str(PurePosixPath(remote_root).parent)} CI=1 '
@@ -3247,6 +3298,8 @@ def run(args, boats):
         result['adapter_exit'] = code
         if claim is not None and 'upload_kept' not in result:
             result.update(upload_kept=True, upload_reason='snapshot-unknown')
+        if claim is not None and result.get('upload_archive') in (None, 'delete-failed'):
+            result['upload_archive'] = shed_archive(boats[0].state, output, claim)
         recorded = False
         try:
             save(output / 'result.json', result)

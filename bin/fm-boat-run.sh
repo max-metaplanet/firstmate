@@ -360,6 +360,19 @@
 # hold after the archive was read is retried no sooner than six hours later
 # (retry_after in the index and report); an index another sweeper has
 # locked keeps its previous report entry.
+# The archive itself, OUTPUT/upload/source.tar.gz (about 100 MB for a large
+# repository), does not wait for run end or the sweep. As soon as the machine
+# confirms the upload's size and sha256, the run deletes its own archive by
+# that exact path: a clean-pushed one outright, a kept one only after the
+# salvage above has been made at once (usually a few KB, a few seconds), which
+# marks its index salvaged so sweeps skip it. A run that fails or is stopped
+# before that point does the same as it ends. A reuse-fallback replacement
+# uploads the archive again before it is deleted. When the salvage cannot be
+# made (for example snapshot-unknown), the archive stays for the seven-day
+# sweep, with one stderr line saying why. A failed delete prints one stderr
+# line and is retried once at run end; the run's exit code and kind never
+# depend on it. result.json records upload_archive: deleted, salvaged, kept,
+# delete-failed or gone. Every other file in OUTPUT stays as before.
 # Unavailable request errors name timeout, OS error or bad response and the exception class,
 # without exception messages or output that could contain credentials.
 # A remote exit code is returned unchanged; 124 is the remote command timeout.
