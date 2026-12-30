@@ -465,6 +465,18 @@ test_refused_rerun_keeps_an_earlier_pending_close() {
   pass "a refused rerun keeps the earlier pending close"
 }
 
+test_long_task_id_names_a_session() {
+  local home id session sibling
+  home="$TMP_ROOT/long-home"
+  mkdir -p "$home"
+  id=$(printf 'a%.0s' $(seq 1 65))
+  session=$(fm_chrome_bridge_session_name "$home" "$id") || fail "a 65-character task id names no session"
+  fm_chrome_bridge_session_valid "$session" || fail "session name $session is not a task session"
+  sibling=$(fm_chrome_bridge_session_name "$home" "${id}b") || fail "a 66-character task id names no session"
+  [ "$session" != "$sibling" ] || fail "two long ids with the same first 65 characters share a session"
+  pass "task ids longer than 64 characters name distinct sessions"
+}
+
 test_failed_child_cleanup_keeps_its_pending_close() {
   local case_dir home rc
   case_dir=$(make_case reap-child-fail)
@@ -558,4 +570,5 @@ test_endpoint_cannot_replace_a_stopped_bridge
 test_failed_cleanup_keeps_a_recoverable_close
 test_failed_child_cleanup_keeps_its_pending_close
 test_stale_close_leaves_a_newer_browser_alone
+test_long_task_id_names_a_session
 test_refused_rerun_keeps_an_earlier_pending_close

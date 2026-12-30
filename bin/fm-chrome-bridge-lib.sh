@@ -20,7 +20,6 @@ fm_chrome_bridge_session_name() {
   case "$id" in
     ''|.*|*[!A-Za-z0-9._-]*) return 1 ;;
   esac
-  [ "${#id}" -le 64 ] || return 1
   if root=$(CDPATH='' cd -- "$home" 2>/dev/null && pwd -P); then
     :
   else
