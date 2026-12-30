@@ -17,7 +17,9 @@
 # account's paid_daily_usd cap (help: fm-boat-run.sh --help). It does not
 # check fm-boat-run's live or pending job caps; the caller owns its own VMs.
 # A grant immediately counts one start (and its price, when paid) in the ledger
-# and is never refunded, even if the caller never starts a VM.
+# and is never refunded, even if the caller never starts a VM. It also updates
+# the ledger's informational team bill fields (team_usd; fm-boat-run.sh --help),
+# which never refuse a grant.
 # Output: exactly one JSON line on stdout.
 #   grant:  {"grant":true,"audit_id":ID,"org":ORG,"cost_usd":N,"remaining_usd":N,"utc_day":"YYYY-MM-DD"}
 #           exit 0. cost_usd is this start's price (0 for an included start);

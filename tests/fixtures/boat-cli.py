@@ -39,12 +39,15 @@ with (root / 'fake.lock').open('a') as handle:
         if fixture.get('malformed_limits'):
             print('unparseable provider response')
             sys.exit(0)
-        print(json.dumps({'starts': {w: {'remaining': fixture.get(w + '_remaining', fixture.get('remaining', 10))}
-                                    for w in ('minute', 'hour', 'day')},
-                          'creditBalanceSeconds': fixture.get('creditBalanceSeconds', 1000000),
-                          'billingStatus': fixture.get('billingStatus', 'active'),
-                          'canStart': fixture.get('canStart', True),
-                          'nextStartDollars': fixture.get('nextStartDollars', 0)}))
+        limits = {'starts': {w: {'remaining': fixture.get(w + '_remaining', fixture.get('remaining', 10))}
+                             for w in ('minute', 'hour', 'day')},
+                  'creditBalanceSeconds': fixture.get('creditBalanceSeconds', 1000000),
+                  'billingStatus': fixture.get('billingStatus', 'active'),
+                  'canStart': fixture.get('canStart', True),
+                  'nextStartDollars': fixture.get('nextStartDollars', 0)}
+        if 'keepGoing' in fixture:
+            limits['keepGoing'] = fixture['keepGoing']
+        print(json.dumps(limits))
     elif command == 'list':
         print(json.dumps({'sandboxes': state, 'pageInfo': {'hasMore': fixture.get('hasMore', False)}}))
     elif command == 'new':

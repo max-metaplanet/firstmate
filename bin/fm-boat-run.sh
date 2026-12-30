@@ -139,6 +139,15 @@
 # Paid spend is recorded per account per UTC day in the existing daily state file.
 # fm-boat-reserve.sh grants charge that same file under the same admission lock.
 # Crossing the cap refuses the start as "paid daily cap reached".
+# Each start also records the Boat team's extra-start bill from boat limits
+# (keepGoing.usedDollars, which counts every login on the team) in that file:
+# team_baseline_usd is the bill at the UTC day's first start that could read
+# keepGoing, team_usd is the bill since then (never below 0) plus this start's
+# quoted price (Boat bills it after the start), and team_cap_usd is
+# keepGoing.capDollars. A bill under half the baseline means a new billing month,
+# and the baseline becomes 0; a smaller drop is a stale read and keeps it. These
+# fields only inform: no cap or stop reads them, and a missing or unreadable
+# keepGoing refuses nothing and keeps today's valid recorded team fields.
 # types is a comma-separated list of permitted Boat machine types:
 # default (4 CPU/8 GB), large (8 CPU/16 GB), xlarge (16 CPU/32 GB).
 # Empty, unknown and duplicate types are refused. Absent types means only default.

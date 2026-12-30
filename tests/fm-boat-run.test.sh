@@ -761,6 +761,28 @@ if sys.argv[2:] in ([], ['--upload-slot']):
 if sys.argv[2:] == ['--upload-slot']:
     sys.exit(0)
 
+
+def team_spend_cases():
+    today = datetime.datetime.now(datetime.timezone.utc).date().isoformat()
+    team = {'team_baseline_usd': '40', 'team_usd': '1', 'team_cap_usd': '300'}
+    p, state, env = case('team-spend-run', {'keepGoing': {'usedDollars': 42.5, 'capDollars': 300}})
+    (state / 'daily.json').write_text(json.dumps(dict(date=today, attempts=3, paid_usd='0', **team)))
+    r = launch(p, env)
+    assert r.returncode == 0, r.stderr
+    team['team_usd'] = '2.5'
+    assert json.loads((state / 'daily.json').read_text()) == dict(date=today, attempts=4, paid_usd='0', **team)
+    (state / 'fixture.json').write_text(json.dumps({'keepGoing': {'usedDollars': 'lots'}}))
+    r = next_run(p, env)
+    assert r.returncode == 0, r.stderr
+    assert json.loads((state / 'daily.json').read_text()) == dict(date=today, attempts=5, paid_usd='0', **team)
+    print('ok - run admission records the team bill, and an unreadable keepGoing still admits')
+
+
+if sys.argv[2:] in ([], ['--team-spend']):
+    team_spend_cases()
+if sys.argv[2:] == ['--team-spend']:
+    sys.exit(0)
+
 no_git = base / 'remote-without-git'
 no_git.mkdir()
 for tool in ('bash', 'sh', 'tar', 'gzip', 'stat', 'sha256sum', 'mkdir', 'timeout', 'cat',

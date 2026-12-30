@@ -186,4 +186,114 @@ assert sorted(b['remaining_usd'] for b in grants) == [0, 1, 2]
 assert ledger(state) == {'date': today, 'attempts': 3, 'paid_usd': '3.0'}
 assert len(audit(state)) == 8 and len({e['audit_id'] for e in audit(state)}) == 8
 print('ok - eight concurrent reservations grant exactly the three starts of headroom')
+
+# Team bill fields follow keepGoing.usedDollars, never refuse, and never move the paid cap.
+yesterday = (datetime.datetime.now(datetime.timezone.utc).date() - datetime.timedelta(days=1)).isoformat()
+
+
+def team(used, cap=300, **extra):
+    return dict(paid, keepGoing={'usedDollars': used, 'capDollars': cap}, **extra)
+
+
+def granted(state, env):
+    r = reserve(env, '--org', 'mpai')
+    assert r.returncode == 0 and outcome(r)['grant'] is True, (r.stdout, r.stderr)
+    return ledger(state)
+
+
+p, state, env = case('team-new-day', team(120.5), ledger={
+    'date': yesterday, 'attempts': 9, 'paid_usd': '2.5',
+    'team_baseline_usd': '50', 'team_usd': '70.5', 'team_cap_usd': '300'})
+assert granted(state, env) == {'date': today, 'attempts': 1, 'paid_usd': '1.0',
+                               'team_baseline_usd': '120.5', 'team_usd': '1.0', 'team_cap_usd': '300'}
+(state / 'fixture.json').write_text(json.dumps(team(121.25)))
+assert granted(state, env) == {'date': today, 'attempts': 2, 'paid_usd': '2.0',
+                               'team_baseline_usd': '120.5', 'team_usd': '1.75', 'team_cap_usd': '300'}
+(state / 'fixture.json').write_text(json.dumps(team(122.25, nextStartDollars=0, day_remaining=5)))
+assert granted(state, env) == {'date': today, 'attempts': 3, 'paid_usd': '2.0',
+                               'team_baseline_usd': '120.5', 'team_usd': '1.75', 'team_cap_usd': '300'}
+print('ok - the first start of a UTC day sets the team baseline and team_usd adds the quoted price')
+
+p, state, env = case('team-new-month', team(0.5), ledger={
+    'date': today, 'attempts': 4, 'paid_usd': '0.5',
+    'team_baseline_usd': '120.5', 'team_usd': '3.0', 'team_cap_usd': '300'})
+assert granted(state, env) == {'date': today, 'attempts': 5, 'paid_usd': '1.5',
+                               'team_baseline_usd': '0', 'team_usd': '1.5', 'team_cap_usd': '300'}
+(state / 'fixture.json').write_text(json.dumps(team(1.5)))
+assert granted(state, env)['team_usd'] == '2.5'
+print('ok - a team bill under half the baseline starts a new billing month from a zero baseline')
+
+p, state, env = case('team-stale-drop', team(99.95), ledger={
+    'date': today, 'attempts': 1, 'paid_usd': '0',
+    'team_baseline_usd': '100.0', 'team_usd': '2.0', 'team_cap_usd': '300'})
+assert granted(state, env) == {'date': today, 'attempts': 2, 'paid_usd': '1.0',
+                               'team_baseline_usd': '100.0', 'team_usd': '1.0', 'team_cap_usd': '300'}
+(state / 'fixture.json').write_text(json.dumps(team(50.5)))
+assert granted(state, env)['team_baseline_usd'] == '100.0'
+(state / 'fixture.json').write_text(json.dumps(team(101)))
+assert granted(state, env)['team_usd'] == '2.0'
+print('ok - a team bill a little below the baseline is a stale read that keeps the baseline')
+
+p, state, env = case('team-late-keepgoing', paid, ledger={})
+assert granted(state, env) == {'date': today, 'attempts': 1, 'paid_usd': '1.0'}
+(state / 'fixture.json').write_text(json.dumps(team(80)))
+assert granted(state, env) == {'date': today, 'attempts': 2, 'paid_usd': '2.0',
+                               'team_baseline_usd': '80', 'team_usd': '1.0', 'team_cap_usd': '300'}
+print('ok - the baseline is the first start of the day that could read keepGoing')
+
+bad_fields = {'team_baseline_usd': 'abc', 'team_usd': '-1', 'team_cap_usd': '300'}
+p, state, env = case('team-bad-recorded', dict(paid, keepGoing='x'),
+                     ledger=dict(date=today, attempts=1, paid_usd='0', **bad_fields))
+assert granted(state, env) == {'date': today, 'attempts': 2, 'paid_usd': '1.0', 'team_cap_usd': '300'}
+p, state, env = case('team-bad-recorded-read', team(42), ledger=dict(date=today, attempts=1, paid_usd='0', **bad_fields))
+assert granted(state, env) == {'date': today, 'attempts': 2, 'paid_usd': '1.0',
+                               'team_baseline_usd': '42', 'team_usd': '1.0', 'team_cap_usd': '300'}
+print('ok - recorded team fields that are not dollar amounts are dropped, never copied forward')
+
+garbage = [{}, {'keepGoing': None}, {'keepGoing': 'x'}, {'keepGoing': []}, {'keepGoing': {}},
+           {'keepGoing': {'usedDollars': 'abc', 'capDollars': 'abc'}},
+           {'keepGoing': {'usedDollars': '12', 'capDollars': '300'}},
+           {'keepGoing': {'usedDollars': True, 'capDollars': True}},
+           {'keepGoing': {'usedDollars': -1, 'capDollars': 0}},
+           {'keepGoing': {'usedDollars': float('nan'), 'capDollars': float('inf')}},
+           {'keepGoing': {'usedDollars': float('inf'), 'capDollars': None}}]
+for index, bad in enumerate(garbage):
+    recorded = {'team_baseline_usd': '10', 'team_usd': '5', 'team_cap_usd': '300'}
+    p, state, env = case('team-garbage-' + str(index), dict(paid, **bad),
+                         ledger=dict(date=today, attempts=1, paid_usd='0.5', **recorded))
+    assert granted(state, env) == dict(date=today, attempts=2, paid_usd='1.5', **recorded), bad
+    p, state, env = case('team-garbage-fresh-' + str(index), dict(paid, **bad), ledger={})
+    assert granted(state, env) == {'date': today, 'attempts': 1, 'paid_usd': '1.0'}, bad
+p, state, env = case('team-garbage-exhausted', dict(paid, keepGoing='x'),
+                     ledger={'date': today, 'attempts': 3, 'paid_usd': '2.5'})
+refused(reserve(env, '--org', 'mpai'), 'paid daily cap reached')
+print('ok - a missing or unreadable keepGoing grants as before and keeps recorded team fields')
+
+p, state, env = case('team-over-stop', team(5000), ledger={
+    'date': today, 'attempts': 1, 'paid_usd': '0.5',
+    'team_baseline_usd': '10', 'team_usd': '4000', 'team_cap_usd': '300'})
+body = outcome(r := reserve(env, '--org', 'mpai'))
+assert r.returncode == 0 and body['remaining_usd'] == 1.5, (r.stdout, r.stderr)
+assert ledger(state)['team_usd'] == '4991.0' and ledger(state)['paid_usd'] == '1.5'
+granted(state, env)
+refused(reserve(env, '--org', 'mpai'), 'paid daily cap reached')
+assert ledger(state)['paid_usd'] == '2.5'
+print('ok - a team bill far past $100 still grants on paid headroom, and the paid cap alone refuses')
+
+# heavy-run's spend notifier contract: HEAVY_RUN_SPEND_NOTIFY='<root>/bin/fm-inbox.sh note -'
+# runs under /bin/sh with only HOME, FM_HOME and a fixed PATH, message on stdin.
+scratch = base / 'spend-notify'
+(scratch / 'home/state').mkdir(parents=True)
+(scratch / 'user').mkdir()
+message = 'heavy-run Boat monthly bill warning: the bill is $151.00 (since 2026-12-20)\n'
+note = subprocess.run(['/bin/sh', '-c', shlex.quote(str(repo / 'bin/fm-inbox.sh')) + ' note -'], input=message,
+                      env={'HOME': str(scratch / 'user'), 'FM_HOME': str(scratch / 'home'),
+                           'PATH': str(scratch / 'user/.local/bin') + ':/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin'},
+                      capture_output=True, text=True, timeout=60)
+assert note.returncode == 0, (note.stdout, note.stderr)
+saved, = (scratch / 'home/state/inbox').glob('*.note')
+assert saved.read_text().endswith('--\n' + message), saved.read_text()
+wakes = (scratch / 'home/state/.wake-queue').read_text().splitlines()
+assert len(wakes) == 1 and wakes[0].split('\t')[2:4] == ['check', 'inbox:' + saved.stem], wakes
+print('ok - the heavy-run spend notifier command saves an inbox note and queues one check wake')
 PY

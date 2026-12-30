@@ -2651,6 +2651,50 @@ def payable_start_price(raw):
     return Decimal(str(raw))
 
 
+TEAM_FIELDS = ('team_baseline_usd', 'team_usd', 'team_cap_usd')
+
+
+def team_dollars(raw, kinds):
+    if isinstance(raw, bool) or not isinstance(raw, kinds):
+        return None
+    try:
+        value = Decimal(str(raw))
+    except InvalidOperation:
+        return None
+    return value if value.is_finite() and value >= 0 else None
+
+
+def team_spend(daily, today, limits, price):
+    """Informational Boat team bill fields for a ledger entry; never refuses.
+
+    keepGoing.usedDollars is the team's extra-start bill this billing month,
+    including starts under other logins. team_baseline_usd is that bill at the
+    UTC day's first start that could read it. A bill under half the baseline
+    means a new billing month, so the baseline becomes 0; a smaller drop is a
+    stale read and keeps the baseline. team_usd is the bill since the baseline,
+    never below 0, plus this start's quoted price, because Boat bills a start
+    only after it begins, the same way paid_usd counts it. team_cap_usd is
+    keepGoing.capDollars. An unreadable value keeps today's valid recorded fields.
+    """
+    fields = {k: daily[k] for k in TEAM_FIELDS if daily.get('date') == today
+              and team_dollars(daily.get(k), str) is not None}
+    keep = limits.get('keepGoing')
+    keep = keep if isinstance(keep, dict) else {}
+    used = team_dollars(keep.get('usedDollars'), (int, float))
+    if used is not None:
+        baseline = team_dollars(fields.get('team_baseline_usd'), str)
+        if baseline is None:
+            baseline = used
+        elif used < baseline / 2:
+            baseline = Decimal(0)
+        fields.update(team_baseline_usd=format(baseline, 'f'),
+                      team_usd=format(max(Decimal(0), used - baseline) + (price or 0), 'f'))
+    cap = team_dollars(keep.get('capDollars'), (int, float))
+    if cap:
+        fields['team_cap_usd'] = format(cap, 'f')
+    return fields
+
+
 def utc_today():
     return datetime.datetime.now(datetime.timezone.utc).date().isoformat()
 
@@ -2709,8 +2753,10 @@ def start_charge(boat, limits, require_ledger=False, require_price=False):
         raise Failure('paid daily cap reached', 75)
     if used >= account.daily_cap:
         raise Failure('local daily start cap reached', 75)
-    return daily_path, {'date': today, 'attempts': used + 1,
-                        'paid_usd': format(paid if price is None else paid + price, 'f')}, price
+    entry = {'date': today, 'attempts': used + 1,
+             'paid_usd': format(paid if price is None else paid + price, 'f')}
+    entry.update(team_spend(daily, today, limits, price))
+    return daily_path, entry, price
 
 
 def admit(boats, job, record):
