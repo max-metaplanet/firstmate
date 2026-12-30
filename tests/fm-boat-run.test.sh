@@ -800,9 +800,15 @@ def start_gate(p, env, body, setting=None):
 def gate_asked(gate):
     return int(gate.with_name(gate.name + '.count').read_text()) if gate.with_name(gate.name + '.count').exists() else 0
 
-def started(state):
+def start_rows(state):
     path = state / 'starts.jsonl'
     return [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
+
+def started(state):
+    return [row for row in start_rows(state) if row['event'] == 'started']
+
+def events(state):
+    return [row['event'] for row in start_rows(state)]
 
 def made(state):
     return creates(state) if (state / 'calls.jsonl').exists() else 0
@@ -810,11 +816,11 @@ def made(state):
 
 def start_gate_cases():
     p, state, env = case('start-gate-absent')
-    env.pop('FM_BOAT_URGENT', None)
+    env['FM_BOAT_URGENT'] = 'not-a-kind'
     r = launch(p, env)
     assert r.returncode == 0 and result(p)['kind'] == 'completed', r.stderr
     assert not (state / 'starts.jsonl').exists() and not (state / 'start-gate-skipped.jsonl').exists()
-    assert b'start gate' not in r.stderr
+    assert b'start gate' not in r.stderr and 'start_gate' not in result(p)
     print('ok - without config/boat-start-gate a run starts as before and writes no start log')
 
     p, state, env = case('start-gate-allows')
@@ -825,11 +831,17 @@ def start_gate_cases():
     seen = gate.with_name('start-gate.seen').read_text().splitlines()
     assert seen[0] == 'fm-boat-run preflight ' + str(state / 'starts.jsonl') + ' ' + str((p / 'work').resolve()), seen
     assert seen[1:4] == ['--from-setting', 'run', '--worktree'] and seen[-3:] == ['bash', '-c', 'exit 0'], seen
-    rows = started(state)
-    assert len(rows) == 1 and rows[0]['worktree'] == str((p / 'work').resolve()), rows
-    assert rows[0]['vm_id'] == result(p)['vm_id'] and rows[0]['upload_priority'] == 'preflight'
-    assert rows[0]['command_sha256'] == hashlib.sha256(b"bash -c 'exit 0'").hexdigest()
-    assert gate_asked(gate) == 1 and made(state) == 1
+    allowed, begun = start_rows(state)
+    assert allowed['event'] == 'allowed' and begun['event'] == 'started', start_rows(state)
+    assert allowed['run_id'] == begun['run_id'] and allowed['worktree'] == str((p / 'work').resolve())
+    assert allowed['output'] == str((p / 'output').resolve()) and allowed['urgent'] is None
+    assert begun['vm_id'] == result(p)['vm_id'] and allowed['upload_priority'] == 'preflight'
+    assert begun['provider'] == 'boat'
+    assert allowed['command_sha256'] == hashlib.sha256(b"bash -c 'exit 0'").hexdigest()
+    assert gate_asked(gate) == 1 and made(state) == 1 and result(p)['start_gate'] == 'allowed'
+    r = next_run(p, env)
+    assert r.returncode == 0, r.stderr
+    assert events(state) == ['allowed', 'started', 'allowed', 'started'], events(state)
     empty(state)
     print('ok - the start gate sees the run arguments and each fresh start is written to starts.jsonl')
 
@@ -840,7 +852,8 @@ def start_gate_cases():
     assert r.returncode == 2 and result(p)['kind'] == 'refused', (r.returncode, r.stderr)
     assert b'start gate: second start within 15 minutes' in r.stderr
     assert b'start gate refused this start' in r.stderr
-    assert made(state) == 0 and started(state) == [] and gate_asked(gate) == 1
+    assert made(state) == 0 and start_rows(state) == [] and gate_asked(gate) == 1
+    assert result(p)['start_gate'] == 'refused' and result(p)['cleanup'] == 'not-created'
     check = subprocess.run(['bash', str(repo / 'bin/fm-boat-run.sh'), 'check-result', '--worktree', str(p / 'work'),
                             '--result', str(p / 'output/result.json'), '--exit', '2'],
                            env=env, capture_output=True, timeout=20)
@@ -856,7 +869,8 @@ def start_gate_cases():
     assert time.monotonic() - begun >= 5.5, (time.monotonic() - begun, r.stderr)
     assert b'start gate not answering (exit 1); waiting' in r.stderr, r.stderr
     assert b'after 6 s; nothing was started' in r.stderr and b'FM_BOAT_URGENT=security' in r.stderr, r.stderr
-    assert gate_asked(gate) >= 2 and made(state) == 0 and started(state) == [], (gate_asked(gate), r.stderr)
+    assert gate_asked(gate) >= 2 and made(state) == 0 and start_rows(state) == [], (gate_asked(gate), r.stderr)
+    assert result(p)['start_gate'] == 'not-answering'
     assert not (state / 'start-gate-skipped.jsonl').exists()
     print('ok - a start gate that fails makes a normal start wait and then refuse without a machine')
 
@@ -866,7 +880,7 @@ def start_gate_cases():
     r = launch(p, env)
     assert r.returncode == 0 and result(p)['kind'] == 'completed', r.stderr
     assert r.stderr.count(b'start gate not answering') == 1 and gate_asked(gate) == 2
-    assert len(started(state)) == 1
+    assert events(state) == ['allowed', 'started']
     empty(state)
     print('ok - a waiting start goes on once the start gate answers again')
 
@@ -887,7 +901,9 @@ def start_gate_cases():
         assert len(skipped) == 1 and skipped[0]['urgent'] == (urgent or 'live-fix'), skipped
         assert skipped[0]['worktree'] == str((p / 'work').resolve()) and problem.decode() in skipped[0]['problem']
         assert result(p)['start_gate_skipped']['urgent'] == skipped[0]['urgent']
-        assert b'waiting' not in r.stderr and len(started(state)) == 1
+        assert result(p)['start_gate'] == 'skipped' and start_rows(state)[0]['urgent'] == skipped[0]['urgent']
+        assert skipped[0]['output'] == start_rows(state)[0]['output']
+        assert b'waiting' not in r.stderr and events(state) == ['allowed', 'started']
         empty(state)
     print('ok - a live fix or security start goes on past a gate that is not answering and is written down')
 
@@ -898,6 +914,46 @@ def start_gate_cases():
     assert r.returncode == 2 and b'FM_BOAT_URGENT must be live-fix or security' in r.stderr
     assert gate_asked(gate) == 0 and made(state) == 0
     print('ok - an unknown FM_BOAT_URGENT value refuses before the start gate is asked')
+
+    p, state, env = case('start-gate-timeout')
+    gate = start_gate(p, env, 'echo "checking spend"; (sleep 30; touch "$0.orphan") & sleep 30; exit 0')
+    env.update(FM_BOAT_START_GATE_TIMEOUT='1', FM_BOAT_START_GATE_WAIT='0', GIT_DIR=str(p / 'not-a-repo'))
+    begun = time.monotonic()
+    r = launch(p, env)
+    assert r.returncode == 2 and result(p)['start_gate'] == 'not-answering', r.stderr
+    assert time.monotonic() - begun < 10, time.monotonic() - begun
+    assert b'start gate: checking spend' in r.stderr and b'(no answer in 1 s)' in r.stderr, r.stderr
+    time.sleep(1)
+    assert not gate.with_name('start-gate.orphan').exists() and made(state) == 0
+    print('ok - a start gate that does not answer in time is killed with its children and refuses')
+
+    p, state, env = case('start-gate-lost-create', {'lost_create': True})
+    gate = start_gate(p, env, 'exit 0')
+    r = launch(p, env)
+    assert r.returncode == 69 and events(state) == ['allowed', 'create-uncertain'], (r.stderr, events(state))
+    empty(state)
+    p, state, env = case('start-gate-admission-refused')
+    gate = start_gate(p, env, 'exit 0')
+    (state / 'STOP').write_text('')
+    r = launch(p, env)
+    assert r.returncode == 75 and events(state) == ['allowed', 'no-start'], (r.stderr, events(state))
+    assert made(state) == 0
+    print('ok - starts.jsonl closes a run without a confirmed VM as create-uncertain or no-start')
+
+    if sys.platform.startswith('linux'):
+        p, state, env = case('start-gate-reuse')
+        env = managed(p, env)
+        gate = start_gate(p, env, 'exit 0')
+        try:
+            r = launch(p, env)
+            assert r.returncode == 0 and result(p)['cleanup'] == 'retained', r.stderr
+            r = next_run(p, env)
+            assert r.returncode == 0 and result(p)['reused'] is True, r.stderr
+            assert events(state) == ['allowed', 'started', 'allowed', 'no-start'], events(state)
+            assert gate_asked(gate) == 2 and made(state) == 1
+        finally:
+            assert cleanup_task(env).returncode == 0
+        print('ok - a run that reuses an idle lease asks the gate but is recorded as no-start')
 
 
 if sys.argv[2:] in ([], ['--start-gate']):
@@ -4775,7 +4831,5 @@ for name, settings, local_allowed, expected in [
     assert (p / 'work/local-ran').exists() == (name in (
         'local', 'upload-local', 'upload-too-large', 'upload-capacity'))
 print('ok - real wrapper orders Boat then Upstash then permitted heavy-slot local fallback')
-
-
 
 PY
