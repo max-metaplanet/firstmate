@@ -2184,7 +2184,7 @@ test_active_dispatch_profile_does_not_block_secondmate_launch() {
 # fake backend records delivery, while real shells exercise the env boundary.
 # No developer environment or credential values are inspected by these probes.
 test_launch_environment_allowlist() {
-  local setting rec id out status probe result expected launch value pane_shell pane_path
+  local setting rec id out status probe result expected launch value pane_shell pane_path shim_dir
   # shellcheck disable=SC2016
   value='synthetic value; $(touch SHOULD_NOT_EXIST) `false` "quoted"'
   for setting in absent missing-config enabled empty; do
@@ -2224,8 +2224,19 @@ SH
         enabled) expected=$(printf '%s\n' unset "$value" '' unset) ;;
         empty) expected=$(printf '%s\n' unset unset unset unset) ;;
       esac
-      # The build-lock heavy-command shims lead the worker PATH.
-      expected="$expected"$'\n'"$HOME_DIR/user-home"$'\n'"$HOME_DIR/user-home/.local/share/firstmate-build-lock/shims:$pane_path"$'\nxterm\nsynthetic-pane\n/synthetic/gotmp'
+      # The task's browser bridge shim leads the worker PATH, then the
+      # build-lock heavy-command shims.
+      shim_dir=${result#*$'\n'"$HOME_DIR/user-home"$'\n'}
+      shim_dir=${shim_dir%%:*}
+      case "$shim_dir" in
+        */chrome-bridge-shim) ;;
+        *) fail "allowlist=$setting worker PATH does not start with the browser bridge shim: $result" ;;
+      esac
+      [ -x "$shim_dir/chrome-devtools-axi" ] \
+        || fail "allowlist=$setting browser bridge shim is missing from $shim_dir"
+      grep -q "SESSION='fm-[0-9a-f]\{32\}'" "$shim_dir/chrome-devtools-axi" \
+        || fail "allowlist=$setting browser bridge shim names no task session"
+      expected="$expected"$'\n'"$HOME_DIR/user-home"$'\n'"$shim_dir:$HOME_DIR/user-home/.local/share/firstmate-build-lock/shims:$pane_path"$'\nxterm\nsynthetic-pane\n/synthetic/gotmp'
       # The strip-hook entry must also survive the env -i boundary.
       expected="$expected"$'\n'"hooksPath=$(cd "$HOME_DIR/state" && pwd -P)/$id.git-hooks"
       [ "$result" = "$expected" ] || fail "allowlist=$setting worker environment mismatch: $result"
