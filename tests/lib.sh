@@ -219,13 +219,17 @@ fm_test_launch_bridge_prefix() {  # <home> <id>
 }
 
 # The command a pane runs after the launch's configuration prefixes and its
-# leading export statements, for suites that split it into arguments.
+# leading export and unset statements, for suites that split it into arguments
+# with eval. A statement left in front would make that eval run the real
+# harness, so anything that does not open with env or an assignment returns 1
+# and prints nothing.
 fm_test_launch_command() {  # <launch>
   local command=$1 end=' || return 1 2>/dev/null || exit 1; '
   case "$command" in *"$end"*) command=${command##*"$end"} ;; esac
-  while [[ "$command" == export\ *\;* ]]; do
+  while [[ "$command" == export\ *\;* || "$command" == unset\ *\;* ]]; do
     command=${command#*; }
   done
+  [[ "$command" =~ ^(env\ |[A-Za-z_][A-Za-z0-9_]*=) ]] || return 1
   printf '%s' "$command"
 }
 
