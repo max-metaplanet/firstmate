@@ -918,6 +918,13 @@ def start_gate_cases():
     assert gate_asked(gate) == 0 and made(state) == 0 and start_rows(state) == []
     print('ok - an unknown FM_BOAT_URGENT value refuses before the start gate is asked')
 
+    p, state, env = case('start-gate-reuse-only')
+    gate = start_gate(p, env, 'exit 3')
+    r = launch(p, env, 'exit 0', ('--reuse-only',))
+    assert r.returncode == 70 and b'boat-offload: reuse-only ' in r.stderr, r.stderr
+    assert gate_asked(gate) == 0 and start_rows(state) == [] and 'start_gate' not in result(p)
+    print('ok - a reuse-only run, which cannot start a machine, does not ask the start gate')
+
     p, state, env = case('start-gate-timeout')
     gate = start_gate(p, env, 'echo "checking spend"; (sleep 30; touch "$0.orphan") & sleep 30; exit 0')
     env.update(FM_BOAT_START_GATE_TIMEOUT='1', FM_BOAT_START_GATE_WAIT='0', GIT_DIR=str(p / 'not-a-repo'))

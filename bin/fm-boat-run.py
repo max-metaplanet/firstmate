@@ -2950,7 +2950,7 @@ def read_gate(home):
 def check_start(args, root, state, result, start):
     home = state.parent.parent
     gate, problem = read_gate(home)
-    if gate is None and problem is None:
+    if (gate is None and problem is None) or args.reuse_only:
         return None
     result['start_gate'] = 'asking'
     urgent = os.environ.get('FM_BOAT_URGENT') or ('live-fix' if args.upload_priority == 'live-fix' else '')

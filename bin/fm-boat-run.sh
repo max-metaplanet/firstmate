@@ -444,7 +444,8 @@
 # path. Without that file, run behaves as before: nothing below applies,
 # FM_BOAT_URGENT is not read, and no start log is written. With it, every run,
 # including one that will reuse an idle lease, asks that command first, before
-# any slot, archive or admission. The command gets this run's own arguments
+# any slot, archive or admission. Only a --reuse-only run, which can never start
+# a new machine, is not asked and writes no start log. The command gets this run's own arguments
 # (run --worktree ... -- COMMAND), runs in the worktree in its own process
 # group with no stdin and no GIT_* variables for at most
 # FM_BOAT_START_GATE_TIMEOUT seconds (default 30), and also sees
