@@ -439,6 +439,58 @@
 # The home lock serializes admission/create; uncertain creates are never retried.
 # While FM_HOME/state/boat-offload/STOP exists, fresh Boat admission refuses
 # with "Boat stop marker present" (exit 75); owned idle lease reuse is unaffected.
+# Start gate: the optional local FM_HOME/config/boat-start-gate holds one
+# command line (blank lines and # comments aside) that starts with an absolute
+# path. Without that file, run behaves as before: nothing below applies,
+# FM_BOAT_URGENT is not read, and no start log is written. With it, every run,
+# including one that will reuse an idle lease, asks that command first, before
+# any slot, archive or admission. Only a --reuse-only run, which can never start
+# a new machine, is not asked and writes no start log. The command gets this run's own arguments
+# (run --worktree ... -- COMMAND), runs in the worktree in its own process
+# group with no stdin and no GIT_* variables for at most
+# FM_BOAT_START_GATE_TIMEOUT seconds (default 30), and also sees
+# FM_BOAT_START_GATE_CALLER=fm-boat-run, FM_BOAT_UPLOAD_PRIORITY (the resolved
+# priority) and FM_BOAT_STARTS. Its output is shown prefixed "start gate:".
+# Exit 0 lets the run go on. Exit 3 refuses it: nothing starts and the run
+# exits 2. A refused second start needs the reason the gate's message asks
+# for; the heavy-run start gate asks for HEAVY_RUN_AGAIN='why' before the same
+# command, and that variable reaches the gate unchanged. A refused run has
+# already created --output, so run again with a new --output and the reason
+# directly before fm-boat-run.sh. Any other exit, a
+# timeout (which kills the gate's process group), a command that cannot run,
+# or a setting that cannot be read is "not answering": the run waits, asking
+# again every FM_BOAT_START_GATE_RETRY seconds (default 15) for up to
+# FM_BOAT_START_GATE_WAIT seconds (default 600), printing how long is left,
+# and then exits 2. A start named urgent with FM_BOAT_URGENT=live-fix or
+# FM_BOAT_URGENT=security (other values exit 2), or with upload priority
+# live-fix, does not wait for a gate that is not answering: it goes on, and
+# one JSON line (at, worktree, output, urgent, problem) is appended to
+# FM_HOME/state/boat-offload/start-gate-skipped.jsonl. An urgent start is
+# still refused by exit 3, and an unknown FM_BOAT_URGENT value is refused
+# before the gate is asked. Exit 2 is also the usage-error code: result.json
+# start_gate tells them apart. It is absent without the setting and for usage
+# errors found before the gate is asked; otherwise it is asking (the run was
+# stopped while asking or waiting), allowed, skipped, refused or
+# not-answering. Every refusal records kind=refused, which check-result
+# reports as adapter-failure, so no caller falls back to local. A malformed
+# setting (a relative path, or more than one command line) counts as one that
+# cannot be read, so normal runs wait and then refuse until it is fixed. Asking
+# the gate and writing the "allowed" line below happen under one lock,
+# FM_HOME/state/boat-offload/start-gate.lock, so two runs never ask at once.
+# Time spent waiting for that lock counts toward the wait; an urgent run waits
+# for it at most the gate timeout and then treats the gate as not answering.
+# The gate must not leave children holding its output: its answer counts only
+# once its output closes, and anything it printed is lost when it does not.
+# While the setting exists, FM_BOAT_STARTS (FM_HOME/state/boat-offload/
+# starts.jsonl) gets JSON lines that share one run_id per run: "allowed" as
+# soon as the gate lets the run go on (at, worktree, output, type,
+# upload_priority, urgent, command_sha256), so a second start that asks while
+# the first still waits for a slot already sees it; "started" (provider,
+# vm_id) for each fresh VM admitted, including an Upstash fallback and a
+# reuse-fallback replacement; and at the end "no-start" when no VM was
+# created (a reused lease or a failure before create), or "create-uncertain"
+# when a create began without a confirmed VM. The gate never replaces the paid
+# daily cap, the STOP marker or admission caps.
 # State owner: FM_HOME/state/boat-offload/{jobs/<uuid>|task-<hash>.json,daily*.json,*.lock,uploads/*.json,
 # salvaged/<id>/,salvage-held.json}.
 # The default key retains daily.json; other counters use a hash of the key path.

@@ -174,6 +174,30 @@ assert 'bootstrapped' in r.stderr, r.stderr
 assert 'boat_fixture_secret' not in r.stdout + r.stderr
 print('ok - a declared project runs the kind on Boat, outside the local slots')
 
+p, work, config, state, env = case('start-gate-refused', declaration=DECLARED)
+assert publish(config, env).returncode == 0
+gate = p / 'start-gate'
+gate.write_text('#!/bin/sh\necho "second start within 15 minutes" >&2\nexit 3\n')
+gate.chmod(0o755)
+(config / 'boat-start-gate').write_text(str(gate) + '\n')
+r = run(work, env)
+assert r.returncode == 2, (r.returncode, r.stderr)
+assert 'ran cwd=' not in r.stdout and not called(state), (r.stdout, r.stderr)
+assert 'start gate: second start within 15 minutes' in r.stderr, r.stderr
+assert 'start gate did not let this run start (refused); refusing local retry' in r.stderr, r.stderr
+assert "set it in this worker's environment, for example HEAVY_RUN_AGAIN='why'" in r.stderr, r.stderr
+
+p, work, config, state, env = case('start-gate-bad-urgent', declaration=DECLARED)
+assert publish(config, env).returncode == 0
+gate = p / 'start-gate'
+gate.write_text('#!/bin/sh\nexit 0\n')
+gate.chmod(0o755)
+(config / 'boat-start-gate').write_text(str(gate) + '\n')
+r = run(work, dict(env, FM_BOAT_URGENT='livefix'))
+assert r.returncode == 2 and 'ran cwd=' not in r.stdout and not called(state), (r.stdout, r.stderr)
+assert 'start gate did not let this run start (refused); refusing local retry' in r.stderr, r.stderr
+print('ok - a run the Boat start gate refuses is never retried in a local slot')
+
 if sys.platform.startswith('linux'):
     p, work, config, state, env = case('owned-reuse', declaration=DECLARED)
     (state.parent / 'fixture-task.meta').write_text('endpoint_task_id=fixture-task\nkind=ship\n'

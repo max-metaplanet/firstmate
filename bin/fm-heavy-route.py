@@ -85,8 +85,10 @@ Completed owned-lease results require deletion or valid idle retention before
 accepting a verdict or retrying locally. Completed bootstrap
 failures before heavy-command dispatch and snapshot failures retain local fallback.
 Unknown owned execution or cleanup never permits local retry. Missing or corrupt
-result evidence refuses local retry for every call. Other unleased setup and
-transport failures preserve local fallback.
+result evidence refuses local retry for every call. A run the adapter's start
+gate did not pass (result.json start_gate present but not allowed or skipped,
+including a run stopped while asking) never runs locally either; the gate's message says how to ask again. Other
+unleased setup and transport failures preserve local fallback.
 The owned/unleased boundary is recorded by the adapter, not inferred from
 source paths or account names.
 """
@@ -805,6 +807,12 @@ def boat(settings, command, kind, home, bin_dir, root, inputs):
             print('heavy-route: owned Boat execution or cleanup unconfirmed; refusing local retry; evidence %s'
                   % (output / 'result.json'), file=sys.stderr)
             return finished.returncode or 74
+    if result.get("start_gate") not in (None, "allowed", "skipped"):
+        print("heavy-route: the Boat start gate did not let this run start (%s); refusing local "
+              "retry. If it asked for a reason, set it in this worker's environment, for example "
+              "HEAVY_RUN_AGAIN='why' before the same command; evidence %s"
+              % (result["start_gate"], output / "result.json"), file=sys.stderr)
+        return finished.returncode or 2
     if result.get("kind") != "completed" or not isinstance(result.get("remote_exit"), int):
         return local("Boat did not run it (%s, exit %d); discarded remote stdout; evidence %s"
                      % (result.get("kind") or "no result", finished.returncode,

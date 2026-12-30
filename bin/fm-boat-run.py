@@ -2852,6 +2852,168 @@ with tarfile.open(root.parent/'artifacts.tar.gz',mode='w:gz') as t:
                     shutil.copyfileobj(src, dest)
 
 
+START_GATE_REFUSED = 3
+URGENT_STARTS = ('live-fix', 'security')
+
+
+class StartRefused(Failure):
+    pass
+
+
+class GateUnreadable(Exception):
+    pass
+
+
+def utc_stamp():
+    return datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def start_gate_command(home):
+    path = home / 'config/boat-start-gate'
+    try:
+        text = path.read_text()
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError) as exc:
+        raise GateUnreadable(f'{path} unreadable ({type(exc).__name__})') from exc
+    lines = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith('#')]
+    try:
+        argv = shlex.split(lines[0]) if len(lines) == 1 else []
+    except ValueError:
+        argv = []
+    if not argv or not os.path.isabs(argv[0]):
+        raise GateUnreadable(f'{path} must hold one command line that starts with an absolute path')
+    return argv
+
+
+def kill_gate(child):
+    with contextlib.suppress(ProcessLookupError, PermissionError):
+        os.killpg(child.pid, signal.SIGKILL)
+
+
+def ask_start_gate(gate, args, root, state, timeout):
+    env = {k: v for k, v in os.environ.items() if not k.startswith('GIT_')}
+    env.update(FM_BOAT_START_GATE_CALLER='fm-boat-run', FM_BOAT_STARTS=str(state / 'starts.jsonl'),
+               FM_BOAT_UPLOAD_PRIORITY=args.upload_priority)
+    try:
+        child = subprocess.Popen([*gate, *sys.argv[1:]], cwd=root, env=env, stdin=subprocess.DEVNULL,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    except OSError as exc:
+        return None, f'cannot run ({type(exc).__name__})'
+    problem = None
+    try:
+        out, err = child.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        kill_gate(child)
+        problem = f'no answer in {int(timeout)} s'
+        try:
+            out, err = child.communicate(timeout=5)
+        except subprocess.TimeoutExpired:
+            for stream in (child.stdout, child.stderr):
+                stream.close()
+            child.wait()
+            out, err = b'', b''
+    except BaseException:
+        kill_gate(child)
+        child.wait()
+        raise
+    for line in (out + err).decode('utf-8', 'replace').splitlines():
+        print('boat-offload: start gate: ' + line, file=sys.stderr)
+    if problem:
+        return None, problem
+    return child.returncode, f'exit {child.returncode}'
+
+
+def env_seconds(name, default):
+    try:
+        value = float(os.environ.get(name, default))
+    except ValueError:
+        return default
+    return value if 0 <= value <= 3600 else default
+
+
+def write_start(state, row):
+    try:
+        with open(state / 'starts.jsonl', 'a') as handle:
+            handle.write(json.dumps(dict(at=utc_stamp(), **row), sort_keys=True) + '\n')
+    except OSError as exc:
+        print(f'boat-offload: start not written to starts.jsonl ({type(exc).__name__})', file=sys.stderr)
+
+
+def read_gate(home):
+    try:
+        return start_gate_command(home), None
+    except GateUnreadable as exc:
+        return None, str(exc)
+
+
+def check_start(args, root, state, result, start):
+    home = state.parent.parent
+    gate, problem = read_gate(home)
+    if (gate is None and problem is None) or args.reuse_only:
+        return None
+    result['start_gate'] = 'asking'
+    urgent = os.environ.get('FM_BOAT_URGENT') or ('live-fix' if args.upload_priority == 'live-fix' else '')
+    if urgent not in ('', *URGENT_STARTS):
+        result['start_gate'] = 'refused'
+        raise StartRefused('FM_BOAT_URGENT must be live-fix or security', 2)
+    output = str(Path(args.output).resolve())
+    wait = env_seconds('FM_BOAT_START_GATE_WAIT', 600)
+    retry = max(1, env_seconds('FM_BOAT_START_GATE_RETRY', 15))
+    timeout = max(1, env_seconds('FM_BOAT_START_GATE_TIMEOUT', 30))
+    deadline = time.monotonic() + wait
+    run_id = uuid.uuid4().hex
+    row = dict(event='allowed', run_id=run_id, worktree=str(root), output=output, type=args.type,
+               upload_priority=args.upload_priority, urgent=urgent or None,
+               command_sha256=hashlib.sha256(shlex.join(args.command).encode()).hexdigest())
+    while True:
+        if gate is not None:
+            held = wait_lock(state / 'start-gate.lock',
+                             timeout if urgent else max(0.0, deadline - time.monotonic()))
+            if held is None:
+                code, problem = None, 'another run is asking it'
+            else:
+                with held:
+                    code, problem = ask_start_gate(gate, args, root, state, timeout)
+                    if code == 0:
+                        result['start_gate'] = 'allowed'
+                        start['id'] = run_id
+                        write_start(state, row)
+                        return run_id
+            if code == START_GATE_REFUSED:
+                result['start_gate'] = 'refused'
+                raise StartRefused('start gate refused this start; nothing was started', 2)
+        if urgent:
+            result.update(start_gate='skipped', start_gate_skipped=dict(urgent=urgent, problem=problem))
+            try:
+                with open(state / 'start-gate-skipped.jsonl', 'a') as handle:
+                    handle.write(json.dumps(dict(at=utc_stamp(), worktree=str(root), output=output,
+                                                 urgent=urgent, problem=problem), sort_keys=True) + '\n')
+                where = 'written to ' + str(state / 'start-gate-skipped.jsonl')
+            except OSError as exc:
+                where = f'not written down ({type(exc).__name__})'
+            print(f'boat-offload: start gate not answering ({problem}); {urgent} start goes on, {where}',
+                  file=sys.stderr)
+            start['id'] = run_id
+            write_start(state, row)
+            return run_id
+        left = deadline - time.monotonic()
+        if left <= 0:
+            result['start_gate'] = 'not-answering'
+            raise StartRefused(
+                f'start gate not answering ({problem}) after {int(wait)} s; nothing was started. '
+                'A live fix or security start may set FM_BOAT_URGENT=live-fix or FM_BOAT_URGENT=security', 2)
+        print(f'boat-offload: start gate not answering ({problem}); waiting, {int(left)} s left',
+              file=sys.stderr)
+        time.sleep(min(retry, left))
+        gate, problem = read_gate(home)
+        if gate is None and problem is None:
+            result['start_gate'] = 'allowed'
+            start['id'] = run_id
+            write_start(state, row)
+            return run_id
+
+
 def run(args, boats):
     boat = boats[0]
     try:
@@ -2876,7 +3038,9 @@ def run(args, boats):
     job = None
     claim = None
     code = 2
+    start = dict(id=None, started=False, admitting=False)
     try:
+        check_start(args, root, boat.state, result, start)
         eligible = [b for b in boats if args.type in b.account.types]
         if args.boat_account is not None:
             selected = Path(args.boat_account).expanduser()
@@ -2921,6 +3085,7 @@ def run(args, boats):
             nonlocal boat
             if args.reuse_only:
                 raise Failure('reuse-only forbids fresh provider allocation', 70)
+            start['admitting'] = True
             result['kind'] = 'unavailable'
             try:
                 try:
@@ -2941,6 +3106,10 @@ def run(args, boats):
             finally:
                 if job.get('account_key_file') and job.get('provider') != 'upstash':
                     boat = next(b for b in boats if str(b.account.key_file) == job['account_key_file'])
+            if start['id']:
+                start['started'] = True
+                write_start(boats[0].state, dict(event='started', run_id=start['id'],
+                                                 provider=result['provider'], vm_id=job.get('vm_id')))
 
         with allocation(args, eligible, binding) as (boat, job, record, reused):
             succeeded = False
@@ -3051,6 +3220,8 @@ def run(args, boats):
     except Failure as exc:
         result['error'] = str(exc)
         code = exc.code
+        if isinstance(exc, StartRefused):
+            result['kind'] = 'refused'
         if isinstance(exc, UploadGateError):
             result['kind'] = ('upload-slot-timeout' if isinstance(exc, UploadSlotTimeout)
                               else 'upload-gate-error')
@@ -3066,6 +3237,10 @@ def run(args, boats):
         code = 74
     finally:
         slot.finish()
+        if start['id'] and not start['started']:
+            uncertain = bool(start['admitting'] and job and job.get('create_started'))
+            write_start(boats[0].state, dict(event='create-uncertain' if uncertain else 'no-start',
+                                             run_id=start['id'], vm_id=(job or {}).get('vm_id')))
         result['upload_wait_seconds'] = round(slot.waited, 1)
         if args.boat_account and result['kind'] == 'unavailable':
             result['kind'] = 'refused'
