@@ -393,8 +393,46 @@ assert not result['history_only'] and not result['history_excused'], result
 missing_report = remote.run_lane('repository-scripts', 'scripts',
                                 [sys.executable, '-c', 'raise SystemExit(1)'], {}, base)
 assert not missing_report['history_only'], missing_report
+fake_vitest = base / 'fake-vitest.py'
+fake_vitest.write_text(
+    "import json, sys\n"
+    "from pathlib import Path\n"
+    "args = sys.argv[1:]\n"
+    "files = ['scripts/__tests__/history.test.ts', 'scripts/__tests__/lost.test.ts']\n"
+    "if args[0] == 'list':\n"
+    "    print('\\n'.join(files)); sys.exit(0)\n"
+    "out = Path(next(a.split('=', 1)[1] for a in args if a.startswith('--outputFile=')))\n"
+    "lost = 'lost' in args or 'started' in args\n"
+    "suite = {'name': str(Path(files[0]).resolve()), 'status': 'failed', 'assertionResults': [\n"
+    "    {'status': 'failed', 'fullName': 'reads history', 'failureMessages': ['fatal: bad object deadbeef']}]}\n"
+    "second = {'name': str(Path(files[1]).resolve()), 'status': 'passed', 'assertionResults': [\n"
+    "    {'status': 'pending' if 'started' in args else 'passed', 'fullName': 'second', 'failureMessages': []}]}\n"
+    "suites = [suite] + ([] if 'lost' in args else [second])\n"
+    "out.write_text(json.dumps({'numFailedTests': 1, 'success': False, 'testResults': suites}))\n"
+    "if lost:\n"
+    "    print('Error: [vitest-pool]: Worker forks emitted error.', file=sys.stderr)\n"
+    "    print('Caused by: Error: Worker exited unexpectedly', file=sys.stderr)\n"
+    "sys.exit(1)\n")
+for mode in ('', 'lost', 'started'):
+    lost = bool(mode)
+    argv = [sys.executable, str(fake_vitest), 'run', '--dir', 'scripts'] + ([mode] if mode else []) + [
+        '--reporter=default', '--reporter=json', '--outputFile=' + str(report_path)]
+    result = remote.run_lane('repository-scripts', 'scripts', argv, {}, base)
+    assert result['history_only'] is (not lost), result
+    assert result['run_error'] is lost, result
+    rendered = io.StringIO()
+    local.report([{'size': 'default', 'wall_s': 1, 'dollars_estimate': 0,
+                   'adapter_exit': 0, 'log': 'probe.log', 'lanes': [result],
+                   'summary': {'failed': ['repository-scripts'] if lost else [], 'oom': False}}], rendered)
+    if lost:
+        assert result['unreported_files'] == ['scripts/__tests__/lost.test.ts'], result
+        assert 'FAIL' in rendered.getvalue(), rendered.getvalue()
+        assert 'no result from: scripts/__tests__/lost.test.ts' in rendered.getvalue(), rendered.getvalue()
+    else:
+        assert 'unavailable repository-scripts / reads history' in rendered.getvalue(), rendered.getvalue()
 remote.cgroup_oom_kills = original_counter
 print('ok - TAP and Vitest attribute individual history failures and keep mixed or unknown failures red')
+print('ok - a lost Vitest worker beside a missing-history failure is red and names the file')
 
 service_source = base / 'database-source'
 (service_source / '.github/scripts/db-local').mkdir(parents=True)
