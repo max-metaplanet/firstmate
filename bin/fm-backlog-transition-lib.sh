@@ -47,7 +47,10 @@
 # replay would reject. The validator pins the data path to this home's configured
 # root before any recovery mutation, then re-runs exactly that close.
 # `tasks-axi done` on an already-closed task backfills links
-# without moving the close date, so replay is idempotent. Spawn needs no marker:
+# without moving the close date, so replay is idempotent. A surviving task record
+# means teardown may not have stopped the task's browser bridge, so replay stops
+# it before removing that record; a stop that fails keeps both records for the
+# next session start. Spawn needs no marker:
 # it publishes the meta first, so a crash
 # leaves the meta itself as the evidence that the row is owed a start.
 # A captain-held row uses the same record with a `mode=retain` line: replay then
@@ -1140,8 +1143,8 @@ fm_backlog_close_marker_clear() {  # <state-dir> <id>
 # retained), the marker is stale, or an answer already closed a retained row,
 # and 1 when marker validation or recovery fails. Validation completes before
 # any meta or backlog mutation.
-fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data-dir>
-  local state=$1 marker=$2 marker_name expected_id
+fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data-dir> <home>
+  local state=$1 marker=$2 home=$4 marker_name expected_id
   local id data marker_spawn_gen meta meta_spawn_gen row_state cleanup_incomplete mode
   local args=() mode_flags=()
   FM_BACKLOG_CLOSE_REPLAY_RESULT=noop
@@ -1175,6 +1178,12 @@ fm_backlog_close_marker_replay() {  # <state-dir> <marker-path> <authorized-data
       fm_backlog_close_marker_remove "$marker" "$state" || return 1
       FM_BACKLOG_CLOSE_REPLAY_RESULT=stale
       return 0
+    fi
+    # shellcheck source=bin/fm-chrome-bridge-lib.sh disable=SC1091
+    . "$_FM_BACKLOG_TRANSITION_LIB_DIR/fm-chrome-bridge-lib.sh"
+    if ! fm_chrome_bridge_stop "$home" "$id" 30 >/dev/null 2>&1; then
+      FM_BACKLOG_TRANSITION_ERROR="could not stop the browser bridge for $id"
+      return 1
     fi
     fm_backlog_close_marker_mark_cleanup_incomplete "$state" "$marker" "$id" "$data" \
       "$marker_spawn_gen" "${mode_flags[@]+"${mode_flags[@]}"}" "${args[@]+"${args[@]}"}" \
