@@ -13,6 +13,7 @@ import {
   SESSION_START_HEADLESS,
   snapshotJson,
   SNAPSHOT_ARGV,
+  STOCK_COMMAND_TEXT,
   task,
   textsOf,
   world,
@@ -25,7 +26,7 @@ describe("activation", () => {
     expect(isStock(await $.ui.render(pane()))).toBe(true);
     expect(isStock(await $.ui.render(band()))).toBe(true);
     // The engine's own run is reached, so /fleet is nobody's command here.
-    expect((await $.command.run(fleetCommand())).text).toBeUndefined();
+    expect((await $.command.run(fleetCommand())).text).toEqual(STOCK_COMMAND_TEXT);
     expect(journal.stockCommands).toEqual(["fleet"]);
     await clock.advance(180_000);
     expect(journal.runs).toHaveLength(0);
@@ -427,8 +428,13 @@ describe("/fleet", () => {
     void $.command.run(fleetCommand()).then((result) => {
       answered = result.text;
     });
-    // The engine cuts the hook at 10s of wall time, sleeps included.
-    for (let step = 0; step < 19; step += 1) await clock.advance(500);
+    // The engine cuts the hook at its budget, sleeps included, but not on this mocked clock,
+    // so the answer has to come before the test has moved the clock that far.
+    expect(journal.hookBudgetMs).toBeGreaterThan(0);
+    for (let waited = 500; waited < journal.hookBudgetMs && answered === undefined; waited += 500) {
+      await clock.advance(500);
+    }
+    expect(journal.stockCommands).toHaveLength(0);
     expect(answered).toContain("reading the fleet…");
     expect(answered).not.toContain("fleet (0)");
     expect(journal.runs).toHaveLength(1);
