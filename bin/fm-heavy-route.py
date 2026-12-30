@@ -809,7 +809,9 @@ def boat(settings, command, kind, home, bin_dir, root, inputs):
             return finished.returncode or 74
     if result.get("start_gate") in ("refused", "not-answering"):
         print("heavy-route: the Boat start gate did not let this run start (%s); refusing local "
-              "retry; evidence %s" % (result["start_gate"], output / "result.json"), file=sys.stderr)
+              "retry. If it asked for a reason, set it in this worker's environment, for example "
+              "HEAVY_RUN_AGAIN='why' before the same command; evidence %s"
+              % (result["start_gate"], output / "result.json"), file=sys.stderr)
         return finished.returncode or 2
     if result.get("kind") != "completed" or not isinstance(result.get("remote_exit"), int):
         return local("Boat did not run it (%s, exit %d); discarded remote stdout; evidence %s"

@@ -185,6 +185,7 @@ assert r.returncode == 2, (r.returncode, r.stderr)
 assert 'ran cwd=' not in r.stdout and not called(state), (r.stdout, r.stderr)
 assert 'start gate: second start within 15 minutes' in r.stderr, r.stderr
 assert 'start gate did not let this run start (refused); refusing local retry' in r.stderr, r.stderr
+assert "set it in this worker's environment, for example HEAVY_RUN_AGAIN='why'" in r.stderr, r.stderr
 print('ok - a run the Boat start gate refuses is never retried in a local slot')
 
 if sys.platform.startswith('linux'):
