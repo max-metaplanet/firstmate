@@ -18,6 +18,7 @@ from decimal import Decimal
 import runpy
 from pathlib import Path
 import signal
+import stat
 import shlex
 import shutil
 import subprocess
@@ -102,6 +103,8 @@ def case(name, settings=None, clean_history=False):
                NODE_OPTIONS='--require=/should/not/travel.js')
     env.pop('FM_BOAT_REUSE_ONLY', None)
     env.pop('FM_BOAT_UPLOAD_PRIORITY', None)
+    # Older retention cases test the seven-day sweep of a kept archive; the shed cases turn this off.
+    env.update(FM_TEST_SEAM='1', FM_BOAT_TEST_KEEP_ARCHIVE='1')
     # A private gate per case; only the upload-gate cases exercise the limit.
     env.update(HEAVY_RUN_UPLOAD_GATE_DIR=str(p / 'upload-gate'), HEAVY_RUN_UPLOAD_SLOTS='64')
     return p, state, env
@@ -1010,6 +1013,264 @@ def start_gate_cases():
 if sys.argv[2:] in ([], ['--start-gate']):
     start_gate_cases()
 if sys.argv[2:] == ['--start-gate']:
+    sys.exit(0)
+
+
+def shed_case(name, kind, settings=None):
+    p, state, env = case('shed-' + name, settings)
+    env.pop('FM_BOAT_TEST_KEEP_ARCHIVE', None)
+    work = p / 'work'
+    if kind != 'dirty':
+        git(work, 'checkout', '--', '.')
+        (work / 'deleted.txt').write_text('delete me\n')
+        git(work, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+    if kind == 'unpushed-commit':
+        (work / 'tracked.txt').write_text('unpushed commit\n')
+        git(work, 'commit', '-qam', 'unpushed')
+    return p, state, env
+
+def shed_index(state):
+    return [json.loads(path.read_text()) for path in (state / 'uploads').glob('*.json')]
+
+def uploaded(state, evidence):
+    copies = list(state.glob('bx_*/fm-job/source.tar.gz'))
+    return [hashlib.sha256(copy.read_bytes()).hexdigest() for copy in copies]
+
+def shed_cases():
+    for kind, outcome in (('clean-pushed', 'deleted'), ('unpushed-commit', 'salvaged'),
+                          ('dirty', 'salvaged')):
+        p, state, env = shed_case('pass-' + kind, kind)
+        archive = p / 'output/upload/source.tar.gz'
+        r = launch(p, env, 'test ! -e ' + shlex.quote(str(archive)) + ' && echo shed-before-command')
+        evidence = result(p)
+        assert r.returncode == 0 and r.stdout == b'shed-before-command\n', (kind, r.stdout, r.stderr)
+        assert evidence['kind'] == 'completed' and evidence['remote_exit'] == 0, evidence
+        assert evidence['upload_archive'] == outcome, (kind, evidence)
+        assert evidence['upload_reason'] == ('uncommitted-edits' if kind == 'dirty' else kind), evidence
+        assert uploaded(state, evidence) == [evidence['source_sha256']], (kind, evidence)
+        assert not archive.exists() and (p / 'output/result.json').exists()
+        assert (p / 'output/command.log').exists()
+        if outcome == 'salvaged':
+            index, = shed_index(state)
+            destination = Path(index['salvaged'])
+            note = json.loads((p / 'output/upload/salvaged.json').read_text())
+            saved = json.loads((destination / 'MANIFEST.json').read_text())
+            assert note['salvaged'] == str(destination) and saved['archive_sha256'] == evidence['source_sha256']
+            assert destination.parent == state / 'salvaged' and saved['reason'] == evidence['upload_reason']
+            assert bool(saved['files']) == (kind == 'dirty') and saved['bundle'], saved
+            assert saved['worktree'] == str((p / 'work').resolve()), saved
+            for entry in [destination, *destination.rglob('*')]:
+                assert stat.S_IMODE(entry.stat().st_mode) == (0o700 if entry.is_dir() else 0o600), entry
+            assert not any(entry.name in ('.env', '.npmrc') for entry in destination.rglob('*'))
+            assert (p / 'output/upload/.fm-boat-claim').exists()
+            assert reap(env).returncode == 0 and shed_index(state) == [index]
+            assert not (state / 'salvage-held.json').exists() or json.loads(
+                (state / 'salvage-held.json').read_text())['uploads'] == []
+        else:
+            assert not (p / 'output/upload').exists() and shed_index(state) == []
+        empty(state)
+    print('ok - a confirmed upload deletes its own archive before the command, salvaging a kept one first')
+
+    for name, settings, code in (('transport', {'transport_failed': True}, 74),
+                                 ('push', {'push_failed': True}, 74)):
+        for kind, outcome in (('clean-pushed', 'deleted'), ('dirty', 'salvaged')):
+            p, state, env = shed_case(name + '-' + kind, kind, settings)
+            r = launch(p, env, 'echo ran')
+            evidence = result(p)
+            assert r.returncode == code and evidence['kind'] in ('adapter-error', 'execution-unknown'), (
+                name, kind, r.stderr, evidence)
+            assert evidence['upload_archive'] == outcome, (name, kind, evidence)
+            assert not (p / 'output/upload/source.tar.gz').exists()
+            assert evidence['source_sha256'] and evidence['upload_bytes'] > 0
+            empty(state)
+    p, state, env = shed_case('stopped', 'dirty')
+    (state / 'STOP').write_text('')
+    r = launch(p, env)
+    evidence = result(p)
+    assert r.returncode == 75 and evidence['kind'] == 'unavailable', (r.stderr, evidence)
+    assert evidence['upload_archive'] == 'salvaged' and not (p / 'output/upload/source.tar.gz').exists()
+    print('ok - failed runs delete or salvage their own archive as they end, with their result unchanged')
+
+    p, state, env = shed_case('interrupted', 'unpushed-commit', {'new_seconds': 20})
+    child = launch(p, env, wait=False)
+    archive = p / 'output/upload/source.tar.gz'
+    for _ in range(300):
+        if (state / 'calls.jsonl').exists() and any(
+                json.loads(line)[0] == 'new' for line in (state / 'calls.jsonl').read_text().splitlines()):
+            break
+        time.sleep(.1)
+    assert archive.exists()
+    child.send_signal(signal.SIGTERM)
+    child.communicate(timeout=60)
+    evidence = result(p)
+    assert child.returncode != 0 and evidence['kind'] != 'completed', evidence
+    assert evidence['upload_archive'] == 'salvaged' and not archive.exists(), evidence
+    assert (p / 'output/upload/salvaged.json').exists()
+    print('ok - a run stopped before its upload salvages and deletes its archive as it ends')
+
+    p, state, env = shed_case('salvage-fails', 'dirty')
+    (state / 'salvaged').write_text('not a directory')
+    r = launch(p, env, 'echo ran')
+    evidence = result(p)
+    assert r.returncode == 0 and evidence['kind'] == 'completed' and r.stdout == b'ran\n', (r.stderr, evidence)
+    assert evidence['upload_archive'] == 'kept' and (p / 'output/upload/source.tar.gz').exists(), evidence
+    assert r.stderr.count(b'boat-offload: kept upload archive ') == 1, r.stderr
+    assert not shed_index(state)[0].get('salvaged')
+    empty(state)
+    print('ok - a kept archive whose salvage cannot be made stays for the sweep with one warning')
+
+    p, state, env = shed_case('delete-fails', 'clean-pushed', {'new_seconds': 3})
+    child = launch(p, env, 'exit 0', wait=False)
+    upload = p / 'output/upload'
+    for _ in range(300):
+        if (upload / 'source.tar.gz').exists() and (upload / '.fm-boat-claim').exists():
+            break
+        time.sleep(.05)
+    upload.chmod(0o500)
+    try:
+        out, err = child.communicate(timeout=60)
+    finally:
+        upload.chmod(0o700)
+    evidence = result(p)
+    assert child.returncode == 0 and evidence['kind'] == 'completed', (err, evidence)
+    assert evidence['upload_archive'] == 'delete-failed', evidence
+    assert err.count(b'boat-offload: could not delete upload archive ') == 1, err
+    assert (upload / 'source.tar.gz').exists()
+    print('ok - a failed archive delete warns and leaves the run result as it was')
+
+    p, state, env = shed_case('leftover', 'dirty')
+    assert launch(p, env).returncode == 0 and result(p)['upload_archive'] == 'salvaged'
+    (p / 'output/upload/source.tar.gz').write_bytes(b'left behind')
+    assert reap(env).returncode == 0 and not (p / 'output/upload/source.tar.gz').exists()
+    print('ok - a sweep removes an archive whose salvage exists but whose own delete failed')
+
+    def backdate(state, days=15):
+        stamp = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=days)
+        for manifest in sorted((state / 'salvaged').glob('*/MANIFEST.json'))[:1]:
+            saved = json.loads(manifest.read_text())
+            saved['saved_at'] = stamp.isoformat(timespec='seconds')
+            manifest.write_text(json.dumps(saved))
+            return manifest.parent
+        raise AssertionError('no salvage')
+
+    def expire(env, state):
+        (state / 'salvage-expiry.stamp').unlink(missing_ok=True)
+        return reap(env)
+
+    p, state, env = shed_case('expire-newer', 'dirty')
+    assert launch(p, env).returncode == 0
+    old = backdate(state)
+    assert next_run(p, env).returncode == 0
+    assert len(list((state / 'salvaged').iterdir())) == 2
+    r = expire(env, state)
+    assert r.returncode == 0 and not old.exists() and len(list((state / 'salvaged').iterdir())) == 1, r.stderr
+    assert not (state / 'uploads' / (old.name + '.json')).exists()
+    assert json.loads((state / 'salvage-old.json').read_text())['salvages'] == [] if (
+        state / 'salvage-old.json').exists() else True
+
+    p, state, env = shed_case('expire-github', 'dirty')
+    assert launch(p, env).returncode == 0
+    old = backdate(state)
+    git(p / 'work', 'update-ref', 'refs/remotes/origin/feature', 'HEAD')
+    r = expire(env, state)
+    assert r.returncode == 0 and old.exists(), r.stderr
+    git(p / 'work', 'commit', '-qam', 'the salvaged edits')
+    git(p / 'work', 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+    r = expire(env, state)
+    assert r.returncode == 0 and not old.exists() and not list((state / 'salvaged').glob('.*')), r.stderr
+
+    p, state, env = shed_case('expire-bundle-ref', 'dirty')
+    assert launch(p, env).returncode == 0
+    old = backdate(state)
+    work = p / 'work'
+    git(work, 'commit', '-qam', 'the salvaged edits')
+    git(work, 'update-ref', 'refs/remotes/origin/main', 'HEAD')
+    git(work, 'checkout', '-qb', 'side')
+    (work / 'side.txt').write_text('only on a side branch\n')
+    git(work, 'add', 'side.txt')
+    git(work, 'commit', '-qm', 'side')
+    side = git(work, 'rev-parse', 'HEAD').stdout.decode().strip()
+    git(work, 'checkout', '-q', '-')
+    manifest = json.loads((old / 'MANIFEST.json').read_text())
+    manifest['bundle'] = dict(manifest.get('bundle') or {}, refs={'refs/heads/side': side})
+    (old / 'MANIFEST.json').write_text(json.dumps(manifest))
+    r = expire(env, state)
+    assert r.returncode == 0 and old.exists() and (old / '.pushed-check').exists(), r.stderr
+
+    p, state, env = shed_case('expire-git-error', 'dirty')
+    assert launch(p, env).returncode == 0
+    old = backdate(state)
+    manifest = json.loads((old / 'MANIFEST.json').read_text())
+    manifest['git_dir'] = str(p / 'missing-repository')
+    (old / 'MANIFEST.json').write_text(json.dumps(manifest))
+    r = expire(env, state)
+    assert r.returncode == 0 and old.exists() and not (old / '.pushed-check').exists(), r.stderr
+    assert [entry['id'] for entry in json.loads((state / 'salvage-old.json').read_text())['salvages']] == [old.name]
+
+    p, state, env = shed_case('expire-archive-left', 'dirty')
+    assert launch(p, env).returncode == 0
+    old = backdate(state)
+    assert next_run(p, env).returncode == 0
+    index = state / 'uploads' / (old.name + '.json')
+    record = json.loads(index.read_text())
+    record['output'] = str(p / 'output-1')
+    index.write_text(json.dumps(record))
+    left = p / 'output-1/upload'
+    (left / 'source.tar.gz').write_bytes(b'left behind')
+    (left / '.fm-boat-claim').write_text('{}')
+    r = expire(env, state)
+    assert r.returncode == 0 and old.exists() and (state / 'uploads' / (old.name + '.json')).exists(), r.stderr
+    assert old.name in [entry['id'] for entry in json.loads((state / 'salvage-old.json').read_text())['salvages']]
+
+    for name, change in (('mode', 'chmod'), ('deletion', 'restore')):
+        p, state, env = shed_case('expire-' + name, 'clean-pushed')
+        work = p / 'work'
+        if change == 'chmod':
+            (work / 'tracked.txt').chmod(0o755)
+        else:
+            (work / 'deleted.txt').unlink()
+        assert launch(p, env).returncode == 0 and result(p)['upload_archive'] == 'salvaged', result(p)
+        old = backdate(state)
+        r = expire(env, state)
+        assert r.returncode == 0 and old.exists(), (name, r.stderr)
+        assert (old / '.pushed-check').exists()
+    print('ok - only the default branch with the same files, modes and deletions counts as pushed')
+
+    p, state, env = shed_case('expire-unsaved', 'dirty')
+    assert launch(p, env).returncode == 0
+    old = backdate(state)
+    git(p / 'work', 'update-ref', 'refs/remotes/origin/feature', 'HEAD')
+    r = expire(env, state)
+    assert r.returncode == 0 and old.exists(), r.stderr
+    listed = json.loads((state / 'salvage-old.json').read_text())['salvages']
+    assert [(entry['id'], entry['worktree']) for entry in listed] == [(old.name, str((p / 'work').resolve()))]
+    assert listed[0]['bytes'] > 0
+    assert b'1 salvages older than 14 days are not on GitHub' in r.stderr, r.stderr
+    assert str((p / 'work').resolve()).encode() in r.stderr
+    r = expire(env, state)
+    assert r.returncode == 0 and old.exists() and b'older than 14 days' not in r.stderr, r.stderr
+    print('ok - a salvage older than 14 days goes once a newer one or GitHub covers it; others stay and are listed weekly')
+
+    if sys.platform.startswith('linux'):
+        p, state, env = shed_case('reuse-fallback', 'dirty')
+        env = managed(p, env)
+        try:
+            assert launch(p, env).returncode == 0
+            (state / 'fixture.json').write_text(json.dumps(dict(push_failed_once=True)))
+            r = next_run(p, env, 'echo again')
+            evidence = result(p)
+            assert r.returncode == 0 and evidence['reuse_fallback'], (r.stderr, evidence)
+            assert evidence['upload_archive'] == 'salvaged', evidence
+            assert evidence['source_sha256'] in uploaded(state, evidence)
+            assert not (p / 'output/upload/source.tar.gz').exists()
+        finally:
+            assert cleanup_task(env).returncode == 0
+        print('ok - a reuse fallback uploads again before the archive is salvaged and deleted')
+
+
+if sys.argv[2:] in ([], ['--shed-upload']):
+    shed_cases()
+if sys.argv[2:] == ['--shed-upload']:
     sys.exit(0)
 
 no_git = base / 'remote-without-git'

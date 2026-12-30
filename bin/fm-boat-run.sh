@@ -351,7 +351,25 @@
 # sparse-absent files; never apply these as deletions) and the bundle's refs
 # and base. Saved files are re-hashed and the bundle verified and
 # test-unbundled before the archive is deleted; upload/salvaged.json and the
-# uploads/ index then name the salvage directory, which nothing expires. An
+# uploads/ index then name the salvage directory. Salvage files are created
+# under umask 077 (files 600, directories 700) and hold only what the archive
+# held: the archive leaves out credential and cache names and allowlisted
+# files with credential-looking content, and names tracked ones it left out in
+# not_uploaded. Screening goes by name, so a token inside an ordinary file, or
+# an ignored file named with --input, is saved like any other change. A
+# salvage older than 14 days is deleted, with its uploads/ index and any
+# leftover archive, only when a newer salvage of the same worktree exists or
+# the remote default branch as last fetched (the same branch that counts as
+# pushed above) contains source_head and every bundled commit and its tree
+# holds each saved file at the same mode and content and none of the deleted
+# paths. Other remote-tracking refs never count, since they can outlive their
+# branch, so a squash-merged PR's salvage waits for a newer salvage of its
+# worktree. Any Git error counts as not covered, and a negative check is not
+# repeated until that branch moves. Expiry runs at most hourly, under
+# FM_HOME/state/boat-offload/salvage-expiry.lock, renaming a salvage to
+# .ID.expiring before removing it. Every other old salvage stays and is
+# listed with worktree and size in FM_HOME/state/boat-offload/salvage-old.json
+# and, at most once a week, on stderr. An
 # unreadable, unclassified or pre-salvage claim, snapshot-unknown, a missing
 # commit, an archive that no longer matches its sha256, an unexpected archive
 # member, a write or Git failure or less than 1 GiB free beyond the files,
@@ -360,6 +378,23 @@
 # hold after the archive was read is retried no sooner than six hours later
 # (retry_after in the index and report); an index another sweeper has
 # locked keeps its previous report entry.
+# The archive itself, OUTPUT/upload/source.tar.gz (about 100 MB for a large
+# repository), does not wait for run end or the sweep. As soon as the machine
+# confirms the upload's size and sha256, the run deletes its own archive by
+# that exact path: a clean-pushed one outright, a kept one only after the
+# salvage above has been made at once (usually a few KB, a few seconds), which
+# marks its index salvaged so sweeps skip it. A run that fails or is stopped
+# before that point does the same as it ends. A reuse-fallback replacement
+# uploads the archive again before it is deleted. When the salvage cannot be
+# made (for example snapshot-unknown, which the sweep also holds), the
+# archive stays, with one stderr line saying why. A finished archive the run
+# never classified stays the same way; a partial one is deleted. A failed
+# delete prints one stderr line and is retried once, silently, at run end,
+# after result.json is written and with signals ignored; the run's exit code
+# and kind never depend on it. On an interrupt before the upload, that run-end
+# step may build the salvage (seconds; Git calls are bounded at 120 s each)
+# and a second interrupt does not cut it short. result.json records upload_archive: deleted, salvaged, kept,
+# delete-failed or gone. Every other file in OUTPUT stays as before.
 # Unavailable request errors name timeout, OS error or bad response and the exception class,
 # without exception messages or output that could contain credentials.
 # A remote exit code is returned unchanged; 124 is the remote command timeout.
