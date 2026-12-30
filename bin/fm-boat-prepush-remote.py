@@ -175,7 +175,7 @@ def history_failures(name: str, output: str, report: Path | None) -> tuple:
             complete = (document.get('numRuntimeErrorTestSuites', 0) == 0
                         and not VITEST_RUN_ERROR.search(output))
             for suite in document['testResults']:
-                if suite.get('status') not in ('passed', 'failed', 'skipped'):
+                if any(test.get('status') == 'pending' for test in suite['assertionResults']):
                     complete = False
                 failed = [test for test in suite['assertionResults']
                           if test['status'] == 'failed']
@@ -217,8 +217,22 @@ def history_failures(name: str, output: str, report: Path | None) -> tuple:
     return excused, bool(complete and failures and len(excused) == len(failures))
 
 
-def unreported_files(argv: list, overlay: dict, cwd: Path, report: Path | None) -> list | None:
-    """Selected Vitest files with no result in the report, or None when they cannot be listed."""
+def finished(suite: dict) -> bool:
+    """A Vitest 4 report entry whose file ran to the end.
+
+    A file a dead worker had started stays in the report as passed with its
+    tests pending, or with no tests at all.
+    """
+    tests = suite.get('assertionResults') or []
+    if suite.get('status') == 'failed':
+        return True
+    return suite.get('status') == 'passed' and bool(tests) and not any(
+        test.get('status') == 'pending' for test in tests)
+
+
+def unreported_files(argv: list, overlay: dict, cwd: Path, report: Path | None,
+                     timeout: float = 300) -> list | None:
+    """Selected Vitest files with no finished result in the report, or None when they cannot be listed."""
     if report is None or 'run' not in argv:
         return None
     listing = [arg for arg in argv if not arg.startswith(('--reporter', '--outputFile'))]
@@ -226,10 +240,10 @@ def unreported_files(argv: list, overlay: dict, cwd: Path, report: Path | None) 
     listing[at:at + 1] = ['list', '--filesOnly']
     try:
         listed = subprocess.run(listing, cwd=str(cwd), env=lane_env(overlay), capture_output=True,
-                                text=True, errors='replace', timeout=300, check=True).stdout
+                                text=True, errors='replace', timeout=timeout, check=True).stdout
         document = json.loads(report.read_text(encoding='utf-8'))
         reported = {os.path.realpath(suite['name']) for suite in document['testResults']
-                    if suite.get('status') in ('passed', 'failed', 'skipped')}
+                    if finished(suite)}
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return None
     selected = []
@@ -307,7 +321,9 @@ def run_lane(name: str, group: str, argv: list, overlay: dict, cwd: Path,
     text = ''.join(output)
     excused, history_only = history_failures(name, text, report)
     run_error = exit_code != 0 and name == 'repository-scripts' and bool(VITEST_RUN_ERROR.search(text))
-    unreported = unreported_files(argv, overlay, cwd, report) if run_error else None
+    left = timeout - (time.monotonic() - started)
+    unreported = (unreported_files(argv, overlay, cwd, report, min(300, left))
+                  if run_error and left > 5 else None)
     oom = not timed_out.is_set() and bool(killed or exit_code == 137 or heap)
     return {
         'name': name,

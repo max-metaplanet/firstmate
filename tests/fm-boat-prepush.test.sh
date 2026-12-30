@@ -402,17 +402,20 @@ fake_vitest.write_text(
     "if args[0] == 'list':\n"
     "    print('\\n'.join(files)); sys.exit(0)\n"
     "out = Path(next(a.split('=', 1)[1] for a in args if a.startswith('--outputFile=')))\n"
-    "lost = 'lost' in args\n"
+    "lost = 'lost' in args or 'started' in args\n"
     "suite = {'name': str(Path(files[0]).resolve()), 'status': 'failed', 'assertionResults': [\n"
     "    {'status': 'failed', 'fullName': 'reads history', 'failureMessages': ['fatal: bad object deadbeef']}]}\n"
-    "suites = [suite] + ([] if lost else [{'name': str(Path(files[1]).resolve()), 'status': 'passed', 'assertionResults': []}])\n"
+    "second = {'name': str(Path(files[1]).resolve()), 'status': 'passed', 'assertionResults': [\n"
+    "    {'status': 'pending' if 'started' in args else 'passed', 'fullName': 'second', 'failureMessages': []}]}\n"
+    "suites = [suite] + ([] if 'lost' in args else [second])\n"
     "out.write_text(json.dumps({'numFailedTests': 1, 'success': False, 'testResults': suites}))\n"
     "if lost:\n"
     "    print('Error: [vitest-pool]: Worker forks emitted error.', file=sys.stderr)\n"
     "    print('Caused by: Error: Worker exited unexpectedly', file=sys.stderr)\n"
     "sys.exit(1)\n")
-for lost in (False, True):
-    argv = [sys.executable, str(fake_vitest), 'run', '--dir', 'scripts'] + (['lost'] if lost else []) + [
+for mode in ('', 'lost', 'started'):
+    lost = bool(mode)
+    argv = [sys.executable, str(fake_vitest), 'run', '--dir', 'scripts'] + ([mode] if mode else []) + [
         '--reporter=default', '--reporter=json', '--outputFile=' + str(report_path)]
     result = remote.run_lane('repository-scripts', 'scripts', argv, {}, base)
     assert result['history_only'] is (not lost), result
