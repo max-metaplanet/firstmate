@@ -9,14 +9,13 @@ SELF_TEST="$ROOT/bin/fm-boat-self-test.sh"
 
 STUBS="$TMP_ROOT/stubs"
 mkdir -p "$STUBS"
-for tool in sudo apt-get add-apt-repository npm curl codex kimi; do
+for tool in sudo apt-get add-apt-repository npm curl claude codex kimi; do
   printf '#!/bin/sh\nexit 0\n' >"$STUBS/$tool"
 done
 printf '#!/bin/sh\necho 4\n' >"$STUBS/nproc"
 printf '#!/bin/sh\ncat >/dev/null\n' >"$STUBS/tar"
 # shellcheck disable=SC2016 # the stub expands its own arguments
 printf '#!/bin/sh\nsleep "${FAKE_TIMEOUT_SLEEP:-0}"\n[ -z "${FAKE_TIMEOUT_EXIT:-}" ] || exit "$FAKE_TIMEOUT_EXIT"\nshift 2\nexec "$@"\n' >"$STUBS/timeout"
-printf '#!/bin/sh\n# ascii-harness-shim\n' >"$STUBS/kimi"
 chmod +x "$STUBS"/*
 
 REPO="$TMP_ROOT/repo"
@@ -55,6 +54,7 @@ fixture locale 'echo "ok - $LC_ALL lock=${FM_BUILD_LOCK_BYPASS:-unset}"; [ "$LC_
 # shellcheck disable=SC2016
 fixture fm-nm-test-contract '[ -z "${FM_BUILD_LOCK_BYPASS:-}" ] && echo "ok - no bypass"'
 fixture fm-harness-liveness-drift-live-e2e 'echo "ok - must never run behind a wrapper"'
+fixture fm-quota-wall-banners-live-e2e 'echo "ok - banners read"'
 fm_git_identity test test@example.invalid
 git init -q -b main "$REPO"
 git -C "$REPO" add -A
@@ -80,10 +80,18 @@ expect_code 3 $? "tests that did not fully run exit 3"$'\n'"$out"
 assert_contains "$out" 'not run: tests/gate.test.sh: skip: live: codex absent' "a skipped file is not run"
 assert_contains "$out" 'not run: tests/partial.test.sh: # skip - needs a non-root user' "a skipped case is not run"
 assert_contains "$out" 'not run: tests/partial.test.sh: ok - skipped: tasks-axi unavailable' "a skip reported as ok is not run"
-assert_contains "$out" 'not run: tests/fm-harness-liveness-drift-live-e2e.test.sh: Boat ships its own launcher for kimi' "a wrapped tool is not run"
+assert_contains "$out" 'not run: tests/fm-harness-liveness-drift-live-e2e.test.sh: kimi is a shell launcher here' "a wrapped tool is not run"
 assert_not_contains "$out" 'passed: tests/partial' "a test with a skipped case never counts as passed"
 assert_contains "$out" 'result: 1 passed, 0 failed, 3 not fully run, of 4 tests' "the counts separate passed from not run"
 pass "a skipped, partly skipped or unsupported test says why and never looks green"
+
+out=$(on_boat 600 fm-quota-wall-banners-live-e2e)
+expect_code 3 $? "a wrapped claude exits 3"$'\n'"$out"
+assert_contains "$out" 'not run: tests/fm-quota-wall-banners-live-e2e.test.sh: claude is a shell launcher here' "a wrapped claude is not run"
+printf '#!/usr/bin/env node\n' >"$STUBS/claude"
+out=$(on_boat 600 fm-quota-wall-banners-live-e2e)
+expect_code 0 $? "the vendor's own claude runs the test"$'\n'"$out"
+pass "a test that reads a vendor program runs only when that program is not behind a shell launcher"
 
 out=$(on_boat 600 wordings mentions)
 expect_code 3 $? "every skip wording exits 3"$'\n'"$out"

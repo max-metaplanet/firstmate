@@ -27,9 +27,9 @@ die() {
   exit "$1"
 }
 
-wrapped() {  # <tool>: Boat ships its own launcher instead of the vendor's
+wrapped() {  # <tool>: Boat puts a shell launcher in front of the vendor's program
   local path
-  path=$(command -v "$1") && head -c 200 "$path" | grep -aq ascii-harness-shim
+  path=$(command -v "$1") && head -n 1 "$path" | LC_ALL=C grep -aqE '^#!.*[/ ]sh( |$)'
 }
 
 unsupported_reason() {  # <test>: prints why this machine cannot run it
@@ -42,10 +42,10 @@ unsupported_reason() {  # <test>: prints why this machine cannot run it
       echo "needs git 2.50 or newer, this machine has $(git --version | awk '{print $3}')"
     ;;
   tests/fm-harness-liveness-drift-live-e2e.test.sh)
-    ! wrapped kimi || echo "Boat ships its own launcher for kimi, not the vendor's"
+    ! wrapped kimi || echo 'kimi is a shell launcher here, not the vendor program'
     ;;
-  tests/fm-quota-wall-banners-live-e2e.test.sh | tests/fm-seat-renew-live-e2e.test.sh)
-    ! wrapped codex || echo "Boat ships its own launcher for codex, not the vendor's"
+  tests/fm-quota-wall-banners-live-e2e.test.sh)
+    ! wrapped claude || echo 'claude is a shell launcher here, not the vendor program that holds the banner texts'
     ;;
   esac
 }
