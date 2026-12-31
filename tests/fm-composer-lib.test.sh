@@ -1005,6 +1005,70 @@ test_matrix_grok_titled_bottom_border() {
   pass "matrix: grok's real oversized titled bottom is empty while typed and unproved panes stay safe"
 }
 
+# Equal-width Grok 4.7 bottom captured read-only on 2026-12-31 from idle
+# Herdr second mates telos64-v21, telos64, and core-ci. The three panes shared
+# this composer. The tasks row above it and the shortcuts footer did not
+# decide the verdict: the same box alone was unknown, and blanking only the
+# U+00B7 middle dot in "Grok 4.7 (high) · always-approve" made it empty.
+grok_47_screen() { # <title> <composer-text> <task-glyph>
+  local title=$1 text=$2 glyph=$3
+  local top mid bottom inner_len dashes pad
+  top='  ╭──────────────────────────────────────────────────────────────────────────────────────────────────────────────────╮'
+  inner_len=$(( ${#top} - 4 ))
+  dashes=$(( inner_len - ${#title} - 3 ))
+  [ "$dashes" -ge 1 ] || fail "title does not fit the captured Grok 4.7 width: $title"
+  pad=$(printf '%*s' "$dashes" '')
+  pad=${pad// /─}
+  bottom="  ╰${pad} ${title} ─╯"
+  mid=$(printf '  │ ❯%s%*s│' "$text" "$(( inner_len - 2 - ${#text} ))" '')
+  printf '%s\n' \
+    "   ▾ Tasks 1" \
+    "   ${glyph} Run Re-arm supervision watcher after runtime limit" \
+    '' \
+    "$top" \
+    "$mid" \
+    "$bottom" \
+    '' \
+    '  Shift+Tab:mode  │  Ctrl+.:shortcuts'
+}
+
+test_matrix_grok_47_permission_title() {
+  local screen out effort mode model title
+  screen=$(grok_47_screen 'Grok 4.7 (high) · always-approve' '' '⁙')
+  assert_screen "captured idle grok 4.7 on herdr" empty "$CAPS_STYLED" "$screen"
+  assert_screen "captured idle grok 4.7 on zellij" empty "$CAPS_STYLED_NOID" "$screen"
+  assert_screen "captured idle grok 4.7 on plain backends" empty "$CAPS_PLAIN" "$screen"
+  screen=$(grok_47_screen 'Grok 4.7 (high) · always-approve' '' '⸬')
+  assert_screen "core-ci task glyph stays empty" empty "$CAPS_STYLED" "$screen"
+  screen=$(grok_47_screen 'Grok 4.7 (high) · always-approve' 'deploy the fix' '⁙')
+  assert_screen "grok 4.7 typed text stays pending" pending "$CAPS_STYLED" "$screen"
+  screen=$(grok_47_screen 'Grok 4.7 (high) · always-approve' 'Ctrl+c:cancel' '⁙')
+  assert_screen "grok 4.7 running signature inside the box stays pending" pending "$CAPS_STYLED" "$screen"
+  screen=$(exit_picker_screen)
+  assert_screen "recorded exit dialog stays pending" pending "$CAPS_STYLED" "$screen" 1
+  screen=$(grok_47_screen 'not a grok title · always-approve' '' '⁙')
+  assert_screen "middle dot outside a grok title stays unknown" unknown "$CAPS_STYLED" "$screen"
+  screen=$(grok_47_screen 'Grok 4.7 (high) · always approve' '' '⁙')
+  assert_screen "permission mode with a space stays unknown" unknown "$CAPS_STYLED" "$screen"
+  screen=$(grok_47_screen 'Grok 4.7 (max) · always-approve' '' '⁙')
+  assert_screen "unseen effort stays unknown" unknown "$CAPS_STYLED" "$screen"
+  # Bounded title grammar. A failing case prints the title that broke it.
+  for model in 4.7 4.6 4; do
+    for effort in low medium high xhigh; do
+      for mode in always-approve auto ask plan; do
+        title="Grok ${model} (${effort}) · ${mode}"
+        screen=$(grok_47_screen "$title" '' '⁙')
+        out=$(fm_composer_classify_screen "$CAPS_STYLED" "$screen")
+        [ "$out" = empty ] || fail "idle grok title should be empty, got '$out' for [$title]"
+        screen=$(grok_47_screen "$title" 'deploy the fix' '⁙')
+        out=$(fm_composer_classify_screen "$CAPS_STYLED" "$screen")
+        [ "$out" = pending ] || fail "typed grok title should be pending, got '$out' for [$title]"
+      done
+    done
+  done
+  pass "matrix: grok 4.7's permission-mode title is empty while typed text, a running signature, and a dialog stay unsafe"
+}
+
 test_matrix_claude_titled_top_rule() {
   # A named Claude Code session draws its title into the composer's TOP rule
   # (issues #5601 and #5558; observed on herdr as
@@ -1511,6 +1575,7 @@ test_background_exit_picker_stays_pending_and_blocks_retry
 test_dialog_heading_and_footer_must_be_the_recorded_lines
 test_dialog_note_skips_the_match_when_no_sink_is_set
 test_quoted_exit_picker_text_is_not_a_dialog
+test_matrix_grok_47_permission_title
 # --- The modal composer (claude's optional vim editor mode) -------------------
 #
 # A modal composer has a command mode in which typed characters are editor
