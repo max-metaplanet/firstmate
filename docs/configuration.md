@@ -340,6 +340,17 @@ The primary-authoritative propagation contract, including removal of a mate's lo
 `config/supervision-host` is local to each home and not inherited, because each home's engine and model are its own choice.
 While the home runs the host, main's lease-checked commands also take the per-task lease lock, so a claim by the host's engine cannot race a mutation main already started (`bin/fm-lease-lib.sh`).
 
+## Detached home watcher
+
+`config/detached-home-watcher` is a home-local file, not a symlink, and it is not inherited.
+Its single line is `1` to park this home's long-lived watcher outside the session process group.
+The file absent, or any other contents, keeps today's in-process arm, including every other home.
+The supervision host ignores this file and keeps its own path.
+`bin/fm-claude-stop-autoarm.sh` owns the park, the one-per-home attach, and how a wake is posted while no session process is alive.
+`bin/fm-watch-arm.sh --stop` stops that park and the watcher together, so shutting the home down does not leave the park running.
+Turn the file on only after a test in that home.
+The tracked tree ships with the switch off, and creating the file is an action in the home that wants it.
+
 ## Backlog backend (.tasks.toml / config/backlog-backend)
 
 The tracked `.tasks.toml` pins the default `tasks-axi` markdown backend to `data/backlog.md`, with `done_keep = 10` and an archive at `data/done-archive.md`.
