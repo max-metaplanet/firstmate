@@ -1038,6 +1038,16 @@ test_matrix_grok_47_permission_title() {
   assert_screen "captured idle grok 4.7 on herdr" empty "$CAPS_STYLED" "$screen"
   assert_screen "captured idle grok 4.7 on zellij" empty "$CAPS_STYLED_NOID" "$screen"
   assert_screen "captured idle grok 4.7 on plain backends" empty "$CAPS_PLAIN" "$screen"
+  # assert_screen's LC_ALL=C covers only the call. $'\uXXXX' is expanded from
+  # the locale of the shell that sourced the library, so the idle screen is
+  # classified again by a shell that was itself started with LC_ALL=C.
+  out=$(LC_ALL=C bash --noprofile --norc -c '. "$1"; fm_composer_classify_screen "$2" "$3"' \
+    bash "$ROOT/bin/fm-composer-lib.sh" "$CAPS_STYLED" "$screen")
+  [ "$out" = empty ] || fail "captured idle grok 4.7 sourced under LC_ALL=C: expected empty, got '$out'"
+  out=$(LC_ALL=C bash --noprofile --norc -c '. "$1"; fm_composer_classify_screen "$2" "$3"' \
+    bash "$ROOT/bin/fm-composer-lib.sh" "$CAPS_STYLED" \
+    "$(grok_47_screen 'Grok 4.7 (high) · always-approve' 'deploy the fix' '⁙')")
+  [ "$out" = pending ] || fail "typed grok 4.7 sourced under LC_ALL=C: expected pending, got '$out'"
   screen=$(grok_47_screen 'Grok 4.7 (high) · always-approve' '' '⸬')
   assert_screen "core-ci task glyph stays empty" empty "$CAPS_STYLED" "$screen"
   screen=$(grok_47_screen 'Grok 4.7 (high) · always-approve' 'deploy the fix' '⁙')

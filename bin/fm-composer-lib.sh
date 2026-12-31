@@ -1138,7 +1138,9 @@ _fm_composer_grok_title_ok() {  # <title>
 # inner (corners already stripped) still starts and ends with the family's own
 # rule glyph, so the title is embedded IN the rule rather than replacing it.
 _fm_composer_titled_bottom_ok() {  # <family> <bottom-inner> <top-spaces>
-  local family=$1 inner=$2 expected=$3 dash spaces title dot=$'\u00b7' residue width_spaces overhang
+  # $'\u00b7' is the six characters \u00B7 when LC_ALL=C, so the strip uses the
+  # middle dot's UTF-8 bytes. A literal in this file is the same two bytes.
+  local family=$1 inner=$2 expected=$3 dash spaces title dot=$'\xc2\xb7' residue width_spaces overhang
   fm_composer_normalize_trim_var inner
   case "$family" in
     rounded|light) dash='─' ;;
