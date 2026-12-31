@@ -54,7 +54,8 @@
 #                older claude). The bottom border may carry a TITLE (grok
 #                writes its model name there); a titled bottom border that
 #                still starts and ends with the family's rule glyph is
-#                tolerated, including Grok 1.0.5's three-column title overhang.
+#                tolerated, including Grok 1.0.5's three-column title overhang
+#                and Grok 4.7's equal-width "Grok <model> (<effort>) · <mode>" title.
 #   bare       - an agent prompt glyph row with no border at all (claude `❯`,
 #                codex `›`, muse `⟩`, cursor `→`). The agent glyph is itself the container
 #                proof; a bare SHELL glyph (`>` `$` `%` `#`) never is.
@@ -599,9 +600,11 @@ FM_COMPOSER_PI_MAX_LINES=${FM_COMPOSER_PI_MAX_LINES:-8}
 
 # Column overhang of Grok 1.0.5's titled bottom border over its aligned top
 # and content rows, captured live in issue #3436's 2026-09-14 idle repro
-# (see docs/verification/runtime-backends.md). Not re-verified against a live
-# Grok install since; may need to change if a future Grok release renders a
-# different overhang or scales it with title/model-name length.
+# (see docs/verification/runtime-backends.md). A wide Grok 4.7 pane captured
+# on 2026-12-31 kept the bottom the same width as the top and put the
+# permission mode after a U+00B7 middle dot. Only this exact overhang is
+# still accepted when the bottom is wider. A different overhang stays
+# ambiguous.
 FM_COMPOSER_GROK_TITLE_OVERHANG=3
 
 # 0 when <content> is exactly one glyph drawn from <glyph-list>.
@@ -1103,11 +1106,41 @@ EOF
   fi
 }
 
+# 0 when <title> is Grok's border title. The model is one token. The effort
+# is one this classifier has seen on a real border. A permission mode, when
+# present, is a single token after one U+00B7 middle dot.
+_fm_composer_grok_title_ok() {  # <title>
+  local title=$1 base mode effort model
+  case "$title" in
+    *' · '*)
+      base=${title%%' · '*}
+      mode=${title#*' · '}
+      case "$base" in *' · '*) return 1 ;; esac
+      case "$mode" in ''|*[!A-Za-z0-9_-]*) return 1 ;; esac
+      ;;
+    *) base=$title ;;
+  esac
+  case "$base" in
+    'Grok '*\ \(low\)) effort=low ;;
+    'Grok '*\ \(medium\)) effort=medium ;;
+    'Grok '*\ \(high\)) effort=high ;;
+    'Grok '*\ \(xhigh\)) effort=xhigh ;;
+    *) return 1 ;;
+  esac
+  model=${base#Grok }
+  model=${model%" ($effort)"}
+  [ -n "$model" ] || return 1
+  case "$model" in *[!A-Za-z0-9._-]*) return 1 ;; esac
+  return 0
+}
+
 # 0 when a mismatched bottom border reads as a legitimate TITLE: the trimmed
 # inner (corners already stripped) still starts and ends with the family's own
 # rule glyph, so the title is embedded IN the rule rather than replacing it.
 _fm_composer_titled_bottom_ok() {  # <family> <bottom-inner> <top-spaces>
-  local family=$1 inner=$2 expected=$3 dash spaces title effort model
+  # $'\u00b7' is the six characters \u00B7 when LC_ALL=C, so the strip uses the
+  # middle dot's UTF-8 bytes. A literal in this file is the same two bytes.
+  local family=$1 inner=$2 expected=$3 dash spaces title dot=$'\xc2\xb7' residue width_spaces overhang
   fm_composer_normalize_trim_var inner
   case "$family" in
     rounded|light) dash='─' ;;
@@ -1122,34 +1155,34 @@ _fm_composer_titled_bottom_ok() {  # <family> <bottom-inner> <top-spaces>
   esac
   spaces=${inner//"$dash"/ }
   spaces=$(printf '%s' "$spaces" | LC_ALL=C sed 's/[!-~]/ /g')
-  case "$spaces" in
-    *[![:space:]]*) return 1 ;;
-  esac
-  [ "$spaces" = "$expected" ] && return 0
+  # U+00B7 is the only non-ASCII glyph a proven Grok title contains. Any
+  # other residue means the border is not a rule with an embedded title.
+  residue=${spaces//[[:space:]]/}
+  residue=${residue//"$dot"/}
+  [ -z "$residue" ] || return 1
+  width_spaces=${spaces//"$dot"/ }
+  if [ "$width_spaces" = "$expected" ]; then
+    case "$spaces" in
+      *"$dot"*)
+        title=${inner//"$dash"/}
+        fm_composer_normalize_trim_var title
+        _fm_composer_grok_title_ok "$title" || return 1
+        ;;
+    esac
+    return 0
+  fi
 
   # Grok 1.0.5 renders its real model title FM_COMPOSER_GROK_TITLE_OVERHANG
   # columns wider than the otherwise aligned top and content rows (issue
   # #3436; see the constant's definition for provenance and caveats). Accept
-  # only that exact overhang and only the typed Grok model/effort title
-  # shape. This keeps arbitrary malformed bottoms ambiguous while preserving
-  # the complete-box proof around a genuinely idle or pending Grok composer.
-  local overhang
+  # only that exact overhang and only the typed Grok title shape. This keeps
+  # arbitrary malformed bottoms ambiguous while preserving the complete-box
+  # proof around a genuinely idle or pending Grok composer.
   overhang=$(printf '%*s' "$FM_COMPOSER_GROK_TITLE_OVERHANG" '')
-  [ "$spaces" = "$expected$overhang" ] || return 1
+  [ "$width_spaces" = "$expected$overhang" ] || return 1
   title=${inner//"$dash"/}
   fm_composer_normalize_trim_var title
-  case "$title" in
-    'Grok '*\ \(low\)) effort=low ;;
-    'Grok '*\ \(medium\)) effort=medium ;;
-    'Grok '*\ \(high\)) effort=high ;;
-    'Grok '*\ \(xhigh\)) effort=xhigh ;;
-    *) return 1 ;;
-  esac
-  model=${title#Grok }
-  model=${model%" ($effort)"}
-  [ -n "$model" ] || return 1
-  case "$model" in *[!A-Za-z0-9._-]*) return 1 ;; esac
-  return 0
+  _fm_composer_grok_title_ok "$title"
 }
 
 # fm_composer_row_has_edge: 0 when the trimmed row starts or ends with a
