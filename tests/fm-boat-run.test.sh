@@ -5268,7 +5268,7 @@ print('ok - secret file: Boat refusal does not fall back to Upstash')
 
 p, state, env = case('secret-wrong-mode', {'secret_modes': '775 root\n600 user regular file'})
 r, token = secret_launch(p, env)
-assert r.returncode != 0 and b'wrong mode or owner' in r.stderr, r.stderr
+assert r.returncode != 0 and b'wrong mode, owner or filesystem' in r.stderr, r.stderr
 assert result(p)['cleanup'] == 'deleted'
 empty(state)
 print('ok - secret file: a remote file with the wrong mode is refused and the machine deleted')
