@@ -5054,8 +5054,7 @@ def doppler_bin(p, project='core', config='dev_max', kind='service_token', fail=
         'printf %s "$0" >> "$DOPPLER_LOG"\n'
         'for a in "$@"; do printf " %s" "$a" >> "$DOPPLER_LOG"; done\n'
         'printf "HOME=%s\\nPROJECT=%s\\nCONFIG=%s\\n" "$HOME" "${DOPPLER_PROJECT-unset}" "${DOPPLER_CONFIG-unset}" >> "$DOPPLER_LOG"\n'
-        'printf %s "$DOPPLER_TOKEN" | shasum | cut -d " " -f 1 >> "$DOPPLER_SEEN"\n'
-        'printf "\\n" >> "$DOPPLER_SEEN"\n'
+        'python3 -c \'import hashlib,os,sys; sys.stdout.write(hashlib.sha1(os.environ["DOPPLER_TOKEN"].encode()).hexdigest()+"\\n")\' >> "$DOPPLER_SEEN"\n'
         'test -n "$DOPPLER_TOKEN" || exit 1\n'
         'test -z "$DOPPLER_PROJECT" || exit 1\n'
         + ('sleep 30\n' if hang else '')
@@ -5177,7 +5176,7 @@ print('ok - secret file: a machine whose /dev/shm is not tmpfs is deleted and th
 p, state, env = case('secret-success')
 expected = hashlib.sha256(STANDIN.encode()).hexdigest()
 r, token = secret_launch(p, env, 'test "$FM_SECRET_FILE" = /dev/shm/fm-secret/token && '
-                            'sha256sum "$FM_SECRET_FILE" | cut -d " " -f 1')
+                            'python3 -c \'import hashlib,os; print(hashlib.sha256(open(os.environ["FM_SECRET_FILE"],"rb").read()).hexdigest())\'')
 assert r.returncode == 0 and r.stdout.decode().strip() == expected, (r.stdout, r.stderr)
 evidence = result(p)
 assert evidence['secret_file'] is True and evidence['secret_scope'] == 'core/dev_max', evidence
