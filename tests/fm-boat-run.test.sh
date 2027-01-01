@@ -5045,7 +5045,7 @@ print('ok - confirmed create rejections refund only their reservation and allow 
 
 STANDIN = 'dp.st.standin_FAKE0123456789'
 
-def doppler_bin(p, project='core', config='dev_max', kind='service_token', fail=False, hang=False):
+def doppler_bin(p, project='core', config='boat_proofs', kind='service_token', fail=False, hang=False):
     bindir = p / 'fake-doppler'
     bindir.mkdir(exist_ok=True)
     log = shlex.quote(str(p / 'doppler-log'))
@@ -5136,10 +5136,11 @@ assert not (state / 'calls.jsonl').exists() and (p / 'doppler-seen').read_text()
 print('ok - secret file: a bad token format is refused before doppler or Boat')
 
 for name, project, config, kind in (
-        ('other-project', 'other', 'dev_max', 'service_token'),
+        ('other-project', 'other', 'boat_proofs', 'service_token'),
+        ('core-dev-max', 'core', 'dev_max', 'service_token'),
         ('core-dev', 'core', 'dev', 'service_token'),
         ('core-prd', 'core', 'prd', 'service_token'),
-        ('not-service', 'core', 'dev_max', 'personal')):
+        ('not-service', 'core', 'boat_proofs', 'personal')):
     p, state, env = case('secret-scope-' + name)
     r, token = secret_launch(p, env, project=project, config=config, kind=kind)
     assert r.returncode == 2, (name, r.stderr)
@@ -5181,7 +5182,7 @@ r, token = secret_launch(p, env, 'test "$FM_SECRET_FILE" = /dev/shm/fm-secret/to
                             'python3 -c \'import hashlib,os; print(hashlib.sha256(open(os.environ["FM_SECRET_FILE"],"rb").read()).hexdigest())\'')
 assert r.returncode == 0 and r.stdout.decode().strip() == expected, (r.stdout, r.stderr)
 evidence = result(p)
-assert evidence['secret_file'] is True and evidence['secret_scope'] == 'core/dev_max', evidence
+assert evidence['secret_file'] is True and evidence['secret_scope'] == 'core/boat_proofs', evidence
 assert evidence['secret_path'] == str(token) and evidence['cleanup'] == 'deleted'
 placed = json.loads((state / 'secret-received.json').read_text())
 assert placed['to'] == '/dev/shm/fm-secret' and placed['files'] == ['token']

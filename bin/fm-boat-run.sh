@@ -179,12 +179,12 @@
 # mode exactly 0600, at most 4096 bytes, outside the worktree, holding one
 # Doppler service token (dp.st.<token>) with at most one trailing newline.
 # Before any machine is created, the local doppler CLI must confirm the token
-# is a service token scoped exactly to core/dev_max. The token goes to doppler
+# is a service token scoped exactly to core/boat_proofs. The token goes to doppler
 # only in DOPPLER_TOKEN, against an empty HOME and DOPPLER_CONFIG_DIR.
 # The tool cannot check that the token is read-only or its max age. The person
-# who creates it is responsible for both: it must be a read-only core/dev_max
-# service token with a short max age, created right before use and revoked
-# right after.
+# who creates it is responsible for both: it must be a read-only core/boat_proofs
+# service token, created right before use, living at most 24 hours, and revoked
+# right after the day's last run.
 # On the machine the token is written to a tmpfs at /dev/shm/fm-secret/token
 # (mode 0600, directory 0700) over boat push, and removed before the machine is
 # deleted. /dev/shm must be a tmpfs or the machine is deleted and the run fails.
@@ -192,17 +192,25 @@
 # a lease, and never snapshotted or stopped for resume. --secret-file with
 # --reuse-only, or any path that keeps, leases, reuses, stops or snapshots a
 # machine, is refused.
+# The token must come from core/boat_proofs, a top-level Doppler environment
+# that holds only the names the approved proof jobs read, each with a line
+# saying which job needs it, mostly as references to core/dev_max.
+# Never in it: SUPABASE_ACCESS_TOKEN, VERCEL_TOKEN, DEPOT_TOKEN, any GitHub or
+# Doppler token, any database address that connects as postgres (DEV_DB_URL),
+# or anything from production.
+# What the token can really do: the core-dev service key reads and writes
+# everything on that test database, including real files still there. So a job
+# touches only rows it created itself, downloads no support file, and prints
+# no value.
 # The job should load only the named secrets it needs, and the child must not
 # inherit DOPPLER_TOKEN:
 #   DOPPLER_TOKEN="$(cat "$FM_SECRET_FILE")" doppler run --only-secrets NAME_A,NAME_B -- env -u DOPPLER_TOKEN <command>
-# It must NEVER load SUPABASE_ACCESS_TOKEN. core/dev_max inherits values from
-# core/dev, and that token works on all test projects.
 # Only the exact value is scrubbed from output. Encoded forms of it, such as
 # base64, are not scrubbed.
 # A SIGKILL of this process can leave $TMPDIR/fmb-secret.*/token (mode 0600)
 # on this machine, and can leave the remote machine until reap runs or the
 # Boat TTL (timeout+900 seconds) expires. SIGINT, SIGTERM and SIGHUP delete it.
-# result.json records secret_file=true and secret_scope=core/dev_max, never the
+# result.json records secret_file=true and secret_scope=core/boat_proofs, never the
 # value. The local path may appear. Without --secret-file nothing changes.
 # Narrow source exceptions: .npmrc, .claude/settings.json,
 # .claude/settings.local.json, .claude/settings.example.json,

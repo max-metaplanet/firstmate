@@ -75,7 +75,7 @@ MACHINE_TYPES = ('default', 'large', 'xlarge')
 REMOTE_ROOT = '/home/user/fm-job'
 LEASE_IDLE = 1500
 LEASE_LIFETIME = 7200
-SECRET_SCOPE = ('core', 'dev_max')
+SECRET_SCOPE = ('core', 'boat_proofs')
 SECRET_TOKEN = re.compile(r'^dp\.st\.[A-Za-z0-9._-]+$')
 SECRET_REMOTE = '/dev/shm/fm-secret'
 SECRET_BYTES = 4096
@@ -948,7 +948,7 @@ def secret_in_source(archive, value):
 
 
 def doppler_scope(token):
-    """Confirm the token is a read-only core/dev_max service token.
+    """Confirm the token is a read-only core/boat_proofs service token.
 
     The token travels only in DOPPLER_TOKEN. HOME and DOPPLER_CONFIG_DIR point
     at a fresh empty directory so no local login or config applies.
@@ -961,7 +961,7 @@ def doppler_scope(token):
         project = doppler(env, ['secrets', 'get', 'DOPPLER_PROJECT', 'DOPPLER_CONFIG', '--plain'])
         lines = project.splitlines()
         if lines != list(SECRET_SCOPE):
-            raise Failure('--secret-file token is not scoped to core/dev_max', 2)
+            raise Failure('--secret-file token is not scoped to core/boat_proofs', 2)
         identity = doppler(env, ['me', '--json'])
         try:
             document = json.loads(identity)
