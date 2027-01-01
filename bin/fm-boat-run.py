@@ -924,7 +924,7 @@ def scrubbed_streams(payload, secret=None):
                     streams[stream].extend(value.encode())
             streamed = True
     if not streamed:
-        return redact_bytes(payload, secret)
+        return b'[unreadable]\n'
     return b''.join(redact_bytes(streams[name], secret) for name in ('stdout', 'stderr'))
 
 
@@ -1037,15 +1037,15 @@ def doppler(env, argv):
         reply = subprocess.run(['doppler', *argv], env=env, stdin=subprocess.DEVNULL,
                                capture_output=True, timeout=doppler_timeout())
     except subprocess.TimeoutExpired as exc:
-        raise Failure('doppler scope check timed out', 69) from exc
+        raise Failure('doppler scope check timed out', 70) from exc
     except OSError as exc:
-        raise Failure('doppler scope check failed', 69) from exc
+        raise Failure('doppler scope check failed', 70) from exc
     if reply.returncode:
-        raise Failure('doppler scope check failed', 69)
+        raise Failure('doppler scope check failed', 70)
     try:
         return reply.stdout.decode('utf-8')
     except UnicodeDecodeError as exc:
-        raise Failure('doppler scope check failed', 69) from exc
+        raise Failure('doppler scope check failed', 70) from exc
 
 
 def secret_mount_ok(boat, vm):
@@ -1315,6 +1315,8 @@ def release_upload(output, claim, recorded):
         else:
             record['keep'] = True
             record.setdefault('reason', 'snapshot-unknown')
+            if JOB_SECRET:
+                record['secret'] = True
             rewrite_claim(handle, record)
     finally:
         handle.close()
@@ -1720,7 +1722,7 @@ def sweep_upload(output, claim_id, salvaged):
                 record, claimed = None, claim_id
             if claimed != claim_id:
                 return 'gone'
-            if record is not None and record.get('keep') is False:
+            if record is not None and (record.get('keep') is False or record.get('secret')):
                 discard_upload(fds)
                 return 'gone'
             if not expired:
@@ -3571,6 +3573,8 @@ def run(args, boats):
     if args.secret_file:
         if args.reuse_only:
             raise Failure('--secret-file cannot reuse, keep or snapshot a machine', 2)
+        if args.history_depth is not None or args.history_input:
+            raise Failure('--secret-file cannot upload git history', 2)
         secret = read_secret_file(args.secret_file, root)
         JOB_SECRET = secret
     output = Path(args.output).resolve()

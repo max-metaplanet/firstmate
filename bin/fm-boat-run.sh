@@ -214,8 +214,9 @@
 # as a zip, a trace or a .gz, so a job must never print, log or archive those
 # values. Encoded forms of the token, such as base64, are not scrubbed.
 # A SIGKILL of this process can leave $TMPDIR/fmb-secret.*/token (mode 0600)
-# on this machine, and can leave the remote machine until reap runs or the
-# Boat TTL (timeout+900 seconds) expires. SIGINT, SIGTERM and SIGHUP delete it.
+# and, during an artifact download, $TMPDIR/fmb-artifacts.* (mode 0700) on this
+# machine, and can leave the remote machine until reap runs or the Boat TTL
+# (timeout+900 seconds) expires. SIGINT, SIGTERM and SIGHUP delete it.
 # result.json records secret_file=true and secret_scope=core/boat_proofs, never the
 # value. The local path may appear. Without --secret-file nothing changes.
 # Narrow source exceptions: .npmrc, .claude/settings.json,
@@ -449,8 +450,10 @@
 # Adapter failures: 2 invalid input, 69 remote unavailable before execution,
 # 73 upload gate unavailable or upload slot wait exhausted,
 # 75 capacity/start budget exhausted, 74 transfer/transport/result failure,
-# 70 cleanup unconfirmed, 128+signal interruption. Local fallback is safe ONLY
-# when result.json kind is unavailable; remote commands can also exit 69/75.
+# 70 cleanup unconfirmed, 128+signal interruption. A doppler scope-check failure
+# exits 70 with kind=invalid and is not a reason to fall back to a local run.
+# Local fallback is safe ONLY when result.json kind is unavailable; remote
+# commands can also exit 69/75.
 # Upload slots: building source.tar.gz and each upload attempt hold one slot
 # of the upload gate heavy-run uses (mp-ai tools/heavy-run/lib/gate.js), so
 # direct runs and heavy-run jobs together never exceed the limit. A run waits

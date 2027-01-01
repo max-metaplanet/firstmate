@@ -5070,7 +5070,7 @@ def doppler_bin(p, project='core', config='boat_proofs', kind='service_token', f
         + 'case " $* " in\n'
         + '  *" secrets get "*) printf "%s\\n%s\\n" ' + shlex.quote(project) + ' ' + shlex.quote(config) + ' ;;\n'
         + '  *" me --json "*) printf \'{"type":"%s"}\\n\' ' + shlex.quote(kind) + ' ;;\n'
-        + '  *" secrets download "*) printf %s ' + shlex.quote(json.dumps({name: '' for name in names})) + ' ;;\n'
+        + '  *" secrets download "*"--no-file "*) printf %s ' + shlex.quote(json.dumps({name: '' for name in names})) + ' ;;\n'
         + '  *) exit 1 ;;\n'
         + 'esac\n')
     script.chmod(0o755)
@@ -5330,6 +5330,27 @@ r, token = secret_launch(p, env, 'echo ' + STANDIN)
 assert r.returncode == 2 and b'appears in the command' in r.stderr, r.stderr
 assert 'new' not in calls(state)
 print('ok - secret file: the value in the command is refused before any Boat call')
+
+p, state, env = case('secret-history')
+r, token = secret_launch(p, env, options=('--history-depth', '1'))
+assert r.returncode == 2 and b'cannot upload git history' in r.stderr, r.stderr
+assert 'new' not in calls(state)
+print('ok - secret file: --secret-file with --history-depth is refused before any Boat call')
+
+p, state, env = case('secret-sweep')
+env.pop('FM_BOAT_TEST_KEEP_ARCHIVE', None)
+r, token = secret_launch(p, env, 'echo ok')
+assert r.returncode == 0, r.stderr
+[index] = claims(state)
+record = json.loads(index.read_text())
+claim = Path(record['output']) / 'upload/.fm-boat-claim'
+claim.write_text(json.dumps(dict(id=record['id'], keep=True, secret=True, reason='snapshot-unknown')))
+archive = claim.parent / 'source.tar.gz'
+archive.write_bytes(b'not a real archive')
+age(state)
+assert reap(env).returncode == 0
+assert not archive.exists() and not (state / 'salvaged').exists()
+print('ok - secret file: a sweep deletes a secret archive instead of salvaging it')
 
 p, state, env = case('secret-in-source')
 (p / 'work/tracked.txt').write_text(STANDIN + '\n')
