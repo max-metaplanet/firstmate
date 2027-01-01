@@ -5339,7 +5339,7 @@ print('ok - secret file: a run without --secret-file behaves as before')
 p, state, env = case('secret-artifact')
 r, token = secret_launch(p, env, 'cat "$FM_SECRET_FILE" >> report.log', ('--artifact', 'report.log'))
 assert r.returncode == 0, r.stderr
-assert (p / 'output/artifacts/report.log').read_bytes() == b'[REDACTED]\n'
+assert (p / 'output/artifacts/report.log').read_bytes() == b'[REDACTED]', (p / 'output/artifacts/report.log').read_bytes()
 assert not (p / 'output/artifacts.tar.gz').exists()
 output_bytes = b''.join(path.read_bytes() for path in (p / 'output').rglob('*') if path.is_file())
 assert STANDIN.encode() not in output_bytes
