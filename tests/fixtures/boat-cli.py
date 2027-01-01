@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -75,6 +76,7 @@ with (root / 'fake.lock').open('a') as handle:
                 os.killpg(int(pidfile.read_text()), signal.SIGKILL)
             except ProcessLookupError:
                 pass
+        shutil.rmtree(root / args[1] / 'dev', ignore_errors=True)
         state = [vm for vm in state if vm['id'] != args[1]]
         state_path.write_text(json.dumps(state))
         print(json.dumps({'id': 'bdop_fixture', 'status': 'completed'}))
@@ -150,15 +152,27 @@ if command == 'exec':
         log.write(json.dumps(args) + '\n')
     remote = root / args[1] / 'fm-job'
     remote.parent.mkdir(parents=True, exist_ok=True)
-    argv = [a.replace('/home/user/fm-job', str(remote)) for a in args[args.index('--') + 1:]]
-    secret_file = root / args[1] / 'dev/shm/fm-secret/token'
-    if secret_file.is_file():
-        argv = [a.replace('/dev/shm/fm-secret/token', str(secret_file)) for a in argv]
+    secret_root = root / args[1] / 'dev/shm'
+    argv = [a.replace('/home/user/fm-job', str(remote)).replace('/dev/shm', str(secret_root))
+            for a in args[args.index('--') + 1:]]
     if fixture.get('prepare_failed') and 'prepare' in argv:
         print(json.dumps({'exitCode': 1, 'stdout': '', 'stderr': 'reset unavailable'}))
         sys.exit(0)
+    if len(argv) == 3 and argv[:2] == ['bash', '-c'] and argv[2].startswith('install -d -m 700 '):
+        target = Path(argv[2].split()[-1])
+        target.mkdir(parents=True, exist_ok=True)
+        target.chmod(0o700)
+        print(json.dumps({'exitCode': 0, 'stdout': '', 'stderr': ''}))
+        sys.exit(0)
     if len(argv) == 3 and argv[:2] == ['bash', '-c'] and 'stat -c' in argv[2] and 'fm-secret' in argv[2]:
-        modes = fixture.get('secret_modes', '700 user\n600 user regular file\n')
+        if 'secret_modes' in fixture:
+            modes = fixture['secret_modes']
+        else:
+            directory = secret_root / 'fm-secret'
+            token_file = directory / 'token'
+            owner_name = 'user'
+            modes = (f'{stat.S_IMODE(directory.stat().st_mode):03o} {owner_name}\n'
+                     f'{stat.S_IMODE(token_file.stat().st_mode):03o} {owner_name} regular file\n')
         print(json.dumps({'exitCode': 0, 'stdout': modes, 'stderr': ''}))
         sys.exit(0)
     if len(argv) == 3 and argv[:2] == ['bash', '-c'] and 'FSTYPE /dev/shm' in argv[2]:
