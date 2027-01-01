@@ -82,6 +82,20 @@ with (root / 'fake.lock').open('a') as handle:
         if fixture.get('deletion_forbidden'):
             sys.exit(1)
         print(json.dumps({'id': args[2], 'status': 'completed'}))
+    elif command == 'push' and '--to' in args:
+        # A file push to an explicit destination, used for the secret file.
+        if fixture.get('secret_push_failed'):
+            sys.exit(1)
+        destination = args[args.index('--to') + 1]
+        vm = args[1]
+        source = Path(args[2])
+        placed = root / vm / destination.lstrip('/')
+        if placed.exists():
+            shutil.rmtree(placed)
+        shutil.copytree(source, placed)
+        contents = {p.name: p.read_text() for p in source.iterdir() if p.is_file()}
+        (root / 'secret-received.json').write_text(json.dumps(
+            {'vm': vm, 'to': destination, 'files': sorted(contents), 'contents': contents}))
     elif command == 'push' or (command == 'scp' and not args[1].startswith('bx_')):
         if command == 'push' and fixture.get('directory_push_refused'):
             sys.exit(1)
@@ -131,11 +145,20 @@ with (root / 'fake.lock').open('a') as handle:
         raise RuntimeError('unexpected Boat call')
 
 if command == 'exec':
+    with (root / 'exec-calls.jsonl').open('a') as log:
+        log.write(json.dumps(args) + '\n')
     remote = root / args[1] / 'fm-job'
     remote.parent.mkdir(parents=True, exist_ok=True)
     argv = [a.replace('/home/user/fm-job', str(remote)) for a in args[args.index('--') + 1:]]
+    secret_file = root / args[1] / 'dev/shm/fm-secret/token'
+    if secret_file.is_file():
+        argv = [a.replace('/dev/shm/fm-secret/token', str(secret_file)) for a in argv]
     if fixture.get('prepare_failed') and 'prepare' in argv:
         print(json.dumps({'exitCode': 1, 'stdout': '', 'stderr': 'reset unavailable'}))
+        sys.exit(0)
+    if len(argv) == 3 and argv[:2] == ['bash', '-c'] and 'FSTYPE /dev/shm' in argv[2]:
+        kind = fixture.get('shm_fstype', 'tmpfs')
+        print(json.dumps({'exitCode': 0, 'stdout': kind + '\n', 'stderr': ''}))
         sys.exit(0)
     if len(argv) == 3 and argv[:2] == ['bash', '-c'] and argv[2].startswith('sudo -n fallocate'):
         size = re.search(r'fallocate -l ([1-4])G ', argv[2])

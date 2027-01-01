@@ -6,6 +6,7 @@
 #       [--timeout SECONDS] [--swap-gib 0..4]
 #       [--history-depth N | --history-input FILE]
 #       [--type default|large|xlarge] [--reuse-only] [--boat-account KEY_FILE]
+#       [--secret-file PATH]
 #       [--upload-priority live-fix|push|preflight|other]
 #       -- COMMAND [ARGS...]
 #   FM_HOME=/absolute/home fm-boat-run.sh reap
@@ -169,7 +170,32 @@
 # Does not forward the invoking environment, account environments, credentials,
 # local .git metadata, dependency caches, or conventional secret files.
 # Callers must supply secret-free source, extra inputs, command and artifacts;
-# the general path filter is not a secret scanner. No secrets-in-VM support exists.
+# the general path filter is not a secret scanner.
+# --secret-file PATH is the one exception: one job may receive exactly one
+# Doppler service token, and only as a file. The value is never put in the
+# command line, the uploaded source, any log or output file, or the job record.
+# The job sees only the path, in FM_SECRET_FILE=/dev/shm/fm-secret/token.
+# The file must be a regular file (not a symlink), owned by the current user,
+# mode exactly 0600, at most 4096 bytes, outside the worktree, holding one
+# Doppler service token (dp.st.<token>) with at most one trailing newline.
+# Before any machine is created, the local doppler CLI must confirm the token
+# is a service token scoped exactly to core/dev_max. The token goes to doppler
+# only in DOPPLER_TOKEN, against an empty HOME and DOPPLER_CONFIG_DIR.
+# The token must be a read-only core/dev_max service token with a short max
+# age, created right before use and revoked right after.
+# On the machine the token is written to a tmpfs at /dev/shm/fm-secret/token
+# (mode 0600, directory 0700) over boat push, and removed before the machine is
+# deleted. /dev/shm must be a tmpfs or the machine is deleted and the run fails.
+# The machine is always deleted afterwards: it is never kept, never returned to
+# a lease, and never snapshotted or stopped for resume. --secret-file with
+# --reuse-only, or any path that keeps, leases, reuses, stops or snapshots a
+# machine, is refused.
+# The job should load only the named secrets it needs:
+#   DOPPLER_TOKEN="$(cat "$FM_SECRET_FILE")" doppler run --only-secrets NAME_A,NAME_B -- <command>
+# It must NEVER load SUPABASE_ACCESS_TOKEN. core/dev_max inherits values from
+# core/dev, and that token works on all test projects.
+# result.json records secret_file=true and secret_scope=core/dev_max, never the
+# value. The local path may appear. Without --secret-file nothing changes.
 # Narrow source exceptions: .npmrc, .claude/settings.json,
 # .claude/settings.local.json, .claude/settings.example.json,
 # .claude/commands/reimage-dev.md, and exactly
