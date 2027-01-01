@@ -895,7 +895,7 @@ def scrubbed_streams(payload, secret=None):
     A value split across frames is whole only once the frames of one stream are
     joined. A line that is not a JSON object is replaced by a fixed marker, so a
     bad line never forces the raw payload, and the value inside it, to be written.
-    A reply with no stream frame at all is scrubbed as itself.
+    A reply with no stream frame at all becomes the marker [unreadable].
     """
     secret = JOB_SECRET if secret is None else secret
     if not secret or not payload:
@@ -1134,7 +1134,7 @@ def claim_upload(state, upload):
     handle = os.fdopen(os.open(upload / UPLOAD_CLAIM,
                                os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), 'r+')
     fcntl.flock(handle, fcntl.LOCK_EX)
-    record = dict(id=claim_id, keep=None)
+    record = dict(id=claim_id, keep=None, **({'secret': True} if JOB_SECRET else {}))
     rewrite_claim(handle, record)
     index = state / 'uploads' / (claim_id + '.json')
     index.parent.mkdir(exist_ok=True)
@@ -1315,8 +1315,6 @@ def release_upload(output, claim, recorded):
         else:
             record['keep'] = True
             record.setdefault('reason', 'snapshot-unknown')
-            if JOB_SECRET:
-                record['secret'] = True
             rewrite_claim(handle, record)
     finally:
         handle.close()

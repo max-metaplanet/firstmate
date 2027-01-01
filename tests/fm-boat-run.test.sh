@@ -5331,26 +5331,37 @@ assert r.returncode == 2 and b'appears in the command' in r.stderr, r.stderr
 assert 'new' not in calls(state)
 print('ok - secret file: the value in the command is refused before any Boat call')
 
-p, state, env = case('secret-history')
-r, token = secret_launch(p, env, options=('--history-depth', '1'))
-assert r.returncode == 2 and b'cannot upload git history' in r.stderr, r.stderr
-assert 'new' not in calls(state)
-print('ok - secret file: --secret-file with --history-depth is refused before any Boat call')
+for name, option in (('secret-history-depth', ('--history-depth', '1')),
+                      ('secret-history-input', ('--history-input', 'missing.json'))):
+    p, state, env = case(name)
+    r, token = secret_launch(p, env, options=option)
+    assert r.returncode == 2 and b'cannot upload git history' in r.stderr, (name, r.stderr)
+    assert 'new' not in calls(state)
+print('ok - secret file: --secret-file with history is refused before any Boat call')
 
 p, state, env = case('secret-sweep')
 env.pop('FM_BOAT_TEST_KEEP_ARCHIVE', None)
-r, token = secret_launch(p, env, 'echo ok')
-assert r.returncode == 0, r.stderr
+token = secret_file(p)
+child = launch(p, secret_env(p, env), 'sleep 30', ('--secret-file', str(token)), wait=False)
+deadline = time.monotonic() + 20
+while time.monotonic() < deadline:
+    if (state / 'exec-calls.jsonl').exists() and 'sleep 30' in (state / 'exec-calls.jsonl').read_text():
+        break
+    time.sleep(0.05)
+else:
+    raise AssertionError(child.communicate())
 [index] = claims(state)
-record = json.loads(index.read_text())
-claim = Path(record['output']) / 'upload/.fm-boat-claim'
-claim.write_text(json.dumps(dict(id=record['id'], keep=True, secret=True, reason='snapshot-unknown')))
+claim = Path(json.loads(index.read_text())['output']) / 'upload/.fm-boat-claim'
+record = json.loads(claim.read_text())
+assert record.get('secret') is True and record.get('keep') is not None, record
+child.send_signal(signal.SIGKILL)
+child.wait(timeout=20)
 archive = claim.parent / 'source.tar.gz'
 archive.write_bytes(b'not a real archive')
 age(state)
 assert reap(env).returncode == 0
 assert not archive.exists() and not (state / 'salvaged').exists()
-print('ok - secret file: a sweep deletes a secret archive instead of salvaging it')
+print('ok - secret file: a claim is marked secret before the job ends, and a sweep deletes its archive')
 
 p, state, env = case('secret-in-source')
 (p / 'work/tracked.txt').write_text(STANDIN + '\n')
