@@ -5055,7 +5055,7 @@ def doppler_bin(p, project='core', config='boat_proofs', kind='service_token', f
         '#!/bin/sh\n'
         'printf %s "$0" >> ' + log + '\n'
         'for a in "$@"; do printf " %s" "$a" >> ' + log + '; done\n'
-        'printf "HOME=%s\\nPROJECT=%s\\nCONFIG=%s\\n" "$HOME" "${DOPPLER_PROJECT-unset}" "${DOPPLER_CONFIG-unset}" >> ' + log + '\n'
+        'printf "\\nHOME=%s\\nPROJECT=%s\\nCONFIG=%s\\n" "$HOME" "${DOPPLER_PROJECT-unset}" "${DOPPLER_CONFIG-unset}" >> ' + log + '\n'
         'python3 -c \'import hashlib,os,sys; sys.stdout.write(hashlib.sha1(os.environ["DOPPLER_TOKEN"].encode()).hexdigest()+"\\n")\' >> ' + seen + '\n'
         'test -n "$DOPPLER_TOKEN" || exit 1\n'
         'test -z "$DOPPLER_PROJECT" || exit 1\n'
@@ -5312,7 +5312,7 @@ r, token = secret_launch(p, env)
 assert r.returncode == 0, r.stderr
 logged = (p / 'doppler-log').read_text().splitlines()
 homes = [line.removeprefix('HOME=') for line in logged if line.startswith('HOME=')]
-assert homes and all(home != env['HOME'] and not os.path.isdir(home) for home in homes)
+assert homes and all(home != env['HOME'] and not os.path.isdir(home) for home in homes), logged
 assert any(line == 'PROJECT=unset' for line in logged) and any(line == 'CONFIG=unset' for line in logged)
 assert 'PROJECT=must-not-leak' not in logged and not any(line.startswith('CONFIG=dev') for line in logged)
 print('ok - secret file: doppler runs with an isolated HOME and no inherited DOPPLER_PROJECT')
