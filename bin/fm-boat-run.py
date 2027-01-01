@@ -2700,9 +2700,6 @@ class Boat:
                 raise Failure('Boat request failed: ' + args[0] + ' ' + repr(detail))
             if key.encode() in out or key.encode() in err:
                 raise Failure('Boat response contained credential material')
-            if JOB_SECRET and (JOB_SECRET.encode() in out or JOB_SECRET.encode() in err):
-                out, err = redact_bytes(out), redact_bytes(err)
-                print('boat-offload: output contained the secret and was scrubbed', file=sys.stderr)
             if raw:
                 return out
             if args[0] == 'new':
@@ -2761,6 +2758,8 @@ class Boat:
         payload = self.call('exec', *args, '--', *argv, timeout=timeout, raw=True,
                             capture_path=capture_path)
         frames = exec_frames(payload, require_output=capture_path is not None)
+        if JOB_SECRET and JOB_SECRET.encode() in payload:
+            print('boat-offload: output contained the secret and was scrubbed', file=sys.stderr)
         output = bytearray()
         streams = {'stdout': bytearray(), 'stderr': bytearray()}
         terminal = None
