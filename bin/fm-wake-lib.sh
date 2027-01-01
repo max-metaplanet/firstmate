@@ -290,19 +290,63 @@ fm_inactive_reconcile_scan_useful() {  # <home> <marker-age>
   return 1
 }
 
+# fm_poll_seconds_to <output-variable>
+# The one owner of the watcher poll cadence. FM_POLL wins when it is set, as
+# before. Otherwise the home's config/watch-poll (FM_CONFIG_OVERRIDE, else
+# $FM_HOME/config) is used when it holds a whole number from 15 to 120; any
+# other content falls back to 15 with one warning line on stderr per process.
+# A missing file means 15. The file is read with builtins only, because every
+# program start here repeats on each watcher cycle of every home.
+fm_poll_seconds_to() {  # <output-variable>
+  local fm_poll_file fm_poll_value=
+  if [ -n "${FM_POLL-}" ]; then
+    printf -v "$1" '%s' "$FM_POLL"
+    return 0
+  fi
+  if [ -z "${_FM_POLL_RESOLVED:-}" ]; then
+    _FM_POLL_RESOLVED=15
+    if [ -n "${FM_CONFIG_OVERRIDE:-}" ]; then
+      fm_poll_file=$FM_CONFIG_OVERRIDE/watch-poll
+    elif [ -n "${FM_HOME:-}" ]; then
+      fm_poll_file=$FM_HOME/config/watch-poll
+    else
+      fm_poll_file=
+    fi
+    if [ -n "$fm_poll_file" ] && [ -f "$fm_poll_file" ]; then
+      { IFS= read -r fm_poll_value < "$fm_poll_file"; } 2>/dev/null || true
+      fm_poll_value=${fm_poll_value%$'\r'}
+      fm_poll_value=${fm_poll_value#"${fm_poll_value%%[![:space:]]*}"}
+      fm_poll_value=${fm_poll_value%"${fm_poll_value##*[![:space:]]}"}
+      case "$fm_poll_value" in
+        ''|*[!0-9]*|0*) fm_poll_value=bad ;;
+        *) [ "${#fm_poll_value}" -le 3 ] && [ "$fm_poll_value" -ge 15 ] \
+             && [ "$fm_poll_value" -le 120 ] || fm_poll_value=bad ;;
+      esac
+      if [ "$fm_poll_value" = bad ]; then
+        printf 'firstmate: %s must hold a whole number from 15 to 120; using 15\n' \
+          "$fm_poll_file" >&2
+      else
+        _FM_POLL_RESOLVED=$fm_poll_value
+      fi
+    fi
+  fi
+  printf -v "$1" '%s' "$_FM_POLL_RESOLVED"
+}
+
 # fm_poll_derived_grace [poll-seconds]
 # Default guard-grace derivation: max(300, poll + 60). A watcher touches its
 # liveness beacon once per poll cycle, so a fixed 300s grace stops correctly
 # bounding staleness once the poll cadence reaches or exceeds it; growing the
 # default with the cadence while keeping the historical 300s floor for the
 # common short-poll case fixes that without a caller-specific constant.
-# Defaults to $FM_POLL (fm-watch.sh's own poll env var) when no argument is
-# given, so a caller with no independent notion of the poll cadence still
+# Defaults to the resolved poll cadence (fm_poll_seconds_to) when no argument
+# is given, so a caller with no independent notion of the poll cadence still
 # derives the same default fm-watch.sh itself would use.
 # docs/turnend-guard.md "Guard grace and the poll cadence" is the single owner
 # of the rationale; every FM_GUARD_GRACE default should derive from this.
 fm_poll_derived_grace_to() {  # <output-variable> [poll]
-  local fm_grace_poll=${2:-${FM_POLL:-15}} fm_grace_derived
+  local fm_grace_poll=${2:-} fm_grace_derived
+  [ -n "$fm_grace_poll" ] || fm_poll_seconds_to fm_grace_poll
   case "$fm_grace_poll" in ''|*[!0-9]*) fm_grace_poll=15 ;; esac
   fm_grace_derived=$((fm_grace_poll + 60))
   [ "$fm_grace_derived" -ge 300 ] || fm_grace_derived=300
@@ -384,7 +428,8 @@ fm_arm_confirm_budget() {
 # stale beacon is a slow cycle; at or past it bin/fm-watch.sh evicts that holder
 # and bin/fm-watch-arm.sh stops following it, so both read this one definition.
 fm_watcher_stall_bound_to() {  # <output-variable> [poll]
-  local fm_stall_poll=${2:-${FM_POLL:-15}} fm_stall_grace
+  local fm_stall_poll=${2:-} fm_stall_grace
+  [ -n "$fm_stall_poll" ] || fm_poll_seconds_to fm_stall_poll
   if [ -n "${FM_WATCHER_STALE_GRACE:-}" ]; then
     fm_stall_grace=$FM_WATCHER_STALE_GRACE
   elif [ -n "${FM_GUARD_GRACE:-}" ]; then

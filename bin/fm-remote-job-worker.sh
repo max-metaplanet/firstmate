@@ -25,8 +25,8 @@
 # The serving loop does not busy-poll an idle queue. After a lane starts or is
 # reaped it rescans every FM_REMOTE_JOB_POLL_SECONDS for four passes, so a home
 # whose lane just finished starts its next job promptly; otherwise it sleeps
-# one second between passes. Work arriving after the four-pass burst may wait
-# for that quiet scan. Newly staged or cancelled work, a lane that died, an
+# FM_REMOTE_JOB_IDLE_WAIT_SECONDS (default one second) between passes. Work
+# arriving after the four-pass burst may wait for that quiet scan. Newly staged or cancelled work, a lane that died, an
 # orphaned claim, or an expired queue deadline can wait that interval plus
 # scan work and scheduling time. A separate heartbeat process refreshes readiness
 # about once per second, including during slow scans and sweeps, only while the
@@ -68,7 +68,13 @@ FM_REMOTE_JOB_SUPERVISOR_MAX_RESTARTS=$(worker_bounded_setting "${FM_REMOTE_JOB_
 FM_REMOTE_JOB_SUPERVISOR_MAX_BACKOFF_SECONDS=$(worker_bounded_setting "${FM_REMOTE_JOB_SUPERVISOR_MAX_BACKOFF_SECONDS:-}" 5)
 FM_REMOTE_JOB_SUPERVISOR_HEALTHY_SECONDS=$(worker_bounded_setting "${FM_REMOTE_JOB_SUPERVISOR_HEALTHY_SECONDS:-}" 10)
 WORKER_FAST_PASSES=4
-WORKER_IDLE_WAIT_SECONDS=1
+# FM_REMOTE_JOB_IDLE_WAIT_SECONDS: pause between quiet queue passes, 1 to 60,
+# default 1. A longer pause cuts the program starts of an idle worker; newly
+# staged work then waits up to that long plus scan time before it is claimed.
+case "${FM_REMOTE_JOB_IDLE_WAIT_SECONDS:-}" in
+  [1-9]|[1-5][0-9]|60) WORKER_IDLE_WAIT_SECONDS=$FM_REMOTE_JOB_IDLE_WAIT_SECONDS ;;
+  *) WORKER_IDLE_WAIT_SECONDS=1 ;;
+esac
 WORKER_SWEEP_SECONDS=60
 
 SCRIPT_DIR=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)
