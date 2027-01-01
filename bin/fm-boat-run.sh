@@ -195,13 +195,17 @@
 # The token must come from core/boat_proofs, a top-level Doppler environment
 # that holds only the names the approved proof jobs read, each with a line
 # saying which job needs it, mostly as references to core/dev_max.
+# It also holds two dev Connect values, the Connect internal secret and the
+# preview-protection bypass. core stg holds the same two values, so a leak
+# reaches what staging uses too, not only dev. If the token leaks, those two
+# values are rotated in dev, dev_max and stg, and the token is revoked.
 # Never in it: SUPABASE_ACCESS_TOKEN, VERCEL_TOKEN, DEPOT_TOKEN, any GitHub or
 # Doppler token, any database address that connects as postgres (DEV_DB_URL),
 # or anything from production.
 # What the token can really do: the core-dev service key reads and writes
 # everything on that test database, including real files still there. So a job
 # touches only rows it created itself, downloads no support file, and prints
-# no value.
+# no value. Jobs make and revoke only their own throwaway partner keys.
 # The job should load only the named secrets it needs, and the child must not
 # inherit DOPPLER_TOKEN:
 #   DOPPLER_TOKEN="$(cat "$FM_SECRET_FILE")" doppler run --only-secrets NAME_A,NAME_B -- env -u DOPPLER_TOKEN <command>
