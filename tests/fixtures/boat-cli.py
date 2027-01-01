@@ -175,7 +175,8 @@ if command == 'exec':
                      f'{stat.S_IMODE(token_file.stat().st_mode):03o} {owner_name} regular file\n')
         print(json.dumps({'exitCode': 0, 'stdout': modes, 'stderr': ''}))
         sys.exit(0)
-    if len(argv) == 3 and argv[:2] == ['bash', '-c'] and 'FSTYPE /dev/shm' in argv[2]:
+    if (len(argv) == 3 and argv[:2] == ['bash', '-c']
+            and 'FSTYPE ' in argv[2] and str(secret_root) in argv[2]):
         kind = fixture.get('shm_fstype', 'tmpfs')
         print(json.dumps({'exitCode': 0, 'stdout': kind + '\n', 'stderr': ''}))
         sys.exit(0)
