@@ -5252,7 +5252,7 @@ assert b'[REDACTED]' in r.stderr and STANDIN.encode() not in r.stdout + r.stderr
 assert STANDIN.encode() not in b''.join(path.read_bytes() for path in (p / 'output').rglob('*') if path.is_file())
 print('ok - secret file: a second account still scrubs the value from stderr and logs')
 
-p, state, env = case('secret-no-upstash')
+p, state, env = case('secret-no-fallback')
 key = Path(env['HOME']) / '.config/upstash/box-api-key'
 key.parent.mkdir(parents=True)
 key.write_text('upstash_fixture_secret')
@@ -5260,7 +5260,10 @@ key.chmod(0o600)
 (state / 'fixture.json').write_text(json.dumps({'remaining': 0}))
 r, token = secret_launch(p, env)
 assert r.returncode != 0 and b'cannot fall back' in r.stderr, r.stderr
-assert 'upstash' not in json.dumps(result(p))
+recorded_result = result(p)
+assert recorded_result['provider'] == 'boat' and 'boat_unavailable' not in recorded_result, recorded_result
+assert not any(key == 'upstash' or value == 'upstash' for key, value in recorded_result.items())
+assert 'upstash' not in json.dumps(recorded_result)
 print('ok - secret file: Boat refusal does not fall back to Upstash')
 
 p, state, env = case('secret-wrong-mode', {'secret_modes': '775 user\n600 user regular file\n'})
