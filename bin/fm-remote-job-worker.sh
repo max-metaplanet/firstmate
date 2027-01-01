@@ -71,8 +71,10 @@ WORKER_FAST_PASSES=4
 # FM_REMOTE_JOB_IDLE_WAIT_SECONDS: pause between quiet queue passes, 1 to 60,
 # default 1. A longer pause cuts the program starts of an idle worker; newly
 # staged work then waits up to that long plus scan time before it is claimed.
-WORKER_IDLE_WAIT_SECONDS=$(worker_bounded_setting "${FM_REMOTE_JOB_IDLE_WAIT_SECONDS:-}" 1)
-{ [ "$WORKER_IDLE_WAIT_SECONDS" -ge 1 ] && [ "$WORKER_IDLE_WAIT_SECONDS" -le 60 ]; } 2>/dev/null || WORKER_IDLE_WAIT_SECONDS=1
+case "${FM_REMOTE_JOB_IDLE_WAIT_SECONDS:-}" in
+  [1-9]|[1-5][0-9]|60) WORKER_IDLE_WAIT_SECONDS=$FM_REMOTE_JOB_IDLE_WAIT_SECONDS ;;
+  *) WORKER_IDLE_WAIT_SECONDS=1 ;;
+esac
 WORKER_SWEEP_SECONDS=60
 
 SCRIPT_DIR=$(CDPATH='' cd "$(dirname "${BASH_SOURCE[0]}")" && pwd -P)

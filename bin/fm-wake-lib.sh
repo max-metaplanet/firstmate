@@ -313,7 +313,7 @@ fm_poll_seconds_to() {  # <output-variable>
       fm_poll_file=
     fi
     if [ -n "$fm_poll_file" ] && [ -f "$fm_poll_file" ]; then
-      IFS= read -r fm_poll_value < "$fm_poll_file" 2>/dev/null || true
+      { IFS= read -r fm_poll_value < "$fm_poll_file"; } 2>/dev/null || true
       fm_poll_value=${fm_poll_value%$'\r'}
       fm_poll_value=${fm_poll_value#"${fm_poll_value%%[![:space:]]*}"}
       fm_poll_value=${fm_poll_value%"${fm_poll_value##*[![:space:]]}"}

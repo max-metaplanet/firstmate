@@ -73,3 +73,24 @@ direct=$(grep -n 'FM_POLL:-' "$ROOT"/bin/*.sh | grep -v 'FM_POLL_WAIT' || true)
 [ -z "$direct" ] || fail "FM_POLL read outside fm_poll_seconds_to: $direct"
 grep -q '^fm_poll_seconds_to POLL ' "$ROOT/bin/fm-watch.sh" || fail "fm-watch.sh must take POLL from fm_poll_seconds_to"
 pass "fm-watch.sh and every FM_POLL reader go through fm_poll_seconds_to"
+
+h=$(home_with unreadable "60\n"); chmod 000 "$h/config/watch-poll"
+if [ "$(id -u)" != 0 ]; then
+  [ "$(resolve "$h")" = "15 300 900 300 900" ] || fail "unreadable file must mean 15: $(resolve "$h")"
+  env -i PATH="$PATH" HOME="$TMP_ROOT" FM_HOME="$h" FM_ROOT_OVERRIDE="$ROOT" \
+    bash -c '. "$1/bin/fm-wake-lib.sh"; fm_poll_seconds_to a' _ "$ROOT" 2>"$TMP_ROOT/err-perm"
+  [ "$(wc -l < "$TMP_ROOT/err-perm" | tr -d ' ')" = 1 ] && grep -q 'using 15' "$TMP_ROOT/err-perm" \
+    || fail "unreadable file must print exactly the one warning: $(cat "$TMP_ROOT/err-perm")"
+  pass "an unreadable config/watch-poll means 15 with exactly one warning line"
+fi
+chmod 600 "$h/config/watch-poll"
+
+# The worker's idle wait: 1..60 without a leading zero, anything else means 1.
+worker_idle() {
+  FM_REMOTE_JOB_IDLE_WAIT_SECONDS=$1 bash -c "$(sed -n '/^case "\${FM_REMOTE_JOB_IDLE_WAIT_SECONDS:-}" in$/,/^esac$/p' "$ROOT/bin/fm-remote-job-worker.sh")"'
+printf "%s\n" "$WORKER_IDLE_WAIT_SECONDS"'
+}
+for pair in ':1' '1:1' '10:10' '60:60' '61:1' '0:1' '08:1' '010:1' 'abc:1' '-5:1' '5.5:1'; do
+  [ "$(worker_idle "${pair%%:*}")" = "${pair##*:}" ] || fail "idle wait '${pair%%:*}' gave $(worker_idle "${pair%%:*}"), wanted ${pair##*:}"
+done
+pass "the remote job worker's idle wait takes 1 to 60 and falls back to 1 for anything else"
