@@ -5048,13 +5048,15 @@ STANDIN = 'dp.st.standin_FAKE0123456789'
 def doppler_bin(p, project='core', config='dev_max', kind='service_token', fail=False, hang=False):
     bindir = p / 'fake-doppler'
     bindir.mkdir(exist_ok=True)
+    log = shlex.quote(str(p / 'doppler-log'))
+    seen = shlex.quote(str(p / 'doppler-seen'))
     script = bindir / 'doppler'
     script.write_text(
         '#!/bin/sh\n'
-        'printf %s "$0" >> "$DOPPLER_LOG"\n'
-        'for a in "$@"; do printf " %s" "$a" >> "$DOPPLER_LOG"; done\n'
-        'printf "HOME=%s\\nPROJECT=%s\\nCONFIG=%s\\n" "$HOME" "${DOPPLER_PROJECT-unset}" "${DOPPLER_CONFIG-unset}" >> "$DOPPLER_LOG"\n'
-        'python3 -c \'import hashlib,os,sys; sys.stdout.write(hashlib.sha1(os.environ["DOPPLER_TOKEN"].encode()).hexdigest()+"\\n")\' >> "$DOPPLER_SEEN"\n'
+        'printf %s "$0" >> ' + log + '\n'
+        'for a in "$@"; do printf " %s" "$a" >> ' + log + '; done\n'
+        'printf "HOME=%s\\nPROJECT=%s\\nCONFIG=%s\\n" "$HOME" "${DOPPLER_PROJECT-unset}" "${DOPPLER_CONFIG-unset}" >> ' + log + '\n'
+        'python3 -c \'import hashlib,os,sys; sys.stdout.write(hashlib.sha1(os.environ["DOPPLER_TOKEN"].encode()).hexdigest()+"\\n")\' >> ' + seen + '\n'
         'test -n "$DOPPLER_TOKEN" || exit 1\n'
         'test -z "$DOPPLER_PROJECT" || exit 1\n'
         + ('sleep 30\n' if hang else '')
@@ -5081,7 +5083,7 @@ def secret_env(p, env, doppler_seconds='2', **doppler_kwargs):
     tmp = p / 'tmp'
     tmp.mkdir(exist_ok=True)
     return dict(env, PATH=str(doppler_bin(p, **doppler_kwargs)) + os.pathsep + env['PATH'],
-                DOPPLER_LOG=str(log), DOPPLER_SEEN=str(seen), DOPPLER_PROJECT='must-not-leak',
+                DOPPLER_PROJECT='must-not-leak',
                 FM_BOAT_TEST_DOPPLER_SECONDS=doppler_seconds, TMPDIR=str(tmp))
 
 def secret_launch(p, env, command='exit 0', options=(), **doppler_kwargs):
