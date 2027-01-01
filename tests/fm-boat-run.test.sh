@@ -5043,6 +5043,398 @@ for status, expected in ((401, 69), (403, 69), (402, 75), (429, 75)):
     assert [x['operation'] for x in upstash_calls(state)].count('create') == 5
 print('ok - confirmed create rejections refund only their reservation and allow later admission')
 
+STANDIN = 'dp.st.standin_FAKE0123456789'
+
+SECRET_NAME_LIST = ('NEXT_PUBLIC_SUPABASE_URL_CORE', 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY_CORE',
+                    'SUPABASE_SECRET_KEY_CORE', 'CORE_CONNECT_INTERNAL_SECRET',
+                    'CORE_CONNECT_PROTECTION_BYPASS', 'DOPPLER_PROJECT', 'DOPPLER_CONFIG',
+                    'DOPPLER_ENVIRONMENT')
+
+def doppler_bin(p, project='core', config='boat_proofs', kind='service_token', fail=False, hang=False,
+                names=SECRET_NAME_LIST):
+    bindir = p / 'fake-doppler'
+    bindir.mkdir(exist_ok=True)
+    log = shlex.quote(str(p / 'doppler-log'))
+    seen = shlex.quote(str(p / 'doppler-seen'))
+    script = bindir / 'doppler'
+    script.write_text(
+        '#!/bin/sh\n'
+        'printf %s "$0" >> ' + log + '\n'
+        'for a in "$@"; do printf " %s" "$a" >> ' + log + '; done\n'
+        'printf "\\nHOME=%s\\nPROJECT=%s\\nCONFIG=%s\\n" "$HOME" "${DOPPLER_PROJECT-unset}" "${DOPPLER_CONFIG-unset}" >> ' + log + '\n'
+        'python3 -c \'import hashlib,os,sys; sys.stdout.write(hashlib.sha1(os.environ["DOPPLER_TOKEN"].encode()).hexdigest()+"\\n")\' >> ' + seen + '\n'
+        'test -n "$DOPPLER_TOKEN" || exit 1\n'
+        'test -z "$DOPPLER_PROJECT" || exit 1\n'
+        + ('sleep 30\n' if hang else '')
+        + ('exit 1\n' if fail else '')
+        + 'case " $* " in\n'
+        + '  *" secrets get "*) printf "%s\\n%s\\n" ' + shlex.quote(project) + ' ' + shlex.quote(config) + ' ;;\n'
+        + '  *" me --json "*) printf \'{"type":"%s"}\\n\' ' + shlex.quote(kind) + ' ;;\n'
+        + '  *" secrets download "*"--no-file "*) printf %s ' + shlex.quote(json.dumps({name: '' for name in names})) + ' ;;\n'
+        + '  *) exit 1 ;;\n'
+        + 'esac\n')
+    script.chmod(0o755)
+    return bindir
+
+def secret_file(p, value=STANDIN, mode=0o600, name='token'):
+    path = p / name
+    path.write_text(value + '\n')
+    path.chmod(mode)
+    return path
+
+def secret_env(p, env, doppler_seconds='2', **doppler_kwargs):
+    seen = p / 'doppler-seen'
+    seen.write_text('')
+    log = p / 'doppler-log'
+    log.write_text('')
+    tmp = p / 'tmp'
+    tmp.mkdir(exist_ok=True)
+    return dict(env, PATH=str(doppler_bin(p, **doppler_kwargs)) + os.pathsep + env['PATH'],
+                DOPPLER_PROJECT='must-not-leak',
+                FM_BOAT_TEST_DOPPLER_SECONDS=doppler_seconds, TMPDIR=str(tmp))
+
+def secret_launch(p, env, command='exit 0', options=(), **doppler_kwargs):
+    token = secret_file(p)
+    return launch(p, secret_env(p, env, **doppler_kwargs), command,
+                  ('--secret-file', str(token), *options)), token
+
+def recorded(state):
+    text = (state / 'calls.jsonl').read_text() if (state / 'calls.jsonl').exists() else ''
+    text += (state / 'exec-calls.jsonl').read_text() if (state / 'exec-calls.jsonl').exists() else ''
+    return text
+
+def no_secret_leftover(p):
+    assert not list((p / 'tmp').glob('fmb-secret.*'))
+
+def absent(value, *blobs):
+    needle = value.encode()
+    for blob in blobs:
+        assert needle not in (blob if isinstance(blob, bytes) else blob.encode()), blob
+
+p, state, env = case('secret-mode')
+token = secret_file(p, mode=0o644)
+r = launch(p, env, options=('--secret-file', str(token)))
+assert r.returncode == 2 and b'mode 0600' in r.stderr, r.stderr
+assert not (state / 'calls.jsonl').exists()
+print('ok - secret file: mode 0644 is refused before any Boat call')
+
+p, state, env = case('secret-symlink')
+target = secret_file(p, name='real-token')
+link = p / 'linked-token'
+link.symlink_to(target)
+r = launch(p, env, options=('--secret-file', str(link)))
+assert r.returncode == 2 and b'symlink' in r.stderr, r.stderr
+assert not (state / 'calls.jsonl').exists()
+print('ok - secret file: a symlink is refused before any Boat call')
+
+p, state, env = case('secret-inside-worktree')
+token = secret_file(p / 'work')
+r = launch(p, env, options=('--secret-file', str(token)))
+assert r.returncode == 2 and b'outside the source tree' in r.stderr, r.stderr
+assert not (state / 'calls.jsonl').exists()
+assert STANDIN.encode() not in (state / 'uploaded.json').read_bytes() if (state / 'uploaded.json').exists() else True
+print('ok - secret file: a file inside the worktree is refused before any Boat call')
+
+p, state, env = case('secret-bad-token')
+token = secret_file(p, value='not-a-token')
+r = launch(p, secret_env(p, env), options=('--secret-file', str(token)))
+assert r.returncode == 2 and b'one Doppler service token' in r.stderr, r.stderr
+assert not (state / 'calls.jsonl').exists() and (p / 'doppler-seen').read_text() == ''
+print('ok - secret file: a bad token format is refused before doppler or Boat')
+
+for name, project, config, kind in (
+        ('other-project', 'other', 'boat_proofs', 'service_token'),
+        ('core-dev-max', 'core', 'dev_max', 'service_token'),
+        ('core-dev', 'core', 'dev', 'service_token'),
+        ('core-prd', 'core', 'prd', 'service_token'),
+        ('not-service', 'core', 'boat_proofs', 'personal')):
+    p, state, env = case('secret-scope-' + name)
+    r, token = secret_launch(p, env, project=project, config=config, kind=kind)
+    assert r.returncode == 2, (name, r.stderr)
+    assert not (state / 'calls.jsonl').exists(), name
+    digest = hashlib.sha1(STANDIN.encode()).hexdigest()
+    seen = [digest] if name != 'not-service' else [digest, digest]
+    assert (p / 'doppler-seen').read_text().split() == seen, name
+print('ok - secret file: doppler reporting another project, config or token type is refused')
+
+for name, kwargs, message in (
+        ('fails', dict(fail=True), b'doppler scope check failed'),
+        ('hangs', dict(hang=True), b'timed out')):
+    p, state, env = case('secret-doppler-' + name)
+    r, token = secret_launch(p, env, **kwargs)
+    assert r.returncode == 70 and message in r.stderr, (name, r.stderr)
+    assert not (state / 'calls.jsonl').exists(), name
+    assert STANDIN.encode() not in r.stdout + r.stderr
+print('ok - secret file: a doppler failure or timeout is refused before any Boat call')
+
+p, state, env = case('secret-reuse-only')
+r, token = secret_launch(p, env, options=('--reuse-only',))
+assert r.returncode == 2 and b'cannot reuse' in r.stderr, r.stderr
+assert not (state / 'calls.jsonl').exists()
+print('ok - secret file: --secret-file with --reuse-only is refused')
+
+p, state, env = case('secret-not-tmpfs', {'shm_fstype': 'ext4'})
+r, token = secret_launch(p, env)
+assert r.returncode != 0 and b'not a tmpfs' in r.stderr, r.stderr
+evidence = result(p)
+assert evidence['cleanup'] == 'deleted', evidence
+empty(state)
+assert any(json.loads(line)[0] == 'delete' for line in (state / 'calls.jsonl').read_text().splitlines())
+assert STANDIN.encode() not in r.stdout + r.stderr
+print('ok - secret file: a machine whose /dev/shm is not tmpfs is deleted and the run fails')
+
+p, state, env = case('secret-success')
+expected = hashlib.sha256(STANDIN.encode()).hexdigest()
+r, token = secret_launch(p, env, 'test "$FM_SECRET_FILE" = /dev/shm/fm-secret/token && '
+                            'python3 -c \'import hashlib,os; print(hashlib.sha256(open(os.environ["FM_SECRET_FILE"],"rb").read()).hexdigest())\'')
+assert r.returncode == 0 and r.stdout.decode().strip() == expected, (r.stdout, r.stderr)
+evidence = result(p)
+assert evidence['secret_file'] is True and evidence['secret_scope'] == 'core/boat_proofs', evidence
+assert evidence['secret_path'] == str(token) and evidence['cleanup'] == 'deleted'
+placed = json.loads((state / 'secret-received.json').read_text())
+assert placed['to'] == '/dev/shm/fm-secret' and placed['files'] == ['token']
+assert placed['contents']['token'] == STANDIN
+vm = evidence['vm_id']
+assert not (state / vm / 'dev/shm/fm-secret').exists()
+execs = [json.loads(line) for line in (state / 'exec-calls.jsonl').read_text().splitlines()]
+joined = '\n'.join(json.dumps(call) for call in execs)
+assert 'FM_SECRET_FILE=/dev/shm/fm-secret/token' in joined
+assert any('rm -rf /dev/shm/fm-secret' in json.dumps(call) for call in execs)
+assert any(json.loads(line)[0] == 'delete' for line in (state / 'calls.jsonl').read_text().splitlines())
+pushed = (state / 'pushed.tar.gz').read_bytes()
+output_bytes = b''.join(path.read_bytes() for path in (p / 'output').rglob('*') if path.is_file())
+absent(STANDIN, recorded(state), (p / 'doppler-log').read_text(), pushed, output_bytes,
+       json.dumps(evidence), r.stdout + r.stderr)
+no_secret_leftover(p)
+empty(state)
+print('ok - secret file: the value reaches only the machine file, and the machine is deleted')
+
+p, state, env = case('secret-printed')
+r, token = secret_launch(p, env, 'cat "$FM_SECRET_FILE"')
+assert r.returncode == 0 and r.stdout == b'[REDACTED]', (r.stdout, r.stderr)
+assert b'contained the secret and was scrubbed' in r.stderr
+assert STANDIN.encode() not in (p / 'output/command.log').read_bytes()
+assert STANDIN.encode() not in (p / 'output/result.json').read_bytes()
+print('ok - secret file: a job that prints the value shows [REDACTED]')
+
+p, state, env = case('secret-command-fails')
+r, token = secret_launch(p, env, 'echo leaked; exit 1')
+assert r.returncode == 1 and result(p)['cleanup'] == 'deleted', r.stderr
+assert any('rm -rf /dev/shm/fm-secret' in line for line in (state / 'exec-calls.jsonl').read_text().splitlines())
+assert any(json.loads(line)[0] == 'delete' for line in (state / 'calls.jsonl').read_text().splitlines())
+empty(state)
+print('ok - secret file: a failing command still removes the file and deletes the machine')
+
+p, state, env = case('secret-timeout')
+r, token = secret_launch(p, env, 'sleep 30', ('--timeout', '1'))
+assert r.returncode == 124 and result(p)['kind'] == 'completed', r.stderr
+assert result(p)['cleanup'] == 'deleted'
+assert any(json.loads(line)[0] == 'delete' for line in (state / 'calls.jsonl').read_text().splitlines())
+assert any('rm -rf /dev/shm/fm-secret' in line for line in (state / 'exec-calls.jsonl').read_text().splitlines())
+empty(state)
+print('ok - secret file: a timed-out command still removes the file and deletes the machine')
+
+p, state, env = case('secret-sigterm')
+token = secret_file(p)
+child = launch(p, secret_env(p, env), 'sleep 30', ('--secret-file', str(token)), wait=False)
+deadline = time.monotonic() + 20
+while time.monotonic() < deadline:
+    if (state / 'exec-calls.jsonl').exists() and 'sleep 30' in (state / 'exec-calls.jsonl').read_text():
+        break
+    time.sleep(0.05)
+else:
+    raise AssertionError(child.communicate())
+child.send_signal(signal.SIGTERM)
+child.communicate(timeout=30)
+assert child.returncode != 0
+assert any(json.loads(line)[0] == 'delete' for line in (state / 'calls.jsonl').read_text().splitlines())
+no_secret_leftover(p)
+print('ok - secret file: SIGTERM mid-job deletes the machine and leaves no local temp dir')
+
+p, state, other, env, key1, key2, config = multi('secret-second-account', {'remaining': 0})
+r, token = secret_launch(p, env, 'echo "$FM_SECRET_FILE"; cat "$FM_SECRET_FILE" >&2')
+assert r.returncode == 0, r.stderr
+assert calls(state).count('new') == 0 and calls(other).count('new') == 1, (calls(state), calls(other))
+assert b'[REDACTED]' in r.stderr and STANDIN.encode() not in r.stdout + r.stderr
+assert STANDIN.encode() not in b''.join(path.read_bytes() for path in (p / 'output').rglob('*') if path.is_file())
+print('ok - secret file: a second account still scrubs the value from stderr and logs')
+
+p, state, env = case('secret-no-fallback')
+key = Path(env['HOME']) / '.config/upstash/box-api-key'
+key.parent.mkdir(parents=True)
+key.write_text('upstash_fixture_secret')
+key.chmod(0o600)
+(state / 'fixture.json').write_text(json.dumps({'remaining': 0}))
+r, token = secret_launch(p, env)
+assert r.returncode == 70 and b'cannot fall back' in r.stderr, r.stderr
+recorded_result = result(p)
+assert recorded_result['kind'] == 'refused', recorded_result
+assert recorded_result['provider'] == 'boat' and 'boat_unavailable' not in recorded_result, recorded_result
+assert not any(key == 'upstash' or value == 'upstash' for key, value in recorded_result.items())
+assert 'upstash' not in json.dumps(recorded_result)
+print('ok - secret file: Boat refusal does not fall back to Upstash')
+
+p, state, env = case('secret-wrong-mode', {'secret_modes': '775 root\n600 user regular file'})
+r, token = secret_launch(p, env)
+assert r.returncode != 0 and b'wrong mode, owner or filesystem' in r.stderr, r.stderr
+assert result(p)['cleanup'] == 'deleted'
+empty(state)
+print('ok - secret file: a remote file with the wrong mode is refused and the machine deleted')
+
+p, state, env = case('secret-sigterm-push', {'secret_push_seconds': 20})
+token = secret_file(p)
+child = launch(p, secret_env(p, env), 'exit 0', ('--secret-file', str(token)), wait=False)
+deadline = time.monotonic() + 20
+while time.monotonic() < deadline:
+    if (state / 'calls.jsonl').exists() and '"push"' in (state / 'calls.jsonl').read_text():
+        break
+    time.sleep(0.05)
+else:
+    raise AssertionError(child.communicate())
+child.send_signal(signal.SIGTERM)
+child.communicate(timeout=30)
+assert child.returncode != 0
+assert any(json.loads(line)[0] == 'delete' for line in (state / 'calls.jsonl').read_text().splitlines())
+no_secret_leftover(p)
+print('ok - secret file: SIGTERM during the push deletes the machine and the local temp dir')
+
+p, state, env = case('secret-sigterm-doppler')
+token = secret_file(p)
+child = launch(p, secret_env(p, env, hang=True, doppler_seconds='30'), 'exit 0',
+               ('--secret-file', str(token)), wait=False)
+deadline = time.monotonic() + 20
+while time.monotonic() < deadline:
+    if (p / 'doppler-seen').stat().st_size:
+        break
+    time.sleep(0.05)
+else:
+    raise AssertionError(child.communicate())
+child.send_signal(signal.SIGTERM)
+child.communicate(timeout=30)
+assert child.returncode != 0 and not (state / 'calls.jsonl').exists()
+no_secret_leftover(p)
+print('ok - secret file: SIGTERM during the doppler check creates no machine and leaves no temp dir')
+
+p, state, env = case('secret-doppler-env')
+r, token = secret_launch(p, env)
+assert r.returncode == 0, r.stderr
+logged = (p / 'doppler-log').read_text().splitlines()
+homes = [line.removeprefix('HOME=') for line in logged if line.startswith('HOME=')]
+assert homes and all(home != env['HOME'] and not os.path.isdir(home) for home in homes), logged
+assert any(line == 'PROJECT=unset' for line in logged) and any(line == 'CONFIG=unset' for line in logged)
+assert 'PROJECT=must-not-leak' not in logged and not any(line.startswith('CONFIG=dev') for line in logged)
+print('ok - secret file: doppler runs with an isolated HOME and no inherited DOPPLER_PROJECT')
+
+p, state, env = case('secret-in-command')
+r, token = secret_launch(p, env, 'echo ' + STANDIN)
+assert r.returncode == 2 and b'appears in the command' in r.stderr, r.stderr
+assert 'new' not in calls(state)
+print('ok - secret file: the value in the command is refused before any Boat call')
+
+for name, option in (('secret-history-depth', ('--history-depth', '1')),
+                      ('secret-history-input', ('--history-input', 'missing.json'))):
+    p, state, env = case(name)
+    r, token = secret_launch(p, env, options=option)
+    assert r.returncode == 2 and b'cannot upload git history' in r.stderr, (name, r.stderr)
+    assert 'new' not in calls(state)
+print('ok - secret file: --secret-file with history is refused before any Boat call')
+
+p, state, env = case('secret-sweep')
+env.pop('FM_BOAT_TEST_KEEP_ARCHIVE', None)
+token = secret_file(p)
+child = launch(p, secret_env(p, env), 'sleep 30', ('--secret-file', str(token)), wait=False)
+deadline = time.monotonic() + 20
+while time.monotonic() < deadline:
+    if (state / 'exec-calls.jsonl').exists() and 'sleep 30' in (state / 'exec-calls.jsonl').read_text():
+        break
+    time.sleep(0.05)
+else:
+    raise AssertionError(child.communicate())
+[index] = claims(state)
+claim = Path(json.loads(index.read_text())['output']) / 'upload/.fm-boat-claim'
+record = json.loads(claim.read_text())
+assert record.get('secret') is True and record.get('keep') is not None, record
+child.send_signal(signal.SIGKILL)
+child.wait(timeout=20)
+archive = claim.parent / 'source.tar.gz'
+archive.write_bytes(b'not a real archive')
+age(state)
+assert reap(env).returncode == 0
+assert not archive.exists() and not (state / 'salvaged').exists()
+print('ok - secret file: a claim is marked secret before the job ends, and a sweep deletes its archive')
+
+p, state, env = case('secret-in-source')
+(p / 'work/tracked.txt').write_text(STANDIN + '\n')
+r, token = secret_launch(p, env)
+assert r.returncode == 2 and b'uploaded source' in r.stderr, r.stderr
+assert 'new' not in calls(state)
+assert not (p / 'output/upload/source.tar.gz').exists()
+assert result(p)['upload_archive'] == 'deleted', result(p)
+assert not (state / 'salvaged').exists()
+print('ok - secret file: the value in the uploaded source is refused before any Boat call')
+
+p, state, env = case('secret-extra-name')
+r, token = secret_launch(p, env, names=SECRET_NAME_LIST + ('DEV_DB_URL',))
+assert r.returncode == 2 and b'outside the approved set' in r.stderr, r.stderr
+assert not (state / 'calls.jsonl').exists()
+print('ok - secret file: a token that exposes an extra secret name is refused before any Boat call')
+
+p, state, env = case('secret-approved-names')
+r, token = secret_launch(p, env)
+assert r.returncode == 0, r.stderr
+print('ok - secret file: a token exposing only the approved secret names is accepted')
+
+p, state, env = case('secret-absent')
+r = launch(p, env, 'echo plain')
+assert r.returncode == 0 and r.stdout == b'plain\n', r.stderr
+assert 'secret_file' not in result(p) and 'push' not in (state / 'calls.jsonl').read_text()
+print('ok - secret file: a run without --secret-file behaves as before')
+
+p, state, env = case('secret-artifact')
+r, token = secret_launch(p, env, 'cat "$FM_SECRET_FILE" >> report.log', ('--artifact', 'report.log'))
+assert r.returncode == 0, r.stderr
+assert (p / 'output/artifacts/report.log').read_bytes() == b'[REDACTED]', (p / 'output/artifacts/report.log').read_bytes()
+assert not (p / 'output/artifacts.tar.gz').exists()
+output_bytes = b''.join(path.read_bytes() for path in (p / 'output').rglob('*') if path.is_file())
+assert STANDIN.encode() not in output_bytes
+print('ok - secret file: the artifact archive is unpacked and deleted')
+
+p, state, env = case('secret-unsafe-artifact')
+r, token = secret_launch(p, env, 'mkdir report; cat "$FM_SECRET_FILE" > report/log; echo leak > report/.env',
+                         ('--artifact', 'report'))
+assert r.returncode != 0 and b'unsafe returned artifact' in r.stderr, r.stderr
+output_bytes = b''.join(path.read_bytes() for path in (p / 'output').rglob('*') if path.is_file())
+assert STANDIN.encode() not in output_bytes
+assert not (p / 'output/artifacts.tar.gz').exists()
+print('ok - secret file: an unsafe artifact is refused and its archive never lands in the output')
+
+p, state, env = case('secret-other-owner', {'secret_owner': 'root'})
+r, token = secret_launch(p, env)
+assert r.returncode != 0 and b'wrong mode, owner or filesystem' in r.stderr, r.stderr
+assert result(p)['cleanup'] == 'deleted'
+empty(state)
+print('ok - secret file: a remote file owned by someone else is refused and the machine deleted')
+
+p, state, env = case('secret-dir-exists', {'secret_dir_exists': True})
+r, token = secret_launch(p, env)
+assert r.returncode != 0 and result(p)['cleanup'] == 'deleted', r.stderr
+empty(state)
+print('ok - secret file: a pre-existing secret directory is refused and the machine deleted')
+
+p, state, env = case('secret-split-frames', {'stream': 'split-secret', 'split_secret': STANDIN})
+r, token = secret_launch(p, env, 'echo quiet')
+assert r.returncode == 0, r.stderr
+assert STANDIN.encode() not in (p / 'output/command.log').read_bytes()
+assert b'[REDACTED]' in (p / 'output/command.log').read_bytes()
+print('ok - secret file: a value split across stdout frames is scrubbed in the command log')
+
+p, state, env = case('secret-split-warning', {'stream': 'split-secret-warning', 'split_secret': STANDIN})
+r, token = secret_launch(p, env, 'echo quiet')
+assert r.returncode != 0, r.stderr
+assert STANDIN.encode() not in (p / 'output/command.log').read_bytes()
+print('ok - secret file: a split value beside a non-JSON line is not in the command log')
+
+
 for machine_type, swap in [('large', '0'), ('xlarge', '0'), ('default', '1')]:
     p, state, env = upstash_case('resources-' + machine_type + swap)
     (p / 'home/config').mkdir()

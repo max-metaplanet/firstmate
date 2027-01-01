@@ -6,6 +6,7 @@ import os
 import re
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import tarfile
@@ -75,6 +76,7 @@ with (root / 'fake.lock').open('a') as handle:
                 os.killpg(int(pidfile.read_text()), signal.SIGKILL)
             except ProcessLookupError:
                 pass
+        shutil.rmtree(root / args[1] / 'dev', ignore_errors=True)
         state = [vm for vm in state if vm['id'] != args[1]]
         state_path.write_text(json.dumps(state))
         print(json.dumps({'id': 'bdop_fixture', 'status': 'completed'}))
@@ -82,6 +84,21 @@ with (root / 'fake.lock').open('a') as handle:
         if fixture.get('deletion_forbidden'):
             sys.exit(1)
         print(json.dumps({'id': args[2], 'status': 'completed'}))
+    elif command == 'push' and '--to' in args:
+        # A file push to an explicit destination, used for the secret file.
+        time.sleep(fixture.get('secret_push_seconds', 0))
+        if fixture.get('secret_push_failed'):
+            sys.exit(1)
+        destination = args[args.index('--to') + 1]
+        vm = args[1]
+        source = Path(args[2])
+        placed = root / vm / destination.lstrip('/')
+        if placed.exists():
+            shutil.rmtree(placed)
+        shutil.copytree(source, placed)
+        contents = {p.name: p.read_text() for p in source.iterdir() if p.is_file()}
+        (root / 'secret-received.json').write_text(json.dumps(
+            {'vm': vm, 'to': destination, 'files': sorted(contents), 'contents': contents}))
     elif command == 'push' or (command == 'scp' and not args[1].startswith('bx_')):
         if command == 'push' and fixture.get('directory_push_refused'):
             sys.exit(1)
@@ -131,11 +148,43 @@ with (root / 'fake.lock').open('a') as handle:
         raise RuntimeError('unexpected Boat call')
 
 if command == 'exec':
+    with (root / 'exec-calls.jsonl').open('a') as log:
+        log.write(json.dumps(args) + '\n')
     remote = root / args[1] / 'fm-job'
     remote.parent.mkdir(parents=True, exist_ok=True)
-    argv = [a.replace('/home/user/fm-job', str(remote)) for a in args[args.index('--') + 1:]]
+    secret_root = root / args[1] / 'dev/shm'
+    argv = [a.replace('/home/user/fm-job', str(remote)).replace('/dev/shm', str(secret_root))
+            for a in args[args.index('--') + 1:]]
     if fixture.get('prepare_failed') and 'prepare' in argv:
         print(json.dumps({'exitCode': 1, 'stdout': '', 'stderr': 'reset unavailable'}))
+        sys.exit(0)
+    if len(argv) == 3 and argv[:2] == ['bash', '-c'] and argv[2].startswith('mkdir -m 700 '):
+        target = Path(argv[2].split()[-1])
+        if fixture.get('secret_dir_exists') or target.exists():
+            print(json.dumps({'exitCode': 1, 'stdout': '', 'stderr': 'file exists'}))
+            sys.exit(0)
+        target.mkdir(parents=True)
+        target.chmod(0o700)
+        print(json.dumps({'exitCode': 0, 'stdout': '', 'stderr': ''}))
+        sys.exit(0)
+    if len(argv) == 3 and argv[:2] == ['bash', '-c'] and 'id -un' in argv[2] and 'fm-secret' in argv[2]:
+        directory = secret_root / 'fm-secret'
+        token_file = directory / 'token'
+        file_owner = fixture.get('secret_owner', 'user')
+        filesystem = fixture.get('secret_file_fstype', 'tmpfs')
+        if 'secret_modes' in fixture:
+            reported = fixture['secret_modes'].splitlines()
+            modes = reported + [filesystem, 'user']
+        else:
+            modes = [f'{stat.S_IMODE(directory.stat().st_mode):03o} {file_owner}',
+                     f'{stat.S_IMODE(token_file.stat().st_mode):03o} {file_owner} regular file',
+                     filesystem, 'user']
+        print(json.dumps({'exitCode': 0, 'stdout': '\n'.join(modes) + '\n', 'stderr': ''}))
+        sys.exit(0)
+    if (len(argv) == 3 and argv[:2] == ['bash', '-c']
+            and 'FSTYPE ' in argv[2] and str(secret_root) in argv[2]):
+        kind = fixture.get('shm_fstype', 'tmpfs')
+        print(json.dumps({'exitCode': 0, 'stdout': kind + '\n', 'stderr': ''}))
         sys.exit(0)
     if len(argv) == 3 and argv[:2] == ['bash', '-c'] and argv[2].startswith('sudo -n fallocate'):
         size = re.search(r'fallocate -l ([1-4])G ', argv[2])
@@ -191,7 +240,19 @@ if command == 'exec':
         elif fault in ('blocking-no-stdout', 'blocking-no-stderr'):
             frames = [dict(terminal, stdout=out.decode(), stderr=err.decode())]
             del frames[0][fault.removeprefix('blocking-no-')]
-        text = ''.join(json.dumps(frame) + '\n' for frame in frames)
+        if fault in ('split-secret', 'split-secret-warning'):
+            secret = fixture['split_secret']
+            head, tail = secret[: len(secret) // 2], secret[len(secret) // 2:]
+            frames = [{'type': 'attached', 'processId': 7, 'stdoutOffset': 0, 'stderrOffset': 0},
+                      {'type': 'stdout', 'data': head, 'nextOffset': len(head)},
+                      {'type': 'stderr', 'data': 'between', 'nextOffset': len('between')},
+                      {'type': 'stdout', 'data': tail, 'nextOffset': len(secret)},
+                      {'type': 'exit', 'exitCode': 0, 'signal': None, 'status': 'exited',
+                       'stdoutOffset': len(secret), 'stderrOffset': len('between')}]
+            if fault == 'split-secret-warning':
+                frames.insert(2, None)
+        text = ''.join((frame if isinstance(frame, str) else json.dumps(frame)) + '\n' for frame in frames)
+        text = text.replace('null\n', 'warning: unread support response\n', 1)
         warning = 'warning: unread support response. Read it with: boat support --list'
         if fault == 'key-in-warning':
             warning += ' ' + os.environ['BOAT_API_KEY']

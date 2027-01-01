@@ -6,6 +6,7 @@
 #       [--timeout SECONDS] [--swap-gib 0..4]
 #       [--history-depth N | --history-input FILE]
 #       [--type default|large|xlarge] [--reuse-only] [--boat-account KEY_FILE]
+#       [--secret-file PATH]
 #       [--upload-priority live-fix|push|preflight|other]
 #       -- COMMAND [ARGS...]
 #   FM_HOME=/absolute/home fm-boat-run.sh reap
@@ -169,7 +170,55 @@
 # Does not forward the invoking environment, account environments, credentials,
 # local .git metadata, dependency caches, or conventional secret files.
 # Callers must supply secret-free source, extra inputs, command and artifacts;
-# the general path filter is not a secret scanner. No secrets-in-VM support exists.
+# the general path filter is not a secret scanner.
+# --secret-file PATH is the one exception: one job may receive exactly one
+# Doppler service token, and only as a file. The value is never put in the
+# command line, the uploaded source, any log or output file, or the job record.
+# The job sees only the path, in FM_SECRET_FILE=/dev/shm/fm-secret/token.
+# The file must be a regular file (not a symlink), owned by the current user,
+# mode exactly 0600, at most 4096 bytes, outside the worktree, holding one
+# Doppler service token (dp.st.<token>) with at most one trailing newline.
+# Before any machine is created, the local doppler CLI must confirm the token
+# is a service token scoped exactly to core/boat_proofs. The token goes to doppler
+# only in DOPPLER_TOKEN, against an empty HOME and DOPPLER_CONFIG_DIR.
+# The tool cannot check that the token is read-only or its max age. The person
+# who creates it is responsible for both: it must be a core/boat_proofs service
+# token made with --access read, created right before use, living at most 24
+# hours, and revoked right after the day's last run.
+# On the machine the token is written to a tmpfs at /dev/shm/fm-secret/token
+# (mode 0600, directory 0700) over boat push, and removed before the machine is
+# deleted. /dev/shm must be a tmpfs or the machine is deleted and the run fails.
+# The machine is always deleted afterwards: it is never kept, never returned to
+# a lease, and never snapshotted or stopped for resume. --secret-file with
+# --reuse-only, or any path that keeps, leases, reuses, stops or snapshots a
+# machine, is refused.
+# The token must come from core/boat_proofs, a top-level Doppler environment
+# that holds only the names the approved proof jobs read, each with a line
+# saying which job needs it, mostly as references to core/dev_max.
+# It also holds two dev Connect values, the Connect internal secret and the
+# preview-protection bypass. core stg holds the same two values, so a leak
+# reaches what staging uses too, not only dev. If the token leaks, those two
+# values are rotated in dev, dev_max and stg, and the token is revoked.
+# Never in it: SUPABASE_ACCESS_TOKEN, VERCEL_TOKEN, DEPOT_TOKEN, any GitHub or
+# Doppler token, any database address that connects as postgres (DEV_DB_URL),
+# or anything from production.
+# What the token can really do: the core-dev service key reads and writes
+# everything on that test database, including real files still there. So a job
+# touches only rows it created itself, downloads no support file, and prints
+# no value. Jobs make and revoke only their own throwaway partner keys.
+# The job should load only the named secrets it needs, and the child must not
+# inherit DOPPLER_TOKEN:
+#   DOPPLER_TOKEN="$(cat "$FM_SECRET_FILE")" doppler run --only-secrets NAME_A,NAME_B --no-fallback -- env -u DOPPLER_TOKEN <command>
+# Only the exact Doppler token is scrubbed from output. The five values the job
+# loads are not scrubbed, and neither is anything inside a compressed file such
+# as a zip, a trace or a .gz, so a job must never print, log or archive those
+# values. Encoded forms of the token, such as base64, are not scrubbed.
+# A SIGKILL of this process can leave $TMPDIR/fmb-secret.*/token (mode 0600)
+# and, during an artifact download, $TMPDIR/fmb-artifacts.* (mode 0700) on this
+# machine, and can leave the remote machine until reap runs or the Boat TTL
+# (timeout+900 seconds) expires. SIGINT, SIGTERM and SIGHUP delete it.
+# result.json records secret_file=true and secret_scope=core/boat_proofs, never the
+# value. The local path may appear. Without --secret-file nothing changes.
 # Narrow source exceptions: .npmrc, .claude/settings.json,
 # .claude/settings.local.json, .claude/settings.example.json,
 # .claude/commands/reimage-dev.md, and exactly
@@ -401,8 +450,10 @@
 # Adapter failures: 2 invalid input, 69 remote unavailable before execution,
 # 73 upload gate unavailable or upload slot wait exhausted,
 # 75 capacity/start budget exhausted, 74 transfer/transport/result failure,
-# 70 cleanup unconfirmed, 128+signal interruption. Local fallback is safe ONLY
-# when result.json kind is unavailable; remote commands can also exit 69/75.
+# 70 cleanup unconfirmed, 128+signal interruption. A doppler scope-check failure
+# exits 70 with kind=invalid and is not a reason to fall back to a local run.
+# Local fallback is safe ONLY when result.json kind is unavailable; remote
+# commands can also exit 69/75.
 # Upload slots: building source.tar.gz and each upload attempt hold one slot
 # of the upload gate heavy-run uses (mp-ai tools/heavy-run/lib/gate.js), so
 # direct runs and heavy-run jobs together never exceed the limit. A run waits
