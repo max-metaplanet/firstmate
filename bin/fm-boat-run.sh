@@ -181,8 +181,10 @@
 # Before any machine is created, the local doppler CLI must confirm the token
 # is a service token scoped exactly to core/dev_max. The token goes to doppler
 # only in DOPPLER_TOKEN, against an empty HOME and DOPPLER_CONFIG_DIR.
-# The token must be a read-only core/dev_max service token with a short max
-# age, created right before use and revoked right after.
+# The tool cannot check that the token is read-only or its max age. The person
+# who creates it is responsible for both: it must be a read-only core/dev_max
+# service token with a short max age, created right before use and revoked
+# right after.
 # On the machine the token is written to a tmpfs at /dev/shm/fm-secret/token
 # (mode 0600, directory 0700) over boat push, and removed before the machine is
 # deleted. /dev/shm must be a tmpfs or the machine is deleted and the run fails.
@@ -190,10 +192,16 @@
 # a lease, and never snapshotted or stopped for resume. --secret-file with
 # --reuse-only, or any path that keeps, leases, reuses, stops or snapshots a
 # machine, is refused.
-# The job should load only the named secrets it needs:
-#   DOPPLER_TOKEN="$(cat "$FM_SECRET_FILE")" doppler run --only-secrets NAME_A,NAME_B -- <command>
+# The job should load only the named secrets it needs, and the child must not
+# inherit DOPPLER_TOKEN:
+#   DOPPLER_TOKEN="$(cat "$FM_SECRET_FILE")" doppler run --only-secrets NAME_A,NAME_B -- env -u DOPPLER_TOKEN <command>
 # It must NEVER load SUPABASE_ACCESS_TOKEN. core/dev_max inherits values from
 # core/dev, and that token works on all test projects.
+# Only the exact value is scrubbed from output. Encoded forms of it, such as
+# base64, are not scrubbed.
+# A SIGKILL of this process can leave $TMPDIR/fmb-secret.*/token (mode 0600)
+# on this machine, and can leave the remote machine until reap runs or the
+# Boat TTL (timeout+900 seconds) expires. SIGINT, SIGTERM and SIGHUP delete it.
 # result.json records secret_file=true and secret_scope=core/dev_max, never the
 # value. The local path may appear. Without --secret-file nothing changes.
 # Narrow source exceptions: .npmrc, .claude/settings.json,

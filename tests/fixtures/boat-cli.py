@@ -84,6 +84,7 @@ with (root / 'fake.lock').open('a') as handle:
         print(json.dumps({'id': args[2], 'status': 'completed'}))
     elif command == 'push' and '--to' in args:
         # A file push to an explicit destination, used for the secret file.
+        time.sleep(fixture.get('secret_push_seconds', 0))
         if fixture.get('secret_push_failed'):
             sys.exit(1)
         destination = args[args.index('--to') + 1]
@@ -155,6 +156,10 @@ if command == 'exec':
         argv = [a.replace('/dev/shm/fm-secret/token', str(secret_file)) for a in argv]
     if fixture.get('prepare_failed') and 'prepare' in argv:
         print(json.dumps({'exitCode': 1, 'stdout': '', 'stderr': 'reset unavailable'}))
+        sys.exit(0)
+    if len(argv) == 3 and argv[:2] == ['bash', '-c'] and 'stat -c' in argv[2] and 'fm-secret' in argv[2]:
+        modes = fixture.get('secret_modes', '700 user\n600 user regular file\n')
+        print(json.dumps({'exitCode': 0, 'stdout': modes, 'stderr': ''}))
         sys.exit(0)
     if len(argv) == 3 and argv[:2] == ['bash', '-c'] and 'FSTYPE /dev/shm' in argv[2]:
         kind = fixture.get('shm_fstype', 'tmpfs')
