@@ -5266,7 +5266,7 @@ assert not any(key == 'upstash' or value == 'upstash' for key, value in recorded
 assert 'upstash' not in json.dumps(recorded_result)
 print('ok - secret file: Boat refusal does not fall back to Upstash')
 
-p, state, env = case('secret-wrong-mode', {'secret_modes': '775 user\n600 user regular file\n'})
+p, state, env = case('secret-wrong-mode', {'secret_modes': '775 root\n600 user regular file'})
 r, token = secret_launch(p, env)
 assert r.returncode != 0 and b'wrong mode or owner' in r.stderr, r.stderr
 assert result(p)['cleanup'] == 'deleted'
@@ -5335,6 +5335,35 @@ r = launch(p, env, 'echo plain')
 assert r.returncode == 0 and r.stdout == b'plain\n', r.stderr
 assert 'secret_file' not in result(p) and 'push' not in (state / 'calls.jsonl').read_text()
 print('ok - secret file: a run without --secret-file behaves as before')
+
+p, state, env = case('secret-artifact')
+r, token = secret_launch(p, env, 'echo proof > report.log', ('--artifact', 'report.log'))
+assert r.returncode == 0, r.stderr
+assert (p / 'output/artifacts/report.log').read_text() == 'proof\n'
+assert not (p / 'output/artifacts.tar.gz').exists()
+output_bytes = b''.join(path.read_bytes() for path in (p / 'output').rglob('*') if path.is_file())
+assert STANDIN.encode() not in output_bytes
+print('ok - secret file: the artifact archive is unpacked and deleted')
+
+p, state, env = case('secret-other-owner', {'secret_owner': 'root'})
+r, token = secret_launch(p, env)
+assert r.returncode != 0 and b'wrong mode, owner or filesystem' in r.stderr, r.stderr
+assert result(p)['cleanup'] == 'deleted'
+empty(state)
+print('ok - secret file: a remote file owned by someone else is refused and the machine deleted')
+
+p, state, env = case('secret-dir-exists', {'secret_dir_exists': True})
+r, token = secret_launch(p, env)
+assert r.returncode != 0 and result(p)['cleanup'] == 'deleted', r.stderr
+empty(state)
+print('ok - secret file: a pre-existing secret directory is refused and the machine deleted')
+
+p, state, env = case('secret-split-frames', {'stream': 'split-secret', 'split_secret': STANDIN})
+r, token = secret_launch(p, env, 'echo quiet')
+assert r.returncode == 0, r.stderr
+assert STANDIN.encode() not in (p / 'output/command.log').read_bytes()
+assert b'[REDACTED]' in (p / 'output/command.log').read_bytes()
+print('ok - secret file: a value split across stdout frames is scrubbed in the command log')
 
 
 for machine_type, swap in [('large', '0'), ('xlarge', '0'), ('default', '1')]:

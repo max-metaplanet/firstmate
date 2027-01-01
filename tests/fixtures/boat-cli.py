@@ -158,22 +158,29 @@ if command == 'exec':
     if fixture.get('prepare_failed') and 'prepare' in argv:
         print(json.dumps({'exitCode': 1, 'stdout': '', 'stderr': 'reset unavailable'}))
         sys.exit(0)
-    if len(argv) == 3 and argv[:2] == ['bash', '-c'] and argv[2].startswith('install -d -m 700 '):
+    if len(argv) == 3 and argv[:2] == ['bash', '-c'] and argv[2].startswith('mkdir -m 700 '):
         target = Path(argv[2].split()[-1])
-        target.mkdir(parents=True, exist_ok=True)
+        if fixture.get('secret_dir_exists') or target.exists():
+            print(json.dumps({'exitCode': 1, 'stdout': '', 'stderr': 'file exists'}))
+            sys.exit(0)
+        target.mkdir(parents=True)
         target.chmod(0o700)
         print(json.dumps({'exitCode': 0, 'stdout': '', 'stderr': ''}))
         sys.exit(0)
-    if len(argv) == 3 and argv[:2] == ['bash', '-c'] and 'stat -c' in argv[2] and 'fm-secret' in argv[2]:
+    if len(argv) == 3 and argv[:2] == ['bash', '-c'] and 'id -un' in argv[2] and 'fm-secret' in argv[2]:
+        directory = secret_root / 'fm-secret'
+        token_file = directory / 'token'
+        owner_name = fixture.get('secret_owner', 'user')
+        filesystem = fixture.get('secret_file_fstype', 'tmpfs')
         if 'secret_modes' in fixture:
-            modes = fixture['secret_modes']
+            reported = fixture['secret_modes'].splitlines()
+            file_owner = reported[1].split()[1]
+            modes = reported + [filesystem, file_owner]
         else:
-            directory = secret_root / 'fm-secret'
-            token_file = directory / 'token'
-            owner_name = 'user'
-            modes = (f'{stat.S_IMODE(directory.stat().st_mode):03o} {owner_name}\n'
-                     f'{stat.S_IMODE(token_file.stat().st_mode):03o} {owner_name} regular file\n')
-        print(json.dumps({'exitCode': 0, 'stdout': modes, 'stderr': ''}))
+            modes = [f'{stat.S_IMODE(directory.stat().st_mode):03o} {owner_name}',
+                     f'{stat.S_IMODE(token_file.stat().st_mode):03o} {owner_name} regular file',
+                     filesystem, owner_name]
+        print(json.dumps({'exitCode': 0, 'stdout': '\n'.join(modes) + '\n', 'stderr': ''}))
         sys.exit(0)
     if (len(argv) == 3 and argv[:2] == ['bash', '-c']
             and 'FSTYPE ' in argv[2] and str(secret_root) in argv[2]):
@@ -234,6 +241,15 @@ if command == 'exec':
         elif fault in ('blocking-no-stdout', 'blocking-no-stderr'):
             frames = [dict(terminal, stdout=out.decode(), stderr=err.decode())]
             del frames[0][fault.removeprefix('blocking-no-')]
+        if fault == 'split-secret':
+            secret = fixture['split_secret']
+            head, tail = secret[: len(secret) // 2], secret[len(secret) // 2:]
+            frames = [{'type': 'attached', 'processId': 7, 'stdoutOffset': 0, 'stderrOffset': 0},
+                      {'type': 'stdout', 'data': head, 'nextOffset': len(head)},
+                      {'type': 'stderr', 'data': 'between', 'nextOffset': len('between')},
+                      {'type': 'stdout', 'data': tail, 'nextOffset': len(secret)},
+                      {'type': 'exit', 'exitCode': 0, 'signal': None, 'status': 'exited',
+                       'stdoutOffset': len(secret), 'stderrOffset': len('between')}]
         text = ''.join(json.dumps(frame) + '\n' for frame in frames)
         warning = 'warning: unread support response. Read it with: boat support --list'
         if fault == 'key-in-warning':

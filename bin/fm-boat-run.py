@@ -885,6 +885,41 @@ def redact_bytes(data, secret=None):
     return data.replace(secret.encode(), b'[REDACTED]')
 
 
+def scrubbed_streams(payload, secret=None):
+    """Join each stream of a Boat exec reply, then scrub it as one byte string.
+
+    A value split across frames is whole only once the frames of one stream are
+    joined. A reply that is not streamed JSON is scrubbed as itself.
+    """
+    secret = JOB_SECRET if secret is None else secret
+    if not secret or not payload:
+        return payload
+    streams = {'stdout': bytearray(), 'stderr': bytearray()}
+    streamed = False
+    for line in payload.splitlines():
+        if not line.strip():
+            continue
+        try:
+            frame = json.loads(line)
+        except ValueError:
+            return redact_bytes(payload, secret)
+        if not isinstance(frame, dict):
+            return redact_bytes(payload, secret)
+        name = frame.get('type')
+        if name in streams and isinstance(frame.get('data'), str):
+            streams[name].extend(frame['data'].encode())
+            streamed = True
+        elif 'exitCode' in frame:
+            for stream in streams:
+                value = frame.get(stream, '')
+                if isinstance(value, str):
+                    streams[stream].extend(value.encode())
+            streamed = True
+    if not streamed:
+        return redact_bytes(payload, secret)
+    return b''.join(redact_bytes(streams[name], secret) for name in ('stdout', 'stderr'))
+
+
 def read_secret_file(path, root):
     """Validate one local Doppler token file before any provider call.
 
@@ -1012,7 +1047,7 @@ def install_secret(boat, vm, token, output):
     over boat push, never in argv. The local copy is removed as soon as the
     push returns, including on failure.
     """
-    boat.command(vm, ['bash', '-c', f'install -d -m 700 {SECRET_REMOTE}'])
+    boat.command(vm, ['bash', '-c', f'mkdir -m 700 {SECRET_REMOTE}'])
     local = tempfile.mkdtemp(prefix='fmb-secret.')
     try:
         os.chmod(local, 0o700)
@@ -1029,12 +1064,14 @@ def install_secret(boat, vm, token, output):
         shutil.rmtree(local, ignore_errors=True)
     boat.command(vm, ['bash', '-c', f'chmod 700 {SECRET_REMOTE} && chmod 600 {SECRET_REMOTE}/token'])
     check = boat.command(vm, ['bash', '-c',
-                              f'stat -c "%a %U" {SECRET_REMOTE}; stat -c "%a %U %F" {SECRET_REMOTE}/token'])
+                              'owner=$(id -un); '
+                              f'stat -c "%a %U" {SECRET_REMOTE}; stat -c "%a %U %F" {SECRET_REMOTE}/token; '
+                              f'stat -f -c %T {SECRET_REMOTE}/token; printf %s "$owner"'])
     lines = check.decode('utf-8', 'replace').splitlines()
-    owner = lines[0].split()[-1] if lines else ''
-    expected = [f'700 {owner}', f'600 {owner} regular file']
+    owner = lines[-1] if lines else ''
+    expected = [f'700 {owner}', f'600 {owner} regular file', 'tmpfs', owner]
     if lines != expected:
-        raise Failure('secret file on the machine has the wrong mode or owner', 74)
+        raise Failure('secret file on the machine has the wrong mode, owner or filesystem', 74)
     return SECRET_REMOTE + '/token'
 
 
@@ -2696,9 +2733,11 @@ class Boat:
             out, err = process.communicate(timeout=max(1, timeout))
             if process.returncode:
                 # CLI errors can contain credentials or terminal control data.
-                detail = redact((err or out).decode(errors='replace').replace(key, '[REDACTED]'))[-2000:]
+                detail = redact(scrubbed_streams(err or out).decode(errors='replace').replace(key, '[REDACTED]'))[-2000:]
                 raise Failure('Boat request failed: ' + args[0] + ' ' + repr(detail))
             if key.encode() in out or key.encode() in err:
+                raise Failure('Boat response contained credential material')
+            if not raw and JOB_SECRET and JOB_SECRET.encode() in out + err:
                 raise Failure('Boat response contained credential material')
             if raw:
                 return out
@@ -2722,7 +2761,8 @@ class Boat:
                 out, err = process.communicate()
             ACTIVE_CHILD = None
             if capture_path is not None:
-                redacted = [redact_bytes(part.replace(key.encode(), b'[REDACTED]')) for part in (out, err)]
+                redacted = [redact_bytes(scrubbed_streams(part).replace(key.encode(), b'[REDACTED]'))
+                            for part in (out, err)]
                 capture_path.write_bytes(b''.join(redacted))
                 if redacted[1]:
                     capture_path.with_name('boat-cli.log').write_bytes(redacted[1])
@@ -2760,25 +2800,20 @@ class Boat:
         frames = exec_frames(payload, require_output=capture_path is not None)
         if JOB_SECRET and JOB_SECRET.encode() in payload:
             print('boat-offload: output contained the secret and was scrubbed', file=sys.stderr)
-        output = bytearray()
         streams = {'stdout': bytearray(), 'stderr': bytearray()}
         terminal = None
         for frame in frames:
             if frame.get('type') in ('stdout', 'stderr'):
-                data = frame['data'].encode()
-                streams[frame['type']].extend(data)
-                output.extend(data)
+                streams[frame['type']].extend(frame['data'].encode())
             elif 'exitCode' in frame:
                 terminal = frame
                 for name in streams:
-                    data = frame.get(name, '').encode()
-                    streams[name].extend(data)
-                    output.extend(data)
+                    streams[name].extend(frame.get(name, '').encode())
+        streams = {name: bytearray(redact_bytes(data)) for name, data in streams.items()}
         if capture_path is not None:
-            capture_path.write_bytes(redact_bytes(output))
-        sys.stderr.buffer.write(redact_bytes(streams['stderr']))
+            capture_path.write_bytes(b''.join(streams[name] for name in ('stdout', 'stderr')))
+        sys.stderr.buffer.write(streams['stderr'])
         sys.stderr.buffer.flush()
-        streams['stdout'] = bytearray(redact_bytes(streams['stdout']))
         if terminal is not None and type(terminal.get('exitCode')) is int and terminal['exitCode'] != 0 and not any(
                 terminal.get(field) for field in ('stdoutTruncated', 'stderrTruncated',
                                                   'timedOut', 'launcherFailed', 'oomKilled')):
@@ -3313,6 +3348,8 @@ with tarfile.open(root.parent/'artifacts.tar.gz',mode='w:gz') as t:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 with archive.extractfile(member) as src, path.open('wb') as dest:
                     shutil.copyfileobj(src, dest)
+    if JOB_SECRET:
+        downloaded.unlink()
 
 
 START_GATE_REFUSED = 3
@@ -3542,7 +3579,7 @@ def run(args, boats):
         head, digest, history_result = source(
             root, args.input, upload / 'source.tar.gz', key_files, args.history_depth, args.history_input)
         archived = True
-        if secret and (secret in shlex.join(args.command) or secret_in_source(upload / 'source.tar.gz', secret)):
+        if secret and (any(secret in arg for arg in sys.argv) or secret_in_source(upload / 'source.tar.gz', secret)):
             raise Failure('--secret-file value appears in the command or the uploaded source', 2)
         slot.hold_through_admission()
         result.update(history_result)

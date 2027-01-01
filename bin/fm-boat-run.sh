@@ -208,7 +208,7 @@
 # no value. Jobs make and revoke only their own throwaway partner keys.
 # The job should load only the named secrets it needs, and the child must not
 # inherit DOPPLER_TOKEN:
-#   DOPPLER_TOKEN="$(cat "$FM_SECRET_FILE")" doppler run --only-secrets NAME_A,NAME_B -- env -u DOPPLER_TOKEN <command>
+#   DOPPLER_TOKEN="$(cat "$FM_SECRET_FILE")" doppler run --only-secrets NAME_A,NAME_B --no-fallback -- env -u DOPPLER_TOKEN <command>
 # Only the exact value is scrubbed from output. Encoded forms of it, such as
 # base64, are not scrubbed.
 # A SIGKILL of this process can leave $TMPDIR/fmb-secret.*/token (mode 0600)
