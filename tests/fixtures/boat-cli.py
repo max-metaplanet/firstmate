@@ -170,16 +170,15 @@ if command == 'exec':
     if len(argv) == 3 and argv[:2] == ['bash', '-c'] and 'id -un' in argv[2] and 'fm-secret' in argv[2]:
         directory = secret_root / 'fm-secret'
         token_file = directory / 'token'
-        owner_name = fixture.get('secret_owner', 'user')
+        file_owner = fixture.get('secret_owner', 'user')
         filesystem = fixture.get('secret_file_fstype', 'tmpfs')
         if 'secret_modes' in fixture:
             reported = fixture['secret_modes'].splitlines()
-            file_owner = reported[1].split()[1]
-            modes = reported + [filesystem, file_owner]
+            modes = reported + [filesystem, 'user']
         else:
-            modes = [f'{stat.S_IMODE(directory.stat().st_mode):03o} {owner_name}',
-                     f'{stat.S_IMODE(token_file.stat().st_mode):03o} {owner_name} regular file',
-                     filesystem, owner_name]
+            modes = [f'{stat.S_IMODE(directory.stat().st_mode):03o} {file_owner}',
+                     f'{stat.S_IMODE(token_file.stat().st_mode):03o} {file_owner} regular file',
+                     filesystem, 'user']
         print(json.dumps({'exitCode': 0, 'stdout': '\n'.join(modes) + '\n', 'stderr': ''}))
         sys.exit(0)
     if (len(argv) == 3 and argv[:2] == ['bash', '-c']
