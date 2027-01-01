@@ -182,9 +182,9 @@
 # is a service token scoped exactly to core/boat_proofs. The token goes to doppler
 # only in DOPPLER_TOKEN, against an empty HOME and DOPPLER_CONFIG_DIR.
 # The tool cannot check that the token is read-only or its max age. The person
-# who creates it is responsible for both: it must be a read-only core/boat_proofs
-# service token, created right before use, living at most 24 hours, and revoked
-# right after the day's last run.
+# who creates it is responsible for both: it must be a core/boat_proofs service
+# token made with --access read, created right before use, living at most 24
+# hours, and revoked right after the day's last run.
 # On the machine the token is written to a tmpfs at /dev/shm/fm-secret/token
 # (mode 0600, directory 0700) over boat push, and removed before the machine is
 # deleted. /dev/shm must be a tmpfs or the machine is deleted and the run fails.
@@ -209,8 +209,10 @@
 # The job should load only the named secrets it needs, and the child must not
 # inherit DOPPLER_TOKEN:
 #   DOPPLER_TOKEN="$(cat "$FM_SECRET_FILE")" doppler run --only-secrets NAME_A,NAME_B --no-fallback -- env -u DOPPLER_TOKEN <command>
-# Only the exact value is scrubbed from output. Encoded forms of it, such as
-# base64, are not scrubbed.
+# Only the exact Doppler token is scrubbed from output. The five values the job
+# loads are not scrubbed, and neither is anything inside a compressed file such
+# as a zip, a trace or a .gz, so a job must never print, log or archive those
+# values. Encoded forms of the token, such as base64, are not scrubbed.
 # A SIGKILL of this process can leave $TMPDIR/fmb-secret.*/token (mode 0600)
 # on this machine, and can leave the remote machine until reap runs or the
 # Boat TTL (timeout+900 seconds) expires. SIGINT, SIGTERM and SIGHUP delete it.

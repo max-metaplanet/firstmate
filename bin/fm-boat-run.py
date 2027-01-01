@@ -76,6 +76,10 @@ REMOTE_ROOT = '/home/user/fm-job'
 LEASE_IDLE = 1500
 LEASE_LIFETIME = 7200
 SECRET_SCOPE = ('core', 'boat_proofs')
+SECRET_NAMES = frozenset({
+    'NEXT_PUBLIC_SUPABASE_URL_CORE', 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY_CORE',
+    'SUPABASE_SECRET_KEY_CORE', 'CORE_CONNECT_INTERNAL_SECRET', 'CORE_CONNECT_PROTECTION_BYPASS',
+    'DOPPLER_PROJECT', 'DOPPLER_CONFIG', 'DOPPLER_ENVIRONMENT'})
 SECRET_TOKEN = re.compile(r'^dp\.st\.[A-Za-z0-9._-]+$')
 SECRET_REMOTE = '/dev/shm/fm-secret'
 SECRET_BYTES = 4096
@@ -889,7 +893,9 @@ def scrubbed_streams(payload, secret=None):
     """Join each stream of a Boat exec reply, then scrub it as one byte string.
 
     A value split across frames is whole only once the frames of one stream are
-    joined. A reply that is not streamed JSON is scrubbed as itself.
+    joined. A line that is not a JSON object is replaced by a fixed marker, so a
+    bad line never forces the raw payload, and the value inside it, to be written.
+    A reply with no stream frame at all is scrubbed as itself.
     """
     secret = JOB_SECRET if secret is None else secret
     if not secret or not payload:
@@ -902,9 +908,11 @@ def scrubbed_streams(payload, secret=None):
         try:
             frame = json.loads(line)
         except ValueError:
-            return redact_bytes(payload, secret)
+            frame = None
         if not isinstance(frame, dict):
-            return redact_bytes(payload, secret)
+            streams['stderr'].extend(b'[unreadable]\n')
+            streamed = True
+            continue
         name = frame.get('type')
         if name in streams and isinstance(frame.get('data'), str):
             streams[name].extend(frame['data'].encode())
@@ -1004,6 +1012,13 @@ def doppler_scope(token):
             raise Failure('--secret-file token identity is not a service token', 2) from exc
         if not isinstance(document, dict) or document.get('type') != 'service_token':
             raise Failure('--secret-file token identity is not a service token', 2)
+        listing = doppler(env, ['secrets', 'download', '--no-file', '--format', 'json'])
+        try:
+            names = json.loads(listing)
+        except ValueError as exc:
+            raise Failure('--secret-file token exposes a secret name outside the approved set', 2) from exc
+        if not isinstance(names, dict) or set(names) - SECRET_NAMES:
+            raise Failure('--secret-file token exposes a secret name outside the approved set', 2)
     finally:
         shutil.rmtree(scratch, ignore_errors=True)
 
@@ -1550,7 +1565,8 @@ def shed_archive(state, output, claim, complete=True, warn=True):
     made the archive stays for the seven-day sweep. A failed delete prints one
     warning line; the run's own result never depends on it.
     """
-    if os.environ.get('FM_TEST_SEAM') == '1' and os.environ.get('FM_BOAT_TEST_KEEP_ARCHIVE') == '1':
+    if (not JOB_SECRET and os.environ.get('FM_TEST_SEAM') == '1'
+            and os.environ.get('FM_BOAT_TEST_KEEP_ARCHIVE') == '1'):
         return 'kept'
     handle, index, record = claim
     try:
@@ -3329,27 +3345,29 @@ with tarfile.open(root.parent/'artifacts.tar.gz',mode='w:gz') as t:
 '''
     boat.command(vm, ['python3', '-c', script, REMOTE_ROOT, *names],
                  remote_timeout=120, timeout=180)
-    downloaded = output / 'artifacts.tar.gz'
-    boat.download(vm, REMOTE_ROOT + '/artifacts.tar.gz', downloaded)
-    with tarfile.open(downloaded, mode='r:gz') as archive:
-        members = archive.getmembers()
-        for member in members:
-            relative(member.name)
-            if excluded(member.name, artifact=True) or not (member.isfile() or member.isdir()) or not any(
-                    member.name == name or member.name.startswith(name + '/') for name in names):
-                raise Failure('unsafe returned artifact')
-        target = output / 'artifacts'
-        target.mkdir()
-        for member in members:
-            path = target / member.name
-            if member.isdir():
-                path.mkdir(parents=True, exist_ok=True)
-            else:
-                path.parent.mkdir(parents=True, exist_ok=True)
-                with archive.extractfile(member) as src, path.open('wb') as dest:
-                    shutil.copyfileobj(src, dest)
-    if JOB_SECRET:
-        downloaded.unlink()
+    private = Path(tempfile.mkdtemp(prefix='fmb-artifacts.'))
+    try:
+        downloaded = private / 'artifacts.tar.gz'
+        boat.download(vm, REMOTE_ROOT + '/artifacts.tar.gz', downloaded)
+        with tarfile.open(downloaded, mode='r:gz') as archive:
+            members = archive.getmembers()
+            for member in members:
+                relative(member.name)
+                if excluded(member.name, artifact=True) or not (member.isfile() or member.isdir()) or not any(
+                        member.name == name or member.name.startswith(name + '/') for name in names):
+                    raise Failure('unsafe returned artifact')
+            target = output / 'artifacts'
+            target.mkdir()
+            for member in members:
+                path = target / member.name
+                if member.isdir():
+                    path.mkdir(parents=True, exist_ok=True)
+                else:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    with archive.extractfile(member) as src, path.open('wb') as dest:
+                        shutil.copyfileobj(src, dest)
+    finally:
+        shutil.rmtree(private, ignore_errors=True)
 
 
 START_GATE_REFUSED = 3
@@ -3580,6 +3598,7 @@ def run(args, boats):
             root, args.input, upload / 'source.tar.gz', key_files, args.history_depth, args.history_input)
         archived = True
         if secret and (any(secret in arg for arg in sys.argv) or secret_in_source(upload / 'source.tar.gz', secret)):
+            result['upload_archive'] = shed_archive(boat.state, output, claim, warn=False)
             raise Failure('--secret-file value appears in the command or the uploaded source', 2)
         slot.hold_through_admission()
         result.update(history_result)
@@ -3616,7 +3635,8 @@ def run(args, boats):
                     boat = admit(eligible, job, record)
                 except Failure as exc:
                     if secret:
-                        raise Failure('--secret-file cannot fall back to another provider', exc.code) from exc
+                        result['kind'] = 'refused'
+                        raise Failure('--secret-file cannot fall back to another provider', 70) from exc
                     if args.boat_account or job['create_started'] or exc.code not in (69, 75):
                         raise
                     result['boat_unavailable'] = str(exc)

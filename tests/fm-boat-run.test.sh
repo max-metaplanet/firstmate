@@ -5045,7 +5045,13 @@ print('ok - confirmed create rejections refund only their reservation and allow 
 
 STANDIN = 'dp.st.standin_FAKE0123456789'
 
-def doppler_bin(p, project='core', config='boat_proofs', kind='service_token', fail=False, hang=False):
+SECRET_NAME_LIST = ('NEXT_PUBLIC_SUPABASE_URL_CORE', 'NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY_CORE',
+                    'SUPABASE_SECRET_KEY_CORE', 'CORE_CONNECT_INTERNAL_SECRET',
+                    'CORE_CONNECT_PROTECTION_BYPASS', 'DOPPLER_PROJECT', 'DOPPLER_CONFIG',
+                    'DOPPLER_ENVIRONMENT')
+
+def doppler_bin(p, project='core', config='boat_proofs', kind='service_token', fail=False, hang=False,
+                names=SECRET_NAME_LIST):
     bindir = p / 'fake-doppler'
     bindir.mkdir(exist_ok=True)
     log = shlex.quote(str(p / 'doppler-log'))
@@ -5064,6 +5070,7 @@ def doppler_bin(p, project='core', config='boat_proofs', kind='service_token', f
         + 'case " $* " in\n'
         + '  *" secrets get "*) printf "%s\\n%s\\n" ' + shlex.quote(project) + ' ' + shlex.quote(config) + ' ;;\n'
         + '  *" me --json "*) printf \'{"type":"%s"}\\n\' ' + shlex.quote(kind) + ' ;;\n'
+        + '  *" secrets download "*) printf %s ' + shlex.quote(json.dumps({name: '' for name in names})) + ' ;;\n'
         + '  *) exit 1 ;;\n'
         + 'esac\n')
     script.chmod(0o755)
@@ -5259,8 +5266,9 @@ key.write_text('upstash_fixture_secret')
 key.chmod(0o600)
 (state / 'fixture.json').write_text(json.dumps({'remaining': 0}))
 r, token = secret_launch(p, env)
-assert r.returncode != 0 and b'cannot fall back' in r.stderr, r.stderr
+assert r.returncode == 70 and b'cannot fall back' in r.stderr, r.stderr
 recorded_result = result(p)
+assert recorded_result['kind'] == 'refused', recorded_result
 assert recorded_result['provider'] == 'boat' and 'boat_unavailable' not in recorded_result, recorded_result
 assert not any(key == 'upstash' or value == 'upstash' for key, value in recorded_result.items())
 assert 'upstash' not in json.dumps(recorded_result)
@@ -5328,7 +5336,19 @@ p, state, env = case('secret-in-source')
 r, token = secret_launch(p, env)
 assert r.returncode == 2 and b'uploaded source' in r.stderr, r.stderr
 assert 'new' not in calls(state)
+assert not (p / 'output/upload/source.tar.gz').exists()
 print('ok - secret file: the value in the uploaded source is refused before any Boat call')
+
+p, state, env = case('secret-extra-name')
+r, token = secret_launch(p, env, names=SECRET_NAME_LIST + ('DEV_DB_URL',))
+assert r.returncode == 2 and b'outside the approved set' in r.stderr, r.stderr
+assert not (state / 'calls.jsonl').exists()
+print('ok - secret file: a token that exposes an extra secret name is refused before any Boat call')
+
+p, state, env = case('secret-approved-names')
+r, token = secret_launch(p, env)
+assert r.returncode == 0, r.stderr
+print('ok - secret file: a token exposing only the approved secret names is accepted')
 
 p, state, env = case('secret-absent')
 r = launch(p, env, 'echo plain')
@@ -5344,6 +5364,15 @@ assert not (p / 'output/artifacts.tar.gz').exists()
 output_bytes = b''.join(path.read_bytes() for path in (p / 'output').rglob('*') if path.is_file())
 assert STANDIN.encode() not in output_bytes
 print('ok - secret file: the artifact archive is unpacked and deleted')
+
+p, state, env = case('secret-unsafe-artifact')
+r, token = secret_launch(p, env, 'mkdir report; cat "$FM_SECRET_FILE" > report/log; echo leak > report/.env',
+                         ('--artifact', 'report'))
+assert r.returncode != 0 and b'unsafe returned artifact' in r.stderr, r.stderr
+output_bytes = b''.join(path.read_bytes() for path in (p / 'output').rglob('*') if path.is_file())
+assert STANDIN.encode() not in output_bytes
+assert not (p / 'output/artifacts.tar.gz').exists()
+print('ok - secret file: an unsafe artifact is refused and its archive never lands in the output')
 
 p, state, env = case('secret-other-owner', {'secret_owner': 'root'})
 r, token = secret_launch(p, env)
@@ -5364,6 +5393,12 @@ assert r.returncode == 0, r.stderr
 assert STANDIN.encode() not in (p / 'output/command.log').read_bytes()
 assert b'[REDACTED]' in (p / 'output/command.log').read_bytes()
 print('ok - secret file: a value split across stdout frames is scrubbed in the command log')
+
+p, state, env = case('secret-split-warning', {'stream': 'split-secret-warning', 'split_secret': STANDIN})
+r, token = secret_launch(p, env, 'echo quiet')
+assert r.returncode != 0, r.stderr
+assert STANDIN.encode() not in (p / 'output/command.log').read_bytes()
+print('ok - secret file: a split value beside a non-JSON line is not in the command log')
 
 
 for machine_type, swap in [('large', '0'), ('xlarge', '0'), ('default', '1')]:

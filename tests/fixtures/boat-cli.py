@@ -240,7 +240,7 @@ if command == 'exec':
         elif fault in ('blocking-no-stdout', 'blocking-no-stderr'):
             frames = [dict(terminal, stdout=out.decode(), stderr=err.decode())]
             del frames[0][fault.removeprefix('blocking-no-')]
-        if fault == 'split-secret':
+        if fault in ('split-secret', 'split-secret-warning'):
             secret = fixture['split_secret']
             head, tail = secret[: len(secret) // 2], secret[len(secret) // 2:]
             frames = [{'type': 'attached', 'processId': 7, 'stdoutOffset': 0, 'stderrOffset': 0},
@@ -249,7 +249,10 @@ if command == 'exec':
                       {'type': 'stdout', 'data': tail, 'nextOffset': len(secret)},
                       {'type': 'exit', 'exitCode': 0, 'signal': None, 'status': 'exited',
                        'stdoutOffset': len(secret), 'stderrOffset': len('between')}]
-        text = ''.join(json.dumps(frame) + '\n' for frame in frames)
+            if fault == 'split-secret-warning':
+                frames.insert(2, None)
+        text = ''.join((frame if isinstance(frame, str) else json.dumps(frame)) + '\n' for frame in frames)
+        text = text.replace('null\n', 'warning: unread support response\n', 1)
         warning = 'warning: unread support response. Read it with: boat support --list'
         if fault == 'key-in-warning':
             warning += ' ' + os.environ['BOAT_API_KEY']
