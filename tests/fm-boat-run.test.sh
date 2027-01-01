@@ -5337,6 +5337,8 @@ r, token = secret_launch(p, env)
 assert r.returncode == 2 and b'uploaded source' in r.stderr, r.stderr
 assert 'new' not in calls(state)
 assert not (p / 'output/upload/source.tar.gz').exists()
+assert result(p)['upload_archive'] == 'deleted', result(p)
+assert not (state / 'salvaged').exists()
 print('ok - secret file: the value in the uploaded source is refused before any Boat call')
 
 p, state, env = case('secret-extra-name')

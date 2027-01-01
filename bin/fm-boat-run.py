@@ -1554,6 +1554,28 @@ def salvage_failed(exc):
     return str(exc) if isinstance(exc, Held) else 'salvage failed: %s: %s' % (type(exc).__name__, exc)
 
 
+def drop_secret_archive(output, claim):
+    """Delete this run's upload archive without copying anything out of it.
+
+    A secret run must never salvage: the archive can hold the value, and a
+    salvage writes those files into state/salvaged. The archive is unlinked
+    through the upload directory handle, without following a swapped symlink.
+    """
+    handle, _index, _record = claim
+    try:
+        with upload_directory(output) as fds:
+            if fds is None or not owns_upload(fds, handle):
+                return 'gone'
+            try:
+                os.stat('source.tar.gz', dir_fd=fds[1], follow_symlinks=False)
+            except FileNotFoundError:
+                return 'gone'
+            os.unlink('source.tar.gz', dir_fd=fds[1])
+            return 'deleted'
+    except OSError:
+        return 'delete-failed'
+
+
 def shed_archive(state, output, claim, complete=True, warn=True):
     """Delete this run's own OUTPUT/upload/source.tar.gz once nothing needs it; return what happened.
 
@@ -1582,6 +1604,9 @@ def shed_archive(state, output, claim, complete=True, warn=True):
                 except FileNotFoundError:
                     return 'gone'
             outcome = 'deleted'
+            if JOB_SECRET:
+                os.unlink('source.tar.gz', dir_fd=fds[1])
+                return 'deleted'
             if record.get('keep') is None and complete:
                 if warn:
                     print('boat-offload: kept upload archive %s: the run ended before it was classified'
@@ -3598,7 +3623,7 @@ def run(args, boats):
             root, args.input, upload / 'source.tar.gz', key_files, args.history_depth, args.history_input)
         archived = True
         if secret and (any(secret in arg for arg in sys.argv) or secret_in_source(upload / 'source.tar.gz', secret)):
-            result['upload_archive'] = shed_archive(boat.state, output, claim, warn=False)
+            result['upload_archive'] = drop_secret_archive(output, claim)
             raise Failure('--secret-file value appears in the command or the uploaded source', 2)
         slot.hold_through_admission()
         result.update(history_result)
