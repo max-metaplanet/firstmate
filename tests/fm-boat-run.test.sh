@@ -5162,7 +5162,7 @@ for name, kwargs, message in (
         ('hangs', dict(hang=True), b'timed out')):
     p, state, env = case('secret-doppler-' + name)
     r, token = secret_launch(p, env, **kwargs)
-    assert r.returncode == 69 and message in r.stderr, (name, r.stderr)
+    assert r.returncode == 70 and message in r.stderr, (name, r.stderr)
     assert not (state / 'calls.jsonl').exists(), name
     assert STANDIN.encode() not in r.stdout + r.stderr
 print('ok - secret file: a doppler failure or timeout is refused before any Boat call')
