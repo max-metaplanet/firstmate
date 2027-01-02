@@ -210,8 +210,7 @@ fm_path_size_mtimes() {  # <file>...
 # "size:mtime:identity" per file, the identity being device, inode, birth time,
 # and type and permission bits. A file replaced by a rename inside the same
 # second and at the same size keeps its size and mtime but not its inode, and a
-# chmod moves neither; a key that stands in for a status signature
-# (status_observed_signature) must see both.
+# chmod moves neither; the watcher's idle-verdict input key sees both.
 fm_path_stat_keys() {  # <file>...
   if [ "$_FM_UNAME" = Darwin ]; then
     /usr/bin/stat -f '%z:%m:%d,%i,%B,%p' "$@" 2>/dev/null

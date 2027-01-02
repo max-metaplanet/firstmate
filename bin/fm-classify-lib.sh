@@ -2000,6 +2000,19 @@ _fm_status_stat_fields() {  # <file>
   fi
 }
 
+# _fm_status_stat_fields for many files in one program start: the same format,
+# one line per file in argument order. A file that cannot be stated prints no
+# line, so a caller must check that the line count matches before it pairs a
+# line with a file (status_observed_signature then reads that line through
+# _FM_SIG_PREFETCH_FILE and _FM_SIG_PREFETCH_RAW instead of stating the file).
+_fm_status_stat_fields_many() {  # <file>...
+  if [ "$_FM_CLASSIFY_UNAME_S" = Darwin ]; then
+    LC_ALL=C /usr/bin/stat -f '%HT:%p|%z|%d:%i|%B|%FB' "$@" 2>/dev/null
+  else
+    LC_ALL=C stat -c '%F:%f|%s|%d:%i|%W|%w' "$@" 2>/dev/null
+  fi
+}
+
 # Hex-encode <text> into <output-variable> with no program start.
 # This replaces an `od | tr` pipeline whose three program starts were paid on
 # every signature. LC_ALL=C makes substring indexing byte-wise, so the output is
@@ -2037,7 +2050,11 @@ _fm_status_signature_fields() {  # <file> <size-needed> <identity-needed>
     fi
     return 0
   fi
-  raw=$(_fm_status_stat_fields "$f") || return 0
+  if [ -n "${_FM_SIG_PREFETCH_FILE:-}" ] && [ "$_FM_SIG_PREFETCH_FILE" = "$f" ]; then
+    raw=$_FM_SIG_PREFETCH_RAW
+  else
+    raw=$(_fm_status_stat_fields "$f") || return 0
+  fi
   case "$raw" in *'|'*'|'*'|'*'|'*) ;; *) return 0 ;; esac
   _FM_SIG_PATH_STATE=${raw%%|*}; rest=${raw#*|}
   _FM_SIG_SIZE=${rest%%|*};      rest=${rest#*|}

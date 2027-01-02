@@ -168,6 +168,55 @@ test_a_timer_the_watcher_armed_fires_on_time() {
   pass "a wedge timer the watcher armed itself escalates on the round it comes due"
 }
 
+# (g) A deferral re-arms the wedge timer on the same clock the verdict cache
+# reads: recent run activity defers the escalation three times, each deferral
+# restarts the timer at the pinned clock, and the escalation after the last
+# one still lands on the round it comes due.
+test_a_deferred_timer_still_escalates_on_time() {
+  local dir state fakebin out capture window clock counted key now step since rc
+  dir=$(make_case deferred-timer); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture="$dir/pane.txt"; clock="$dir/clock"; counted="$dir/captures"
+  window="test:fm-quiet"
+  printf 'idle pane' > "$capture"
+  key=$(seed_quiet_task "$state" quiet "$window")
+  : > "$state/crew-state.calls"
+  mkdir -p "$dir/config"
+  now=$((QUIET_EPOCH + 90000))
+  printf '%s\n' "$now" > "$clock"
+  export FM_FAKE_CREW_STATE='state: working · source: run-step · ci running · run activity: recent · run: r1'
+
+  clock_watch "$state" "$fakebin" "$out" "$capture" "$window" "$clock" "$counted"
+  clock_cycles "$state" "$CLOCK_PID" 5 \
+    || { reap "$CLOCK_PID"; fail "the watcher exited before the timer was due: $(cat "$out")"; }
+  since=$(cat "$state/.stale-since-$key" 2>/dev/null || true)
+  [ "$since" = "$now" ] || { reap "$CLOCK_PID"; fail "the timer was not armed at the pinned clock (got '$since')"; }
+
+  for step in 1 2 3; do
+    printf '%s\n' "$((now + step * 240))" > "$clock"
+    clock_cycles "$state" "$CLOCK_PID" 2 \
+      || { reap "$CLOCK_PID"; fail "deferral $step woke instead of deferring: $(cat "$out")"; }
+    since=$(cat "$state/.stale-since-$key" 2>/dev/null || true)
+    [ "$since" = "$((now + step * 240))" ] \
+      || { reap "$CLOCK_PID"; fail "deferral $step re-armed the timer off the pinned clock (got '$since', want $((now + step * 240)))"; }
+  done
+
+  printf '%s\n' "$((now + 4 * 240 - 1))" > "$clock"
+  clock_cycles "$state" "$CLOCK_PID" 2 \
+    || { reap "$CLOCK_PID"; fail "the wedge escalated before the re-armed timer was due: $(cat "$out")"; }
+  ! grep -F 'possible wedge' "$out" >/dev/null \
+    || { reap "$CLOCK_PID"; fail "the wedge escalated one second early: $(cat "$out")"; }
+
+  printf '%s\n' "$((now + 4 * 240))" > "$clock"
+  rc=0
+  wait_for_exit "$CLOCK_PID" 100 || rc=$?
+  [ "$rc" -ne 124 ] || fail "the re-armed timer never escalated: $(cat "$out")"
+  grep -F 'possible wedge' "$out" >/dev/null \
+    || fail "the escalation after the last deferral was not reported: $(cat "$out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the escalation"
+  unset FM_FAKE_CREW_STATE
+  pass "a timer re-armed by run-activity deferrals still escalates on the round it comes due"
+}
+
 # (f) A task with an unhandled steering record is never reused: its window is
 # captured on every round until the worker acknowledges the record.
 test_a_pending_steer_is_never_reused() {
@@ -373,3 +422,4 @@ test_age_bound_notices_a_dead_endpoint_and_an_elapsed_wait
 test_a_status_newer_than_a_day_is_read_every_round
 test_a_timer_the_watcher_armed_fires_on_time
 test_a_pending_steer_is_never_reused
+test_a_deferred_timer_still_escalates_on_time

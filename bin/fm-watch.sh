@@ -1427,7 +1427,7 @@ wedge_defer_writing() {  # <window> <since-file> <triage-label> <idle-age>
   wsf="$STATE/.writing-since-$key"
   [ -e "$wsf" ] || date +%s > "$wsf"
   wage=$(age_of "$wsf")
-  date +%s > "$since_file"
+  wedge_timer_arm "$since_file"
   resurface_absorbed "$win" "$STATE/.writing-resurfaced-$key" "$wage" \
     "stale: $win (idle ${age}s, writing its worktree for ${wage}s, rechecked on a long cadence not a wedge; confirm the writes are real progress)"
   triage_log "absorbed $label (worktree written since the idle window opened, idle ${age}s): $win"
@@ -1672,7 +1672,7 @@ EOF
       ;;
   esac
   clear_write_tracking "$key"
-  date +%s > "$since_file"
+  wedge_timer_arm "$since_file"
   resurface_absorbed "$win" "$STATE/.waiting-resurfaced-$key" "$wage" \
     "stale: $win (idle ${age}s${waited} - $kind, $subject, rechecked on a long cadence not a wedge; $action)" \
     '' "$min_age"
@@ -1737,7 +1737,7 @@ wedge_dead_record() {  # <window> <since-file> <triage-label> <idle-age> <pane-h
   esac
   # Re-arm the idle timer on BOTH paths below, so the backend probe above stays on
   # its once-per-STALE_ESCALATE_SECS budget instead of running on every poll.
-  date +%s > "$since_file"
+  wedge_timer_arm "$since_file"
   id=$hash
   if gen=$(fm_busy_current_gen "$STATE" "$task"); then
     id=$gen
@@ -1849,7 +1849,7 @@ wedge_defer_guard() {  # <window> <since-file> <triage-label> <idle-age> <guard-
   case "$n" in ''|*[!0-9]*) n=0 ;; esac
   [ "$n" -lt "$max" ] || return 1
   printf '%s\n' "$((n + 1))" > "$countf" || return 1
-  date +%s > "$since_file"
+  wedge_timer_arm "$since_file"
   triage_log "absorbed $label (guard ${record%%$'\037'*} reports CRITICAL, deferral $((n + 1)) of $max, idle ${age}s): $win"
   return 0
 }
@@ -1885,8 +1885,7 @@ wedge_timer_check() {  # <window> <since-file> <triage-label> <escalation-count-
       # Publish the repaired timer only after its old write-deferral chain is
       # gone, so observers cannot mistake a new idle window for the old chain.
       clear_write_tracking "$(window_key "$win")"
-      idle_now since
-      printf '%s\n' "$since" > "$since_file"
+      wedge_timer_arm "$since_file"
       triage_log "absorbed $label timer reset: $win"
       ;;
     *)
@@ -1919,7 +1918,7 @@ wedge_timer_check() {  # <window> <since-file> <triage-label> <escalation-count-
           if [ "$absorbs" -lt "$RUN_ACTIVITY_ABSORB_MAX" ]; then
             if printf '%s %s\n' "$run" "$((absorbs + 1))" > "$activity_file"; then
               absorbs=$((absorbs + 1))
-              date +%s > "$since_file"
+              wedge_timer_arm "$since_file"
               triage_log "absorbed $label (recent run activity, deferral $absorbs/$RUN_ACTIVITY_ABSORB_MAX, run $run): $win"
               return 0
             fi
@@ -2595,37 +2594,27 @@ declared_wait_line_for_window() {
   last_read=1
 }
 
-# A status file's reported signature (status_observed_signature) is its type
-# and mode, size, device and inode, and birth time from one stat, plus its kind
-# and readability from file tests. The stat is the part that starts a program,
-# and the one stat this poll already took (idle_inputs_stat, fm_path_stat_keys)
-# holds every one of those stat fields. The key below is that stat line plus the
-# file tests the signature reads, so a file this process already signed under
-# the same key has the same signature, and a restart forgets the remembered one.
-# A symlink is always stated as before: its signature carries the link target,
-# which no field here holds. A file the batched stat did not cover, or whose
-# key moved, is stated as before.
-SIGNAL_SIG_PATH=()
-SIGNAL_SIG_STAT=()
-SIGNAL_SIG_VALUE=()
-
-signal_stat_of() {  # <file> -> this poll's stat key with its file tests, or empty
-  local i bits=''
-  [ ! -L "$1" ] || return 0
-  [ ! -e "$1" ] || bits=${bits}e
-  [ ! -f "$1" ] || bits=${bits}f
-  [ ! -r "$1" ] || bits=${bits}r
-  for ((i = 0; i < ${#IDLE_INPUT_PATHS[@]}; i++)); do
-    [ "${IDLE_INPUT_PATHS[$i]}" = "$1" ] || continue
-    case "${IDLE_INPUT_STATS[$i]}" in
-      [0-9]*:[0-9]*:?*) printf '%s|%s' "${IDLE_INPUT_STATS[$i]}" "$bits" ;;
-    esac
-    return 0
-  done
-}
-
+# A status file's reported signature (status_observed_signature) takes one stat
+# of the file, the part that starts a program, plus file tests and, for a
+# symlink, its link target. Every status file's stat is taken here in one
+# program start with the signature's own format (_fm_status_stat_fields_many),
+# and each signature is then computed by status_observed_signature itself from
+# its line, so the result is the one a per-file call would give. When the lines
+# do not pair up with the files (a file vanished or could not be stated), every
+# file is stated on its own, as before.
 scan_signals() {
-  local f sig sf exclude='' exclude_read=0 seen_sig signal_records='' stat_now i found
+  local f sig sf exclude='' exclude_read=0 seen_sig signal_records='' line si=0
+  local -a sig_paths=() sig_raws=()
+  for f in "$STATE"/*.status; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    sig_paths+=("$f")
+  done
+  if [ "${#sig_paths[@]}" -gt 0 ]; then
+    while IFS= read -r line; do
+      sig_raws+=("$line")
+    done < <(_fm_status_stat_fields_many "${sig_paths[@]}")
+    [ "${#sig_raws[@]}" -eq "${#sig_paths[@]}" ] || sig_raws=()
+  fi
   # A remote mate's own parent channel is not a self-home task status log; the
   # home-shape-aware exclusion and its precedent live in
   # status_scan_parent_channel_exclude (fm-classify-lib.sh).
@@ -2633,43 +2622,21 @@ scan_signals() {
     if [ ! -e "$f" ]; then
       case "$f" in *.status) [ -L "$f" ] || continue ;; *) continue ;; esac
     fi
+    sig=
+    case "$f" in
+      *.status)
+        if [ "${#sig_raws[@]}" -gt 0 ] && [ "${sig_paths[$si]-}" = "$f" ]; then
+          sig=$(_FM_SIG_PREFETCH_FILE=$f _FM_SIG_PREFETCH_RAW=${sig_raws[$si]} \
+            fm_wake_signal_sig "$f") || sig=
+        fi
+        si=$((si + 1))
+        ;;
+    esac
     if [ "$exclude_read" -eq 0 ]; then
       exclude=$(status_scan_parent_channel_exclude "$STATE")
       exclude_read=1
     fi
     [ "$f" = "$exclude" ] && continue
-    sig=
-    case "$f" in
-      *.status)
-        stat_now=$(signal_stat_of "$f")
-        case "$stat_now" in
-          [0-9]*:[0-9]*:*'|'*) ;;
-          *) stat_now= ;;
-        esac
-        if [ -n "$stat_now" ]; then
-          found=0
-          for ((i = 0; i < ${#SIGNAL_SIG_PATH[@]}; i++)); do
-            [ "${SIGNAL_SIG_PATH[$i]}" = "$f" ] || continue
-            if [ "${SIGNAL_SIG_STAT[$i]}" = "$stat_now" ]; then
-              sig=${SIGNAL_SIG_VALUE[$i]}
-              found=1
-            else
-              sig=$(fm_wake_signal_sig "$f") || sig=
-              SIGNAL_SIG_STAT[i]=$stat_now
-              SIGNAL_SIG_VALUE[i]=$sig
-              found=1
-            fi
-            break
-          done
-          if [ "$found" -eq 0 ]; then
-            sig=$(fm_wake_signal_sig "$f") || sig=
-            SIGNAL_SIG_PATH+=("$f")
-            SIGNAL_SIG_STAT+=("$stat_now")
-            SIGNAL_SIG_VALUE+=("$sig")
-          fi
-        fi
-        ;;
-    esac
     if [ -z "$sig" ]; then
       sig=$(fm_wake_signal_sig "$f") || continue
     fi
@@ -3103,6 +3070,16 @@ idle_now() {  # <output-variable>
     ''|*[!0-9]*) fm_epoch_seconds_to "$1" ;;
     *) printf -v "$1" '%s' "$idle_now_pinned" ;;
   esac
+}
+
+# Start or restart a wedge timer at this poll's clock. Every write of a
+# .stale-since-<key> goes through here, so the timer, its check in
+# wedge_timer_check, and the due time a settled verdict records all read the
+# same clock (idle_now), pinned or real.
+wedge_timer_arm() {  # <since-file>
+  local wedge_timer_now
+  idle_now wedge_timer_now
+  printf '%s\n' "$wedge_timer_now" > "$1"
 }
 
 idle_task_input_paths() {  # <task>
@@ -4195,18 +4172,10 @@ EOF
   # hook land seconds apart, and reporting them as separate actionable wakes
   # costs a full firstmate turn each. The re-scan also picks up a newer
   # signature for an already-pending file (last write wins below).
-  # The signal scan reads each status file's size and mtime from the one stat
-  # below, so a file this process already signed and that has not moved pays no
-  # stat of its own. The window list is what that stat walks.
-  recorded_windows poll_windows
-  idle_inputs_stat
   scan_signals pending
   if [ -n "$pending" ]; then
     sleep "$SIGNAL_GRACE"
     watcher_progress_beat
-    # The stat above is older than the grace, so it is taken again: a write
-    # that landed during the grace must reach the re-scan under its new key.
-    idle_inputs_stat
     pending=$(printf '%s\n%s' "$pending" "$(scan_signals)")
     # The final coalesced signal set is the watcher-carried status-change
     # trigger for this home's published summary. Start it before either
@@ -4329,11 +4298,13 @@ EOF
   # stale hash is surfaced, absorbed, or timed toward escalation once (.stale-*
   # remembers the hash already classified, or the declaration a busy pane's
   # crossed turn bound already handed to the away-mode daemon).
-  # poll_windows and the one stat of every task file this poll's verdicts depend
-  # on were taken above the signal scan, which reads the same stat. A window
-  # whose files are unchanged reuses the verdict recorded last poll instead of
+  # One stat of every task file this poll's verdicts depend on, taken after the
+  # signal scan so a write the scan just absorbed is in it. A window whose
+  # files are unchanged reuses the verdict recorded last poll instead of
   # capturing its pane and reading crew state again. The rule lives on
   # idle_verdict_settle, above event_wait_or_sleep.
+  recorded_windows poll_windows
+  idle_inputs_stat
   # One touch, paid only when a window will actually be polled, buys every busy
   # window's busy_turn_over_age check a builtin -ot test instead of its own stat
   # fork; an idle watcher with no recorded windows pays nothing here.
@@ -4480,8 +4451,7 @@ EOF
           if fm_read_file_to stale_seen "$sf"; [ "$stale_seen" != "$h" ]; then
             if crew_is_provably_working "$task"; then
               printf '%s' "$h" > "$sf"
-              idle_now _idle_now
-              printf '%s\n' "$_idle_now" > "$ssf"
+              wedge_timer_arm "$ssf"
               clear_write_tracking "$key"
               triage_log "absorbed stale (provably working, overriding a stale captain-relevant status): $w"
               idle_settle=timer
@@ -4555,8 +4525,7 @@ EOF
               working)
                 clear_pause_tracking "$key"
                 printf '%s' "$h" > "$sf"
-                idle_now _idle_now
-                printf '%s\n' "$_idle_now" > "$ssf"
+                wedge_timer_arm "$ssf"
                 triage_log "absorbed non-terminal stale (provably working): $w"
                 ;;
               paused)

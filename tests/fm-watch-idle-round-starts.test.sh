@@ -23,8 +23,9 @@ QUIET_EPOCH=1700000000
 NOW=$((QUIET_EPOCH + 90000))
 TASKS=71
 IDLE_ROUND_START_LIMIT=50
-# The cycle marker written at the end of round 4; round 5 follows it.
-MEASURE_CYCLE=4
+# Round 5 is the first round after the ladder settles; the watcher stops when
+# round 6 begins, so round 5 is counted whole, its closing wait included.
+MEASURE_ROUND=5
 
 seed_fleet() {  # <state>
   local state=$1 i id window kind status age
@@ -57,19 +58,38 @@ seed_fleet() {  # <state>
   printf 'epoch=%s\ncursor=\n' "$(date +%s)" > "$state/.inactive-outcome-reconcile"
 }
 
+# The counter has three parts, and together they see every program start:
+#   - a shim for every executable on the real PATH, so a program started by its
+#     name, anywhere in the watcher's tree, logs itself (tmux gets a fake);
+#   - BASH_ENV: every bash script started in the tree logs itself, unless a
+#     shim just logged it, so a script started by a path ("$SCRIPT_DIR/...",
+#     "$FM_CREW_STATE_BIN") is counted exactly once;
+#   - a DEBUG trap in the watcher and its subshells for the one case left: a
+#     non-bash program named by a path (/usr/bin/stat, LC_ALL=C /bin/ps, a
+#     path held in a variable). It reads only the word a simple command runs;
+#     bash runs the trap for each simple command, including the ones inside a
+#     pipeline, a $(...), and a compound command, in their own subshells.
 install_counter() {  # <dir>
-  local dir=$1 tool real
+  local dir=$1 real_path d p name
+  local -a dirs=()
   mkdir -p "$dir/shims"
-  for tool in cat ps stat grep date sed jq sleep touch awk tr uname mkdir \
-    basename dirname readlink ln mktemp rm rmdir wc cut tail mv head perl \
-    python3 md5 md5sum shasum cksum sort od chmod cp find; do
-    real=$(command -v "$tool") || continue
-    cat > "$dir/shims/$tool" <<SH
-#!/bin/sh
-printf 'program $tool\n' >> "\$EVENTS"
-exec '$real' "\$@"
-SH
-    chmod +x "$dir/shims/$tool"
+  real_path=${FM_IDLE_ROUND_PATH:-$PATH}
+  IFS=: read -r -a dirs <<< "$real_path"
+  for d in "${dirs[@]}"; do
+    [ -d "$d" ] || continue
+    case "$d" in *[!A-Za-z0-9._/+-]*) continue ;; esac
+    for p in "$d"/*; do
+      name=${p##*/}
+      case "$name" in ''|tmux|*[!A-Za-z0-9._+-]*) continue ;; esac
+      [ -f "$p" ] && [ -x "$p" ] || continue
+      [ ! -e "$dir/shims/$name" ] || continue
+      {
+        printf '#!/bin/sh\n'
+        printf 'printf "program %%s\\n" %s >> "$EVENTS"\n' "$name"
+        printf 'BUDGET_SHIMMED=%s; export BUDGET_SHIMMED\n' "$name"
+        printf 'exec %s "$@"\n' "$p"
+      } > "$dir/shims/$name"
+    done
   done
   cat > "$dir/shims/tmux" <<'SH'
 #!/bin/sh
@@ -89,29 +109,37 @@ if [ "${1:-}" = display-message ]; then
 fi
 exit 1
 SH
-  chmod +x "$dir/shims/tmux"
+  chmod +x "$dir/shims"/*
   cat > "$dir/instrument" <<'SH'
+# A bash script other than the watcher: count it, unless the shim that started
+# it by name already did (bash -c and sh -c carry no script name of their own).
+if [ "$0" != "$BUDGET_TARGET" ]; then
+  case "${BUDGET_SHIMMED-}" in
+    "${0##*/}"|bash|sh) ;;
+    *) printf 'program %s\n' "${0##*/}" >> "$EVENTS" ;;
+  esac
+  unset BUDGET_SHIMMED
+  return 0
+fi
+unset BUDGET_SHIMMED
 [ "${BASH_VERSINFO[0]}" -ge 4 ] || return 0
-# Only the watcher and its own subshells are instrumented. A script the watcher
-# starts has its own $0 and is counted once, where the watcher starts it; the
-# programs it starts by name are counted by the shims.
-[ "$0" = "$BUDGET_TARGET" ] || return 0
-# The word a simple command runs, after VAR=val assignments and the `command`
-# and `exec` prefixes, with one layer of quotes removed and plain $NAME,
-# ${NAME}, and positional references expanded from the command's own scope.
+# The watcher itself. Its rounds are marked where each one starts: the
+# top-of-loop beat in the main process.
 budget_debug() {
-  local __bd_cmd=$1 __bd_caller=$2 __bd_word __bd_name __bd_kind __bd_path __bd_i=0
+  local __bd_cmd=$1 __bd_caller=$2 __bd_word __bd_name __bd_path __bd_head __bd_i=0
   local -a __bd_words=()
   shift 2
-  if [ "$BASHPID" = "$$" ] && [ "$__bd_caller:$__bd_cmd" = main:event_wait_or_sleep ]; then
-    budget_cycle=$((${budget_cycle:-0} + 1))
-    printf 'cycle %s\n' "$budget_cycle" >> "$EVENTS"
-    if [ "$budget_cycle" -ge "$BUDGET_STOP_CYCLE" ]; then
+  if [ "$BASHPID" = "$$" ] && [ "$__bd_caller:$__bd_cmd" = main:watcher_beat ]; then
+    budget_round=$((${budget_round:-0} + 1))
+    if [ "$budget_round" -gt "$BUDGET_LAST_ROUND" ]; then
+      printf 'end %s\n' "$BUDGET_LAST_ROUND" >> "$EVENTS"
       trap - DEBUG
       exit 0
     fi
+    printf 'round %s\n' "$budget_round" >> "$EVENTS"
     return 0
   fi
+  case "$__bd_cmd" in */*|*'$'*) ;; *) return 0 ;; esac
   read -r -a __bd_words <<< "$__bd_cmd" || true
   while [ "$__bd_i" -lt "${#__bd_words[@]}" ]; do
     __bd_word=${__bd_words[$__bd_i]}
@@ -120,14 +148,14 @@ budget_debug() {
         __bd_name=${__bd_word%%=*}
         case "$__bd_name" in *[!A-Za-z0-9_]*) break ;; esac
         ;;
-      command|exec|'!') ;;
+      exec|'!'|command) ;;
+      -p) [ "$__bd_i" -gt 0 ] && [ "${__bd_words[$((__bd_i - 1))]}" = command ] || break ;;
       *) break ;;
     esac
     __bd_i=$((__bd_i + 1))
   done
   [ "$__bd_i" -lt "${#__bd_words[@]}" ] || return 0
   __bd_word=${__bd_words[$__bd_i]}
-  case "$__bd_word" in -*|[0-9]*'>'*|[0-9]*'<'*|'>'*|'<'*) return 0 ;; esac
   case "$__bd_word" in
     \"*\") __bd_word=${__bd_word#\"}; __bd_word=${__bd_word%\"} ;;
     \'*\') __bd_word=${__bd_word#\'}; __bd_word=${__bd_word%\'} ;;
@@ -145,23 +173,18 @@ budget_debug() {
     __bd_i=$((__bd_i + 1))
   done
   case "$__bd_word" in
-    '') return 0 ;;
-    */*) printf 'program %s\n' "${__bd_word##*/}" >> "$EVENTS"; return 0 ;;
+    */*) ;;
+    *) return 0 ;;
+  esac
+  case "$__bd_word" in
     *'$'*|*'`'*) printf 'program ?%s\n' "$__bd_word" >> "$EVENTS"; return 0 ;;
   esac
-  # Functions, and the builtins and keywords a poll runs most, are answered
-  # without the subshell `type` needs.
-  declare -F -- "$__bd_word" >/dev/null 2>&1 && return 0
-  case "$__bd_word" in
-    '['|'[['|'(('|test|printf|echo|local|read|return|set|shift|case|for|while|until|if|\
-    true|false|':'|break|continue|declare|unset|trap|wait|kill|cd|pwd|eval|source|'.'|\
-    shopt|printf|let|exit|builtin|type|hash|getopts|mapfile|readarray|export) return 0 ;;
-  esac
-  __bd_kind=$(type -t -- "$__bd_word" 2>/dev/null) || return 0
-  [ "$__bd_kind" = file ] || return 0
-  __bd_path=$(type -P -- "$__bd_word" 2>/dev/null) || return 0
-  case "$__bd_path" in "$BUDGET_SHIMS"/*) return 0 ;; esac
-  printf 'program %s\n' "$__bd_word" >> "$EVENTS"
+  [ -f "$__bd_word" ] && [ -x "$__bd_word" ] || return 0
+  # A bash script counts itself through BASH_ENV.
+  __bd_head=
+  IFS= read -r __bd_head < "$__bd_word" 2>/dev/null || true
+  case "$__bd_head" in '#!'*bash*) return 0 ;; esac
+  printf 'program %s\n' "${__bd_word##*/}" >> "$EVENTS"
 }
 set -T
 trap 'budget_debug "$BASH_COMMAND" "${FUNCNAME[0]:-main}" "$@"' DEBUG
@@ -169,7 +192,7 @@ SH
 }
 
 test_an_idle_secondmate_round_starts_under_fifty_programs() {
-  local dir state counter events started cycles watcher
+  local dir state counter events started rounds watcher
   dir=$(make_case idle-round)
   state="$dir/state"
   counter="$dir/counter"
@@ -190,22 +213,25 @@ test_an_idle_secondmate_round_starts_under_fifty_programs() {
     FM_FAKE_CREW_STATE='state: working · source: run-step · ci running' \
     FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" \
     BASH_ENV="$counter/instrument" BUDGET_TARGET="$WATCH" \
-    BUDGET_SHIMS="$counter/shims" BUDGET_STOP_CYCLE=$((MEASURE_CYCLE + 1)) \
+    BUDGET_LAST_ROUND="$MEASURE_ROUND" \
     "$watcher" "$WATCH" > "$dir/watch.out" 2>&1
-  cycles=$(awk '$1 == "cycle" { n++ } END { printf "%d", n+0 }' "$events")
-  [ "$cycles" -ge $((MEASURE_CYCLE + 1)) ] \
-    || fail "the idle watcher never finished round $((MEASURE_CYCLE + 1)) ($cycles cycle markers, $(wc -c < "$events" | tr -d ' ') event bytes): $(tail -20 "$dir/watch.out")"
+  rounds=$(awk '$1 == "round" { n++ } END { printf "%d", n+0 }' "$events")
+  [ "$rounds" -ge "$MEASURE_ROUND" ] \
+    || fail "the idle watcher never reached round $MEASURE_ROUND ($rounds round markers, $(wc -c < "$events" | tr -d ' ') event bytes): $(tail -20 "$dir/watch.out")"
   [ -s "$events" ] || fail "the idle watcher wrote no events"
+  grep -qx "end $MEASURE_ROUND" "$events" \
+    || fail "the idle watcher stopped before round $MEASURE_ROUND finished: $(tail -20 "$dir/watch.out")"
   started=$(awk '
-    $1 == "cycle" { cycle=$2; next }
-    cycle == m && $1 == "program" { n++ }
+    $1 == "round" { round=$2; next }
+    $1 == "end" { round=-1; next }
+    round == m && $1 == "program" { n++ }
     END { printf "%d", n+0 }
-  ' m="$MEASURE_CYCLE" "$events")
+  ' m="$MEASURE_ROUND" "$events")
   case "$started" in ''|*[!0-9]*) fail "the idle round count was not a number: $started" ;; esac
   [ "$started" -gt 0 ] \
     || fail "the idle round recorded no program starts; the sampler did not see the round"
   [ "$started" -lt "$IDLE_ROUND_START_LIMIT" ] \
-    || fail "the idle round started $started programs, not under $IDLE_ROUND_START_LIMIT: $(awk -v m="$MEASURE_CYCLE" '$1=="cycle"{c=$2} c==m && $1=="program"{print $2}' "$events" | sort | uniq -c)"
+    || fail "the idle round started $started programs, not under $IDLE_ROUND_START_LIMIT: $(awk -v m="$MEASURE_ROUND" '$1=="round"{c=$2} $1=="end"{c=-1} c==m && $1=="program"{print $2}' "$events" | sort | uniq -c)"
   unset EVENTS
   pass "an idle second-mate round started $started programs"
 }

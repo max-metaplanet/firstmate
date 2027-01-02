@@ -1147,6 +1147,45 @@ test_watcher_rerings_idle_pane_quietly() {
   pass "watcher: an unhandled aged message on an idle pane re-rings without waking firstmate, and the ack silences it"
 }
 
+# A quiet task whose pane has long since settled (an old status, a stable idle
+# pane, a crew that reads as working) is exactly the window the watcher's idle
+# verdict cache would reuse. A rung record that stays unhandled must still get
+# its next doorbell on the grace spacing, not on the cache's 15 minute bound.
+test_watcher_rerings_a_settled_quiet_window_on_grace() {
+  local dir state out log pid rec rings
+  dir=$(setup_watch_case settled-rering)
+  state="$dir/state"; out="$dir/watch.out"; log="$dir/send.log"; : > "$log"
+  printf 'working: still compiling\n' > "$state/t1.status"
+  age_path "$state/t1.status"
+  prime_status_seen "$state" "$state/t1.status"
+  rec=$(inbox_lib "$state" fm_task_inbox_write "$state" t1 "please continue")
+  age_path "$rec"
+  watch_bg "$state" "$dir/fakebin" "$out" \
+    FM_SEND_LOG="$log" FM_FAKE_TMUX_CAPTURE="$(idle_capture "$dir")" \
+    FM_TASK_INBOX_RING_MAX=99 FM_STALE_ESCALATE_SECS=999999 FM_PAUSE_RESURFACE_SECS=999999
+  pid=$!
+  # Enough one-second polls for the ladder to record, count, classify and
+  # settle the idle pane; the record is rung along the way.
+  sleep 6
+  kill -0 "$pid" 2>/dev/null \
+    || fail "the settled quiet window's watcher exited:"$'\n'"$(cat "$out")"
+  grep -qF 'Firstmate instruction waiting' "$log" \
+    || { kill "$pid" 2>/dev/null; fail "the aged record was never rung:"$'\n'"$(cat "$log")"; }
+  : > "$log"
+  local i=0
+  while [ "$i" -lt 40 ]; do
+    grep -qF 'Firstmate instruction waiting' "$log" 2>/dev/null && break
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+    i=$((i + 1))
+  done
+  rings=$(grep -cF 'Firstmate instruction waiting' "$log" 2>/dev/null || true)
+  kill "$pid" 2>/dev/null; wait "$pid" 2>/dev/null
+  [ "${rings:-0}" -ge 1 ] \
+    || fail "a still-unhandled record on a settled window waited past its one-second grace for the next doorbell"
+  pass "watcher: a settled quiet window still re-rings an unhandled record on the grace spacing"
+}
+
 # A fresh process for each check proves the busy budget survives watcher restarts.
 busy_steer_check() {  # <case-dir> [capture] [busy-max]
   PATH="$1/fakebin:$PATH" FM_STATE_OVERRIDE="$1/state" FM_SEND_LOG="$1/send.log" \
@@ -1653,6 +1692,7 @@ test_fire_and_forget_retry_is_owed_once
 test_fire_and_forget_retry_is_quiet_without_the_flag
 test_ring_ladder_policy
 test_watcher_rerings_idle_pane_quietly
+test_watcher_rerings_a_settled_quiet_window_on_grace
 test_watcher_waits_on_busy_pane
 test_watcher_busy_budget_resets_on_ring_and_ack
 test_watcher_busy_bookkeeping_failure_surfaces
