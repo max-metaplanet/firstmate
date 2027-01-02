@@ -454,6 +454,15 @@
 # exits 70 with kind=invalid and is not a reason to fall back to a local run.
 # Local fallback is safe ONLY when result.json kind is unavailable; remote
 # commands can also exit 69/75.
+# FM_BOAT_DELTA=1 opts ordinary fresh core runs into heavy-run snapshot
+# transfers. The default never opens the base registry. The selected Boat
+# account must still list the same ready snapshot under 48 hours old at
+# creation. A delta is a compressed copy of the screened tar with matching
+# Git blobs omitted. The adapter checks the restored tar SHA-256 and every
+# extracted entry before removing the base and dependency caches. On a miss
+# it reports why and uses the full upload under the same gate. Unsafe cleanup
+# or insufficient TTL stops the run. upload_bytes and source_sha256 describe
+# the full local archive as before. Stderr reports successful delta bytes.
 # Upload slots: direct runs share heavy-run's gate (mp-ai tools/heavy-run/lib/gate.js).
 # Ordinary runs reserve archive space, build outside the transfer line, then
 # take a slot with the original priority and timestamp. They hash the screened
