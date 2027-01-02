@@ -769,7 +769,7 @@ worker_run_with_timeout() { # <job-dir> <seconds> <command> [args...]
         attempt=0
         while worker_process_or_group_alive group "$group_pid" && [ "$attempt" -lt 20 ]; do
           attempt=$((attempt + 1))
-          sleep 0.05
+          fm_remote_job_wait 0.05
         done
         worker_signal_process_or_group group KILL "$group_pid"
         cancelled=1
@@ -780,7 +780,7 @@ worker_run_with_timeout() { # <job-dir> <seconds> <command> [args...]
         attempt=0
         while worker_process_or_group_alive group "$group_pid" && [ "$attempt" -lt 20 ]; do
           attempt=$((attempt + 1))
-          sleep 0.05
+          fm_remote_job_wait 0.05
         done
         worker_signal_process_or_group group KILL "$group_pid"
         WORKER_PREEMPTED=1
@@ -788,7 +788,7 @@ worker_run_with_timeout() { # <job-dir> <seconds> <command> [args...]
       fi
       next_check=$((SECONDS + 1))
     fi
-    sleep "$FM_REMOTE_JOB_ACTIVE_POLL_SECONDS"
+    fm_remote_job_wait "$FM_REMOTE_JOB_ACTIVE_POLL_SECONDS"
   done
   wait "$group_pid" 2>/dev/null
   rc=$?
@@ -1199,10 +1199,10 @@ worker_wait_for_work() {
   fi
   if [ "$WORKER_FAST_REMAINING" -gt 0 ]; then
     WORKER_FAST_REMAINING=$((WORKER_FAST_REMAINING - 1))
-    sleep "$FM_REMOTE_JOB_POLL_SECONDS"
+    fm_remote_job_wait "$FM_REMOTE_JOB_POLL_SECONDS"
     return 0
   fi
-  sleep "$WORKER_IDLE_WAIT_SECONDS"
+  fm_remote_job_wait "$WORKER_IDLE_WAIT_SECONDS"
 }
 
 main() {

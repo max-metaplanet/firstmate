@@ -194,6 +194,18 @@ fm_path_mtimes() {  # <file>...
   fi
 }
 
+# Size and mtime of every file in one program start, one "size:mtime" line
+# each, in argument order. The idle-verdict cache keys on both: a rewrite that
+# lands inside the same second changes the size while the mtime stays put, and
+# a key of the mtime alone would keep the verdict from the poll before it.
+fm_path_size_mtimes() {  # <file>...
+  if [ "$_FM_UNAME" = Darwin ]; then
+    /usr/bin/stat -f '%z:%m' "$@" 2>/dev/null
+  else
+    stat -c '%s:%Y' "$@" 2>/dev/null
+  fi
+}
+
 fm_path_age() {
   local path=$1 m now
   m=$(fm_path_mtime "$path") || { echo 999999; return; }
