@@ -126,7 +126,7 @@ unset BUDGET_SHIMMED
 # The watcher itself. Its rounds are marked where each one starts: the
 # top-of-loop beat in the main process.
 budget_debug() {
-  local __bd_cmd=$1 __bd_caller=$2 __bd_word __bd_name __bd_path __bd_head __bd_i=0
+  local __bd_cmd=$1 __bd_caller=$2 __bd_word __bd_name __bd_path __bd_head __bd_i=0 __bd_open __bd_close
   local -a __bd_words=()
   shift 2
   if [ "$BASHPID" = "$$" ] && [ "$__bd_caller:$__bd_cmd" = main:watcher_beat ]; then
@@ -147,6 +147,11 @@ budget_debug() {
       [A-Za-z_]*=*)
         __bd_name=${__bd_word%%=*}
         case "$__bd_name" in *[!A-Za-z0-9_]*) break ;; esac
+        # A substitution that runs past this word (`x=$(f "$a/$b")`) holds the
+        # rest of the command; set -T traces the commands inside it on their own.
+        __bd_open=${__bd_word//[!(]/}
+        __bd_close=${__bd_word//[!)]/}
+        [ "${#__bd_open}" -le "${#__bd_close}" ] || return 0
         ;;
       exec|'!'|command) ;;
       -p) [ "$__bd_i" -gt 0 ] && [ "${__bd_words[$((__bd_i - 1))]}" = command ] || break ;;

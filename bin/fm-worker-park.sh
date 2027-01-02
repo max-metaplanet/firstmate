@@ -166,7 +166,7 @@ park() {
 }
 
 auto() {
-  local line verb='' pr yolo until=0 now minutes=10 lowered phase recorded_line reason
+  local line until=0 now minutes=10 lowered phase recorded_line reason plan
   fm_worker_park_load "$META" && return 0
   line=$(status_current_line "$STATE/$ID.status" '')
   fm_meta_get_to phase "$RECORD" phase
@@ -177,20 +177,20 @@ auto() {
     park "$reason"
     return
   fi
-  status_line_verb "$line" verb
-  fm_meta_get_to pr "$META" pr
-  fm_meta_get_to yolo "$META" yolo
-  if [ "$verb" = "done" ] && [ -n "$pr" ] && [ "$yolo" = off ] && [[ "$line" == *"PR $pr"* ]]; then
-    park "merge approval for $pr"
-    return
-  fi
-  [ "$verb" = paused ] || return 0
+  # fm-worker-park-lib.sh owns which lines auto parks, so the watcher's tick
+  # gate and the tick's own skip read the same answer without the lock.
+  fm_worker_park_auto_plan "$META" "$line" "$CONFIG"
+  plan=$?
+  case "$plan" in
+    0) park "$FM_WORKER_PARK_AUTO_REASON" "$FM_WORKER_PARK_AUTO_UNTIL"; return ;;
+    1) return 0 ;;
+  esac
+  # A paused line with config/worker-park-minutes present: that file is read
+  # and validated here.
   fm_epoch_seconds_to now
   until=$(status_paused_until "$line") || until=0
-  if [ -e "$CONFIG/worker-park-minutes" ]; then
-    minutes=$(cat "$CONFIG/worker-park-minutes") || return 1
-    case "$minutes" in ''|*[!0-9]*|0*|???????*) fail 'invalid config/worker-park-minutes' ;; esac
-  fi
+  minutes=$(cat "$CONFIG/worker-park-minutes") || return 1
+  case "$minutes" in ''|*[!0-9]*|0*|???????*) fail 'invalid config/worker-park-minutes' ;; esac
   lowered=$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')
   case "$lowered" in
     *upstream*maintainer*|*awaiting*maintainer*|*waiting*maintainer*|*merge*bot*|*merge*queue*|*captain*merge*|*captain*review*|*ci-only*|*waiting*' ci'*|*waiting*' checks'*)
@@ -319,11 +319,14 @@ elif [ "$VERB" = tick ]; then
     if [ "$kind" = secondmate ]; then
       if [ -e "$STATE/.secondmate-park-$ID" ] || [ -L "$STATE/.secondmate-park-$ID" ]; then
         "$SCRIPT_DIR/fm-secondmate-park.sh" "$ID" tick || true
-      else
+      elif [ -e "$STATE/.secondmate-tick-report-$ID" ] || [ -L "$STATE/.secondmate-tick-report-$ID" ]; then
         rm -f "$STATE/.secondmate-tick-report-$ID"
       fi
       continue
     fi
+    # A record with no park record and no line auto would park on would take
+    # its lock only to leave without a write.
+    fm_worker_park_tick_wanted "$meta" "$CONFIG" || continue
     one || true
   done
   FM_DATA_OVERRIDE="${FM_DATA_OVERRIDE:-$FM_HOME/data}" FM_CONFIG_OVERRIDE="$CONFIG" FM_STATE_OVERRIDE="$STATE" \

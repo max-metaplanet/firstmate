@@ -3510,41 +3510,28 @@ home_summary_refresh_detached() {
 WORKER_PARK_PID=
 # Every input the tick reads is a path, so an idle home can answer "nothing to
 # do" without the child shell and interpreter it takes to ask. A park record, a
-# deferred-spawn record, or the load policy is work. A task record is work when
-# auto() might park it: its current status line (status_current_line, the line
-# auto() reads) is a paused line or a done line that names a PR. That line is
-# always one of the log's own lines or a decision record whose verb is neither,
-# so a log with no paused or done line anywhere cannot be parked and skips the
-# read. A meta or status this shell cannot read is left for the tick.
+# deferred-spawn record, a secondmate park marker or tick report, or the load
+# policy is work. Any other task record is work when fm_worker_park_tick_wanted
+# says so: it has a line auto() parks on, which fm_worker_park_auto_plan answers
+# with the rules auto() itself uses. The tick leaves a secondmate record to its
+# park marker. A meta or status this shell cannot read is left for the tick.
 # The load policy lives in the config directory the tick samples
 # (fm_project_capacity_config_dir, the same call fm_fleet_load_tick makes). It
 # is resolved last, only when nothing else is pending, and a resolution that
 # fails is work, because the tick reports that failure itself.
 worker_park_tick_pending() {
-  local path meta id status line verb candidate policy_dir
+  local path meta kind policy_dir
   for path in "$STATE"/*.park "$STATE"/*.deferred-spawn.json \
-    "$STATE"/.secondmate-park-*; do
+    "$STATE"/.secondmate-park-* "$STATE"/.secondmate-tick-report-*; do
     [ ! -e "$path" ] && [ ! -L "$path" ] || return 0
   done
   for meta in "$STATE"/*.meta; do
     [ -e "$meta" ] || [ -L "$meta" ] || continue
     [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
-    id=${meta##*/}
-    id=${id%.meta}
-    status="$STATE/$id.status"
-    [ -f "$status" ] && [ -r "$status" ] || return 0
-    candidate=0
-    while IFS= read -r line || [ -n "$line" ]; do
-      status_line_verb "$line" verb
-      case "$verb" in paused|done) candidate=1; break ;; esac
-    done < "$status"
-    [ "$candidate" -eq 1 ] || continue
-    line=$(status_current_line "$status" '')
-    status_line_verb "$line" verb
-    case "$verb" in
-      paused) return 0 ;;
-      done) case "$line" in *'PR '*) return 0 ;; esac ;;
-    esac
+    kind=
+    fm_meta_get_to kind "$meta" kind
+    [ "$kind" != secondmate ] || continue
+    fm_worker_park_tick_wanted "$meta" "$CONFIG" && return 0
   done
   # A home with no parent binding is its own local root, and then
   # fm_project_capacity_config_dir names this home's own config: answered with
