@@ -132,37 +132,64 @@ fm_remote_job_die() {
 
 # A polling wait with no child process, the same shape as fm_poll_wait in
 # bin/fm-wake-lib.sh: a held-open fifo has neither data nor EOF, so read waits
-# the whole timeout. Bash 3.2 has no fractional read timeout, and a host
-# without a usable fifo is probed once; both keep sleep. The fifo lives in the
-# remote-job state directory once that exists and in the shell's own temp
-# before it does, so the wait never needs the home's state directory.
+# the whole timeout, and a trapped signal interrupts it at once. Bash before
+# 4.1 has no fractional read timeout, and a host without a usable fifo is
+# probed once; both keep sleep. The fifo lives in the remote-job state
+# directory once that exists and in the shell's own temp before it does. HUP,
+# INT and TERM are held while the fifo is named on disk and delivered again
+# once it is unlinked, so a signal in that window cannot leave it behind.
 FM_REMOTE_JOB_WAIT_FD=
-fm_remote_job_pause() {  # <seconds>
-  local wait_dir
+FM_REMOTE_JOB_WAIT_SLEEP=0
+_FM_REMOTE_JOB_WAIT_SIGNAL=
+fm_remote_job_pause_ready() { # 0 when fm_remote_job_pause waits with a builtin
+  local wait_dir saved_traps signal opened=0
+  [ "$FM_REMOTE_JOB_WAIT_SLEEP" -eq 0 ] || return 1
+  [ -z "$FM_REMOTE_JOB_WAIT_FD" ] || return 0
   if [ "${BASH_VERSINFO[0]}" -lt 4 ] \
-    || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 1 ]; } \
-    || [[ ! $1 =~ ^[0-9]+([.][0-9]+)?$ ]]; then
-    [ -z "${FM_POLL_SLEEP_LOG:-}" ] || printf '%s\n' "$1" >> "$FM_POLL_SLEEP_LOG"
-    sleep "$1"
-    return
+    || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 1 ]; }; then
+    FM_REMOTE_JOB_WAIT_SLEEP=1
+    return 1
   fi
-  if [ -z "$FM_REMOTE_JOB_WAIT_FD" ]; then
-    wait_dir=$(mktemp -d "${FM_REMOTE_JOB_STATE:-${TMPDIR:-/tmp}}/.remote-wait.XXXXXX") || { sleep "$1"; return; }
+  saved_traps=$(trap -p HUP INT TERM)
+  _FM_REMOTE_JOB_WAIT_SIGNAL=
+  trap '_FM_REMOTE_JOB_WAIT_SIGNAL=${_FM_REMOTE_JOB_WAIT_SIGNAL:-HUP}' HUP
+  trap '_FM_REMOTE_JOB_WAIT_SIGNAL=${_FM_REMOTE_JOB_WAIT_SIGNAL:-INT}' INT
+  trap '_FM_REMOTE_JOB_WAIT_SIGNAL=${_FM_REMOTE_JOB_WAIT_SIGNAL:-TERM}' TERM
+  if wait_dir=$(mktemp -d "${FM_REMOTE_JOB_STATE:-${TMPDIR:-/tmp}}/.remote-wait.XXXXXX"); then
     if mkfifo "$wait_dir/fifo" && { exec {FM_REMOTE_JOB_WAIT_FD}<> "$wait_dir/fifo"; }; then
-      rm -f "$wait_dir/fifo"
-      rmdir "$wait_dir"
-    else
-      rm -f "$wait_dir/fifo"
-      rmdir "$wait_dir"
-      FM_REMOTE_JOB_WAIT_FD=sleep
+      opened=1
     fi
+    rm -f "$wait_dir/fifo"
+    rmdir "$wait_dir"
   fi
-  if [ "$FM_REMOTE_JOB_WAIT_FD" = sleep ]; then
+  trap - HUP INT TERM
+  eval "$saved_traps"
+  if [ "$opened" -eq 1 ]; then
+    :
+  else
+    FM_REMOTE_JOB_WAIT_FD=
+    FM_REMOTE_JOB_WAIT_SLEEP=1
+  fi
+  signal=$_FM_REMOTE_JOB_WAIT_SIGNAL
+  _FM_REMOTE_JOB_WAIT_SIGNAL=
+  [ -z "$signal" ] || kill -s "$signal" "${BASHPID:-$$}"
+  [ "$opened" -eq 1 ]
+}
+
+fm_remote_job_pause() {  # <seconds>
+  local wait_status=0
+  [ -z "${FM_POLL_SLEEP_LOG:-}" ] || printf '%s\n' "$1" >> "$FM_POLL_SLEEP_LOG"
+  if [[ ! $1 =~ ^[0-9]+([.][0-9]+)?$ ]] || ! fm_remote_job_pause_ready; then
     sleep "$1"
     return
   fi
-  [ -z "${FM_POLL_SLEEP_LOG:-}" ] || printf '%s\n' "$1" >> "$FM_POLL_SLEEP_LOG"
-  read -r -t "$1" -u "$FM_REMOTE_JOB_WAIT_FD" _fm_remote_job_wait || true
+  read -r -t "$1" -u "$FM_REMOTE_JOB_WAIT_FD" _fm_remote_job_wait || wait_status=$?
+  if [ "$wait_status" -le 128 ]; then
+    # A closed or readable descriptor returns at once; waiting with sleep from
+    # here on keeps that from turning into a busy loop.
+    FM_REMOTE_JOB_WAIT_SLEEP=1
+    sleep "$1"
+  fi
 }
 
 fm_remote_job_safe_id() {
@@ -508,18 +535,21 @@ fm_remote_job_job_dir() { # <id>
 }
 
 fm_remote_job_regular_bounded() { # <file> <max-bytes>
-  local file=$1 max=$2 bytes content
+  local file=$1 max=$2 bytes content='' rc=0
   [ -f "$file" ] && [ ! -L "$file" ] || return 1
-  if [ "$max" -le 8192 ]; then
-    IFS= read -r -d '' content < "$file"
-    case $? in
-      0) bytes=$(LC_ALL=C wc -c < "$file" | tr -d ' ') || return 1 ;;
-      1) bytes=${#content} ;;
-      *) return 1 ;;
-    esac
-    case "$bytes" in ''|*[!0-9]*) return 1 ;; esac
-    [ "$bytes" -le "$max" ]
-    return
+  if [ "$max" -ge 1 ] && [ "$max" -le 8192 ]; then
+    # A small bound is checked with builtins: read at most max+1 bytes,
+    # stopping at a NUL, in the C locale, where read -n and ${#} count bytes.
+    # End of file before either means the whole file was read and its length
+    # is its size. max+1 bytes read means it is larger than the bound. A NUL,
+    # whose bytes read does not keep, leaves the size to wc below.
+    local LC_ALL=C
+    { IFS= read -r -d '' -n "$((max + 1))" content || rc=$?; } < "$file" 2>/dev/null || return 1
+    if [ "$rc" -ne 0 ]; then
+      [ "${#content}" -le "$max" ]
+      return
+    fi
+    [ "${#content}" -le "$max" ] || return 1
   fi
   bytes=$(LC_ALL=C wc -c < "$file" | tr -d ' ') || return 1
   case "$bytes" in ''|*[!0-9]*) return 1 ;; esac
@@ -1116,8 +1146,8 @@ fm_remote_job_read_single_line() {
   fm_remote_job_regular_bounded "$file" "$max" || return 1
   {
     IFS= read -r value || return 1
-    IFS= read -r extra && return 1
-  } < "$file"
+    ! IFS= read -r extra || return 1
+  } < "$file" || return 1
   [ -n "$value" ] || return 1
   printf '%s\n' "$value"
 }

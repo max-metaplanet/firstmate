@@ -58,34 +58,35 @@ die() { printf 'error: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 
 # A held-open fifo has neither data nor EOF, so read waits the whole timeout
-# and the sample loop starts no program while the log is quiet. Bash 3.2 has
-# no fractional read timeout; it keeps sleep, which is also the fallback when
-# the fifo cannot be created.
+# and the sample loop starts no program while the log is quiet. Bash before
+# 4.1 has no fractional read timeout; it keeps sleep, which is also the
+# fallback when the fifo cannot be created or stops blocking. The fifo is made
+# inside $TMP, which the EXIT trap already removes, so TERM at any point leaves
+# nothing behind.
 DELTA_WAIT_FD=
 delta_wait() {  # <seconds>
-  local wait_dir
+  local wait_status=0
   if [ "${BASH_VERSINFO[0]}" -lt 4 ] \
     || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 1 ]; } \
-    || [[ ! $1 =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+    || [[ ! $1 =~ ^[0-9]+([.][0-9]+)?$ ]] || [ "$DELTA_WAIT_FD" = sleep ]; then
     sleep "$1"
     return
   fi
   if [ -z "$DELTA_WAIT_FD" ]; then
-    wait_dir=$(mktemp -d "${TMPDIR:-/tmp}/.delta-wait.XXXXXX") || { sleep "$1"; return; }
-    if mkfifo "$wait_dir/fifo" && { exec {DELTA_WAIT_FD}<> "$wait_dir/fifo"; }; then
-      rm -f "$wait_dir/fifo"
-      rmdir "$wait_dir"
+    if mkfifo "$TMP/wait-fifo" 2>/dev/null && { exec {DELTA_WAIT_FD}<> "$TMP/wait-fifo"; } 2>/dev/null; then
+      rm -f "$TMP/wait-fifo"
     else
-      rm -f "$wait_dir/fifo"
-      rmdir "$wait_dir"
+      rm -f "$TMP/wait-fifo"
       DELTA_WAIT_FD=sleep
+      sleep "$1"
+      return
     fi
   fi
-  if [ "$DELTA_WAIT_FD" = sleep ]; then
+  read -r -t "$1" -u "$DELTA_WAIT_FD" _delta_wait || wait_status=$?
+  if [ "$wait_status" -le 128 ]; then
+    DELTA_WAIT_FD=sleep
     sleep "$1"
-    return
   fi
-  read -r -t "$1" -u "$DELTA_WAIT_FD" _delta_wait || true
 }
 
 sha256_file() {

@@ -1,7 +1,21 @@
 #!/usr/bin/env bash
 # tests/fm-remote-job-idle-starts.test.sh
-# An idle worker with three quiet lanes starts few programs, and a line appended
-# to state/parent-replies.status is visible to the delta reader within 5 seconds.
+# An idle worker whose three lanes each run a real fm-remote-delta-read.sh long
+# poll on a quiet state/parent-replies.status starts a bounded number of
+# programs, and a line appended to one of those logs reaches its caller within
+# 5 seconds through the same worker and lane.
+#
+# The counter sees every program start in the worker's tree:
+#   - a shim for every executable in the system directories, first on the
+#     worker's PATH and, as ~/.local/bin, second on each job's composed PATH
+#     (after the checkout's own bin), so a program started by name anywhere,
+#     including inside an env -i job, logs itself to a path written into it;
+#   - BASH_ENV: the worker, its lanes and its heartbeat are bash scripts, and
+#     each counts its own start unless a shim just counted it;
+#   - a DEBUG trap in those scripts and their subshells for a non-bash program
+#     named by a path (/bin/ps, "$ps_bin", /usr/bin/env). Jobs run under env -i,
+#     which drops BASH_ENV, so the delta reader is held to programs by name: a
+#     static check below fails if it ever names one by path.
 set -u
 
 # shellcheck source=tests/lib.sh
@@ -20,64 +34,125 @@ REMOTE_ROOT="$TMP_ROOT/remote-root"
 ACCOUNT_HOME="$TMP_ROOT/account"
 STATE_ROOT="$TMP_ROOT/state"
 SHIM="$TMP_ROOT/shims"
-EXEC_LOG="$TMP_ROOT/execs"
-REPLY_HOME="$TMP_ROOT/reply-home"
+EVENTS="$TMP_ROOT/events"
+INSTRUMENT="$TMP_ROOT/instrument"
 WORKER_BASH=${FM_IDLE_WORKER_BASH:-$BASH}
 WORKER_PID=
-READER_PID=
-IDLE_LIMIT=50
+LANES=3
 MEASURE_SECONDS=${FM_IDLE_MEASURE_SECONDS:-30}
+# Expected steady cost in a 30-second window (see the reply notes in the
+# commit): each delta reader stats its log once per 0.5-second sample (3 lanes
+# x 2 x 30 = 180), the dispatcher checks each live lane's identity with ps once
+# a pass (3 x 30 = 90), and the heartbeat's ownership checks run every five
+# seconds (about 6 refreshes x 4). The limit leaves room over that sum.
+IDLE_LIMIT=${FM_IDLE_LIMIT:-400}
+READER_WAIT=120
+SYSTEM_PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
 cleanup() {
-  [ -z "$READER_PID" ] || kill -TERM "$READER_PID" 2>/dev/null || true
-  [ -z "$WORKER_PID" ] || kill -TERM -- "-$WORKER_PID" 2>/dev/null || kill -TERM "$WORKER_PID" 2>/dev/null || true
-  [ -z "$READER_PID" ] || wait "$READER_PID" 2>/dev/null || true
+  [ -z "$WORKER_PID" ] || kill -TERM "$WORKER_PID" 2>/dev/null || true
   [ -z "$WORKER_PID" ] || wait "$WORKER_PID" 2>/dev/null || true
 }
 trap cleanup EXIT
 
-mkdir -p "$REMOTE_ROOT/bin" "$ACCOUNT_HOME" "$REPLY_HOME/state" "$SHIM"
+# The reader runs under env -i, where only the shims see its starts.
+if grep -nE '(^|[[:space:];|&(`"])/(usr/)?s?bin/[A-Za-z]' "$ROOT/bin/fm-remote-delta-read.sh" \
+  | grep -vE '^[0-9]+:[[:space:]]*#' >&2; then
+  fail "fm-remote-delta-read.sh names a program by path, which this count cannot see inside a job"
+fi
+
+mkdir -p "$REMOTE_ROOT/bin" "$ACCOUNT_HOME/.local/bin" "$SHIM"
 cp "$ROOT/bin/fm-remote-job-lib.sh" "$ROOT/bin/fm-remote-job-worker.sh" \
   "$ROOT/bin/fm-remote-delta-read.sh" "$REMOTE_ROOT/bin/"
 printf 'fixture\n' > "$REMOTE_ROOT/AGENTS.md"
-cat > "$REMOTE_ROOT/bin/fm-idle-lane.sh" <<'SH'
-#!/bin/sh
-read -r _ < "$FM_HOME/hold" || true
-SH
-chmod +x "$REMOTE_ROOT/bin/fm-idle-lane.sh"
-: > "$REPLY_HOME/state/parent-replies.status"
 git -C "$REMOTE_ROOT" init -q -b main
 git -C "$REMOTE_ROOT" config user.email test@example.com
 git -C "$REMOTE_ROOT" config user.name Test
 git -C "$REMOTE_ROOT" add AGENTS.md bin
 git -C "$REMOTE_ROOT" commit -qm 'idle fixture'
 
-for tool in sleep chmod mktemp mv rm date stat uname dirname basename wc tr \
-  tail head sort cat mkdir rmdir touch perl shasum sha256sum od awk find \
-  git ln readlink; do
-  real=$(PATH=/usr/bin:/bin:/usr/sbin:/sbin command -v "$tool" 2>/dev/null || true)
-  [ -n "$real" ] || continue
-  cat > "$SHIM/$tool" <<SH
-#!/bin/sh
-printf '%s\n' $tool >> "\$FM_TEST_EXEC_LOG"
-exec $real "\$@"
-SH
-  chmod +x "$SHIM/$tool"
-done
-for tool in /bin/ps /usr/bin/ps; do
-  [ -x "$tool" ] || continue
-  name=${tool##*/}
-  cat > "$SHIM/$name" <<SH
-#!/bin/sh
-printf '%s\n' $tool >> "\$FM_TEST_EXEC_LOG"
-exec $tool "\$@"
-SH
-  chmod +x "$SHIM/$name"
+IFS=: read -r -a system_dirs <<< "$SYSTEM_PATH"
+for dir in "${system_dirs[@]}"; do
+  [ -d "$dir" ] || continue
+  for real in "$dir"/*; do
+    name=${real##*/}
+    case "$name" in ''|*[!A-Za-z0-9._+-]*) continue ;; esac
+    [ -f "$real" ] && [ -x "$real" ] || continue
+    [ ! -e "$SHIM/$name" ] || continue
+    {
+      printf '#!/bin/sh\n'
+      printf 'printf "program %%s\\n" %s >> %s\n' "$name" "$EVENTS"
+      printf 'BUDGET_SHIMMED=%s; export BUDGET_SHIMMED\n' "$name"
+      printf 'exec %s "$@"\n' "$real"
+    } > "$SHIM/$name"
+    chmod +x "$SHIM/$name"
+    cp -p "$SHIM/$name" "$ACCOUNT_HOME/.local/bin/$name"
+  done
 done
 
-# Absolute-path programs bypass PATH. Record the ones the idle path uses.
-HOME="$ACCOUNT_HOME" PATH="$SHIM:/usr/bin:/bin:/usr/sbin:/sbin" \
-  FM_TEST_EXEC_LOG="$EXEC_LOG" FM_ROOT_OVERRIDE="$REMOTE_ROOT" \
+cat > "$INSTRUMENT" <<'SH'
+case "${BUDGET_SHIMMED-}" in
+  "${0##*/}"|bash|sh) ;;
+  *) printf 'program %s\n' "${0##*/}" >> "$EVENTS" ;;
+esac
+unset BUDGET_SHIMMED
+budget_debug() {
+  local __bd_cmd=$1 __bd_word __bd_name __bd_path __bd_head __bd_i=0 __bd_open __bd_close
+  local -a __bd_words=()
+  shift
+  case "$__bd_cmd" in */*|*'$'*) ;; *) return 0 ;; esac
+  read -r -a __bd_words <<< "$__bd_cmd" || true
+  while [ "$__bd_i" -lt "${#__bd_words[@]}" ]; do
+    __bd_word=${__bd_words[$__bd_i]}
+    case "$__bd_word" in
+      [A-Za-z_]*=*)
+        __bd_name=${__bd_word%%=*}
+        case "$__bd_name" in *[!A-Za-z0-9_]*) break ;; esac
+        __bd_open=${__bd_word//[!(]/}
+        __bd_close=${__bd_word//[!)]/}
+        [ "${#__bd_open}" -le "${#__bd_close}" ] || return 0
+        ;;
+      exec|'!'|command|local) ;;
+      -p) [ "$__bd_i" -gt 0 ] && [ "${__bd_words[$((__bd_i - 1))]}" = command ] || break ;;
+      *) break ;;
+    esac
+    __bd_i=$((__bd_i + 1))
+  done
+  [ "$__bd_i" -lt "${#__bd_words[@]}" ] || return 0
+  __bd_word=${__bd_words[$__bd_i]}
+  case "$__bd_word" in
+    \"*\") __bd_word=${__bd_word#\"}; __bd_word=${__bd_word%\"} ;;
+    \'*\') __bd_word=${__bd_word#\'}; __bd_word=${__bd_word%\'} ;;
+  esac
+  __bd_i=0
+  while [ "$__bd_i" -lt 8 ] && [[ "$__bd_word" =~ \$\{?([A-Za-z_][A-Za-z0-9_]*|[0-9@])\}? ]]; do
+    __bd_name=${BASH_REMATCH[1]}
+    case "$__bd_name" in
+      @) __bd_path=${1-} ;;
+      0) __bd_path=$0 ;;
+      [1-9]) __bd_path=${@:__bd_name:1} ;;
+      *) __bd_path=${!__bd_name-} ;;
+    esac
+    __bd_word=${__bd_word/"${BASH_REMATCH[0]}"/$__bd_path}
+    __bd_i=$((__bd_i + 1))
+  done
+  case "$__bd_word" in */*) ;; *) return 0 ;; esac
+  case "$__bd_word" in
+    *'$'*|*'`'*) printf 'program ?%s\n' "$__bd_word" >> "$EVENTS"; return 0 ;;
+  esac
+  [ -f "$__bd_word" ] && [ -x "$__bd_word" ] || return 0
+  __bd_head=
+  IFS= read -r __bd_head < "$__bd_word" 2>/dev/null || true
+  case "$__bd_head" in '#!'*bash*) return 0 ;; esac
+  printf 'program %s\n' "${__bd_word##*/}" >> "$EVENTS"
+}
+set -T
+trap 'budget_debug "$BASH_COMMAND" "$@"' DEBUG
+SH
+
+: > "$EVENTS"
+HOME="$ACCOUNT_HOME" PATH="$SHIM:$SYSTEM_PATH" EVENTS="$EVENTS" BASH_ENV="$INSTRUMENT" \
+  FM_ROOT_OVERRIDE="$REMOTE_ROOT" \
   FM_REMOTE_JOB_STATE_ROOT="$STATE_ROOT" FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux \
   FM_REMOTE_JOB_STAGE_REAP_SECONDS=3600 FM_REMOTE_JOB_REAP_SECONDS=3600 \
   "$WORKER_BASH" "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" --serve \
@@ -92,58 +167,79 @@ done
 
 # shellcheck source=bin/fm-remote-job-lib.sh
 . "$ROOT/bin/fm-remote-job-lib.sh"
+export FM_REMOTE_JOB_STATE_ROOT="$STATE_ROOT"
+empty_sha=$(: | shasum -a 256 | awk '{print $1}')
+JOB_IDS=()
 lane=1
-while [ "$lane" -le 3 ]; do
-  lane_home="$TMP_ROOT/lane-$lane"
-  mkdir -p "$lane_home"
-  mkfifo "$lane_home/hold"
-  FM_REMOTE_JOB_STATE_ROOT="$STATE_ROOT" FM_REMOTE_JOB_QUEUE_TIMEOUT=120 FM_REMOTE_JOB_TIMEOUT=120 \
-    fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$lane_home" fm-idle-lane.sh \
+while [ "$lane" -le "$LANES" ]; do
+  reply_home="$TMP_ROOT/reply-$lane"
+  mkdir -p "$reply_home/state"
+  : > "$reply_home/state/parent-replies.status"
+  FM_REMOTE_JOB_QUEUE_TIMEOUT=60 FM_REMOTE_JOB_TIMEOUT=$((READER_WAIT + 60)) \
+    fm_remote_job_stage "$ACCOUNT_HOME" "$REMOTE_ROOT" "$reply_home" fm-remote-delta-read.sh \
+    state/parent-replies.status 0 "$empty_sha" "$READER_WAIT" \
     < /dev/null >/dev/null || fail "lane $lane did not stage: $FM_REMOTE_JOB_ERROR"
+  JOB_IDS+=("$FM_REMOTE_JOB_ID")
   lane=$((lane + 1))
 done
-lane_deadline=$((SECONDS + 20))
-until [ "$(find "$STATE_ROOT/jobs" -name supervisor -type f 2>/dev/null | wc -l | tr -d ' ')" -eq 3 ] \
-  || [ "$SECONDS" -ge "$lane_deadline" ]; do
+
+lanes_running() {
+  local id
+  for id in "${JOB_IDS[@]}"; do
+    [ "$(fm_remote_job_read_state "$FM_REMOTE_JOB_JOBS/$id" 2>/dev/null || true)" = running ] || return 1
+    [ -f "$FM_REMOTE_JOB_JOBS/$id/.claim/armed" ] || return 1
+  done
+}
+lane_deadline=$((SECONDS + 30))
+until lanes_running || [ "$SECONDS" -ge "$lane_deadline" ]; do
   sleep 0.1
 done
-[ "$(find "$STATE_ROOT/jobs" -name supervisor -type f 2>/dev/null | wc -l | tr -d ' ')" -eq 3 ] \
-  || fail "the idle worker did not start three lanes: $(find "$STATE_ROOT/jobs" -type f | head)"
+lanes_running || fail "the worker did not start $LANES delta-reader lanes: $(tail -20 "$TMP_ROOT/worker.err")"
 
-# Startup and the four fast passes are not the idle steady state.
-settle_deadline=$((SECONDS + 20))
-while [ "$SECONDS" -lt "$settle_deadline" ]; do
-  : > "$EXEC_LOG"
-  sleep 2
-  sleeps=$(grep -cx sleep "$EXEC_LOG" || true)
-  [ "$sleeps" -eq 0 ] && break
+# Lane starts, the dispatcher's fast passes and each reader's first capture
+# are not the idle steady state.
+sleep 5
+for id in "${JOB_IDS[@]}"; do
+  [ "$(fm_remote_job_read_state "$FM_REMOTE_JOB_JOBS/$id")" = running ] \
+    || fail "a delta-reader lane ended before the idle window: $(cat "$FM_REMOTE_JOB_JOBS/$id/stderr" 2>/dev/null)"
 done
-: > "$EXEC_LOG"
-sleep "$MEASURE_SECONDS"
-[ -s "$EXEC_LOG" ] || fail "the idle window recorded no program starts"
-started=$(wc -l < "$EXEC_LOG" | tr -d ' ')
-case "$started" in ''|0|*[!0-9]*) fail "the idle count was not a positive number: '$started'" ;; esac
-[ "$started" -lt "$IDLE_LIMIT" ] \
-  || fail "an idle 3-lane worker started $started programs in ${MEASURE_SECONDS}s: $(sort "$EXEC_LOG" | uniq -c)"
-pass "an idle worker started $started programs in ${MEASURE_SECONDS}s"
 
-empty_sha=$(: | shasum -a 256 | awk '{print $1}')
-FM_HOME="$REPLY_HOME" "$ROOT/bin/fm-remote-delta-read.sh" \
-  state/parent-replies.status 0 "$empty_sha" 8 \
-  > "$TMP_ROOT/reply.out" 2> "$TMP_ROOT/reply.err" &
-READER_PID=$!
-sleep 0.3
+: > "$EVENTS"
+sleep "$MEASURE_SECONDS"
+cp "$EVENTS" "$TMP_ROOT/idle-events"
+started=$(grep -c '^program ' "$TMP_ROOT/idle-events" || true)
+breakdown=$(sed -n 's/^program //p' "$TMP_ROOT/idle-events" | sort | uniq -c | sort -rn)
+printf 'idle %s-lane worker, %ss: %s program starts\n%s\n' "$LANES" "$MEASURE_SECONDS" "$started" "$breakdown"
+case "$started" in ''|0|*[!0-9]*) fail "the idle count was not a positive number: '$started'" ;; esac
+# Each quiet reader stats its log on every sample, so the window must show
+# those stats from all three lanes: proof the readers ran inside the count.
+reader_stats=$(grep -cx 'program stat' "$TMP_ROOT/idle-events" || true)
+[ "$reader_stats" -ge "$((LANES * MEASURE_SECONDS))" ] \
+  || fail "the idle window saw $reader_stats stats, too few for $LANES sampling delta readers"$'\n'"$breakdown"
+! grep -q '^program ?' "$TMP_ROOT/idle-events" \
+  || fail "the counter met a program word it could not resolve"$'\n'"$breakdown"
+[ "$started" -lt "$IDLE_LIMIT" ] \
+  || fail "an idle $LANES-lane worker started $started programs in ${MEASURE_SECONDS}s (limit $IDLE_LIMIT)"$'\n'"$breakdown"
+pass "an idle $LANES-lane worker with real delta readers started $started programs in ${MEASURE_SECONDS}s"
+
+# The same worker, lane and reader pick up a new parent reply.
+first=${JOB_IDS[0]}
 began=$SECONDS
-printf 'working: a new parent reply\n' >> "$REPLY_HOME/state/parent-replies.status"
-wait "$READER_PID" || fail "the parent-reply reader failed: $(cat "$TMP_ROOT/reply.err")"
-READER_PID=
+printf 'working: a new parent reply\n' >> "$TMP_ROOT/reply-1/state/parent-replies.status"
+pickup_deadline=$((SECONDS + 10))
+until [ "$(fm_remote_job_read_state "$FM_REMOTE_JOB_JOBS/$first" 2>/dev/null || true)" = done ] \
+  || [ "$SECONDS" -ge "$pickup_deadline" ]; do
+  sleep 0.05
+done
 elapsed=$((SECONDS - began))
+[ "$(fm_remote_job_read_state "$FM_REMOTE_JOB_JOBS/$first")" = done ] \
+  || fail "the lane's reader did not return the new parent reply: $(cat "$FM_REMOTE_JOB_JOBS/$first/stderr" 2>/dev/null)"
 [ "$elapsed" -le 5 ] || fail "a new parent-replies.status line took ${elapsed}s"
-grep -q 'status=delta' "$TMP_ROOT/reply.out" \
-  || fail "the reader did not return the appended line: $(cat "$TMP_ROOT/reply.out")"
-grep -q 'working: a new parent reply' "$TMP_ROOT/reply.out" \
+grep -q 'status=delta' "$FM_REMOTE_JOB_JOBS/$first/stdout" \
+  || fail "the reader did not return the appended line: $(cat "$FM_REMOTE_JOB_JOBS/$first/stdout")"
+grep -q 'working: a new parent reply' "$FM_REMOTE_JOB_JOBS/$first/stdout" \
   || fail "the reader payload lost the appended line"
-pass "a new parent-replies.status line was visible in ${elapsed}s"
+pass "a new parent-replies.status line reached the lane's caller in ${elapsed}s"
 
 kill -TERM "$WORKER_PID" 2>/dev/null || true
 wait "$WORKER_PID" 2>/dev/null || true

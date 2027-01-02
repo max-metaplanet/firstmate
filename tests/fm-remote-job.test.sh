@@ -164,7 +164,7 @@ SH
   pid=''
   [ -e "$poll_dir/ran" ] || fail "$label lane did not execute its command"
   [ "$(fm_remote_job_read_state "$FM_REMOTE_JOB_JOBS/$FM_REMOTE_JOB_ID")" = 'done' ] || fail "$label lane did not publish completion"
-  grep -qx 1 "$FM_POLL_SLEEP_LOG" || fail "$label lane never sampled at its one-second monitor wait"
+  grep -qx "$expected" "$FM_POLL_SLEEP_LOG" || fail "$label lane never sampled at $expected seconds"
   if [ "$expected" != 0.05 ]; then
     ! grep -qx 0.05 "$FM_POLL_SLEEP_LOG" || fail "$label lane still sampled at the dispatcher default"
   fi

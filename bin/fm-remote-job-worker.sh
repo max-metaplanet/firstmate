@@ -31,9 +31,12 @@
 # scan work and scheduling time. A separate heartbeat process refreshes readiness
 # every five seconds, including during slow scans and sweeps, only while the
 # serving process is alive and its recorded lock ownership still verifies.
-# Five seconds stays inside the probe's ten-second freshness bound, so a live
-# owner is never read as stale. The process-state and lock-owner checks, which
-# start programs, run on that same refresh rather than once a second.
+# Five seconds stays inside the ten-second freshness bound both readers apply
+# (fm_remote_job_probe and fm-remote-doctor.sh's remote_job_probe_ok), so a
+# live owner is never read as stale. The process-state and lock-owner checks,
+# which start programs, run on that same refresh rather than once a second.
+# Where the builtin wait is unavailable the refresh stays once a second, so
+# the heartbeat's TERM is never held behind a five-second child sleep.
 # The heartbeat recreates a missing ready file with the serving process's PID
 # and mode 0600 after verifying ownership, without waiting for the serving loop.
 # Losing lock ownership stops heartbeat refresh; losing the heartbeat process
@@ -140,7 +143,14 @@ worker_heartbeat_loop() { # <account-home> <owner-pid>
     else
       command touch -c -- "$ready" || exit 1
     fi
-    fm_remote_job_pause 5
+    # The builtin wait returns as soon as TERM arrives. A child sleep defers
+    # the trap until it ends, so without the builtin the wait stays one second
+    # and worker_stop_heartbeat waits no longer than it always has.
+    if fm_remote_job_pause_ready; then
+      fm_remote_job_pause 5
+    else
+      fm_remote_job_pause 1
+    fi
   done
 }
 
@@ -678,8 +688,8 @@ worker_read_text() { # <job-dir> <field> <max>
   fm_remote_job_regular_bounded "$job/$field" "$max" || return 1
   {
     IFS= read -r value || return 1
-    IFS= read -r extra && return 1
-  } < "$job/$field"
+    ! IFS= read -r extra || return 1
+  } < "$job/$field" || return 1
   [ -n "$value" ] || return 1
   [ "$(LC_ALL=C tr -cd '\000\015' < "$job/$field" | LC_ALL=C wc -c | tr -d ' ')" -eq 0 ] || return 1
   printf '%s\n' "$value"
@@ -707,7 +717,7 @@ worker_publish_result() { # <job-dir> <exit>
 
 worker_run_with_timeout() { # <job-dir> <seconds> <command> [args...]
   local job=$1 timeout=$2 group_file group_start_file armed_file group_pid group_start
-  local group_tmp group_start_tmp rc tmp deadline next_check attempt remaining timed_out=0 cancelled=0
+  local group_tmp group_start_tmp rc tmp deadline next_check attempt timed_out=0 cancelled=0
   WORKER_PREEMPTED=0
   shift 2
   group_file="$job/.claim/group"
@@ -796,9 +806,7 @@ worker_run_with_timeout() { # <job-dir> <seconds> <command> [args...]
       fi
       next_check=$((SECONDS + 1))
     fi
-    remaining=$((next_check - SECONDS))
-    [ "$remaining" -gt 0 ] || remaining=1
-    fm_remote_job_pause "$remaining"
+    fm_remote_job_pause "$FM_REMOTE_JOB_ACTIVE_POLL_SECONDS"
   done
   wait "$group_pid" 2>/dev/null
   rc=$?
