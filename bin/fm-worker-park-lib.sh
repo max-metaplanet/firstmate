@@ -113,14 +113,44 @@ fm_worker_park_interrupted_ready() { # <meta> <axi-status> <state>
     [ "$(fm_nm_strip_quotes "$(fm_nm_field "$observed" state)")" = open ] || { refuse_park "published PR head differs from pipeline head or PR is terminal"; return 1; }
 }
 
+# Lower <text> into <out-var> as `tr '[:upper:]' '[:lower:]'` does for ASCII:
+# A-Z to a-z and every other byte unchanged. Fails for text holding any byte
+# outside printable ASCII, whose lowering depends on tr's locale; the caller
+# then asks tr.
+# Bash 3.2 has no ${var,,}, so the letters are mapped one at a time.
+_fm_worker_park_ascii_lower_to() { # <out-var> <text>
+  local LC_ALL=C __fwpl_text=$2 __fwpl_out='' __fwpl_c __fwpl_head
+  local __fwpl_upper=ABCDEFGHIJKLMNOPQRSTUVWXYZ __fwpl_lower=abcdefghijklmnopqrstuvwxyz
+  # The letter tests below assume case-sensitive matching.
+  ! shopt -q nocasematch || return 1
+  # Printable ASCII only; a control byte goes to tr too, which costs only a start.
+  case "$__fwpl_text" in *[!\ -~]*) return 1 ;; esac
+  case "$__fwpl_text" in
+    *[ABCDEFGHIJKLMNOPQRSTUVWXYZ]*) ;;
+    *) printf -v "$1" '%s' "$__fwpl_text"; return 0 ;;
+  esac
+  while [ -n "$__fwpl_text" ]; do
+    __fwpl_c=${__fwpl_text:0:1}
+    __fwpl_text=${__fwpl_text:1}
+    case "$__fwpl_c" in
+      [ABCDEFGHIJKLMNOPQRSTUVWXYZ])
+        __fwpl_head=${__fwpl_upper%%"$__fwpl_c"*}
+        __fwpl_c=${__fwpl_lower:${#__fwpl_head}:1} ;;
+    esac
+    __fwpl_out+=$__fwpl_c
+  done
+  printf -v "$1" '%s' "$__fwpl_out"
+}
+
 # What `fm-worker-park.sh auto` decides for a task with no park record, read
 # without writing anything: 0 when it would try to park the worker, with
 # FM_WORKER_PARK_AUTO_REASON and FM_WORKER_PARK_AUTO_UNTIL set to what it would
-# park with; 1 when it would do nothing; 2 when config/worker-park-minutes
-# exists, because auto reads and validates that file itself. <line> is the
-# task's status_current_line. Requires fm-classify-lib.sh.
+# park with; 1 when it would do nothing; 2 when only auto's own reads can say:
+# config/worker-park-minutes exists (auto reads and validates it), or the line
+# holds a byte outside ASCII (auto lowers it with tr). <line> is the task's
+# status_current_line. Requires fm-classify-lib.sh.
 fm_worker_park_auto_plan() { # <meta> <status-line> <config-dir>
-  local meta=$1 line=$2 config=$3 verb='' pr='' yolo='' until=0 now minutes=10 nocase=0 hit=0
+  local meta=$1 line=$2 config=$3 verb='' pr='' yolo='' until=0 now minutes=10 lowered
   FM_WORKER_PARK_AUTO_REASON=
   FM_WORKER_PARK_AUTO_UNTIL=0
   status_line_verb "$line" verb
@@ -135,22 +165,19 @@ fm_worker_park_auto_plan() { # <meta> <status-line> <config-dir>
   fi
   [ "$verb" = paused ] || return 1
   [ ! -e "$config/worker-park-minutes" ] || return 2
-  # status_paused_until only finds a time after the word `until`.
+  _fm_worker_park_ascii_lower_to lowered "$line" || return 2
+  # status_paused_until starts sed, head and date. Its pattern needs the ASCII
+  # letters u-n-t-i-l in some case, so a line without them cannot yield a time
+  # and is answered 0 without the starts.
   case "$line" in
     *[Uu][Nn][Tt][Ii][Ll]*) until=$(status_paused_until "$line") || until=0 ;;
   esac
-  # The same test as lowering the line first, with no program to lower it.
-  ! shopt -q nocasematch || nocase=1
-  shopt -s nocasematch
-  case "$line" in
-    *upstream*maintainer*|*awaiting*maintainer*|*waiting*maintainer*|*merge*bot*|*merge*queue*|*captain*merge*|*captain*review*|*ci-only*|*waiting*' ci'*|*waiting*' checks'*) hit=1 ;;
+  case "$lowered" in
+    *upstream*maintainer*|*awaiting*maintainer*|*waiting*maintainer*|*merge*bot*|*merge*queue*|*captain*merge*|*captain*review*|*ci-only*|*waiting*' ci'*|*waiting*' checks'*)
+      FM_WORKER_PARK_AUTO_REASON=$line
+      FM_WORKER_PARK_AUTO_UNTIL=$until
+      return 0 ;;
   esac
-  [ "$nocase" -eq 1 ] || shopt -u nocasematch
-  if [ "$hit" -eq 1 ]; then
-    FM_WORKER_PARK_AUTO_REASON=$line
-    FM_WORKER_PARK_AUTO_UNTIL=$until
-    return 0
-  fi
   fm_epoch_seconds_to now
   [ "$until" -gt "$((now + minutes * 60))" ] || return 1
   FM_WORKER_PARK_AUTO_REASON=$line

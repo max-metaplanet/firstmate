@@ -185,12 +185,14 @@ auto() {
     0) park "$FM_WORKER_PARK_AUTO_REASON" "$FM_WORKER_PARK_AUTO_UNTIL"; return ;;
     1) return 0 ;;
   esac
-  # A paused line with config/worker-park-minutes present: that file is read
-  # and validated here.
+  # A paused line the plan leaves to auto's own reads: config/worker-park-minutes
+  # is present, or the line holds a byte outside ASCII.
   fm_epoch_seconds_to now
   until=$(status_paused_until "$line") || until=0
-  minutes=$(cat "$CONFIG/worker-park-minutes") || return 1
-  case "$minutes" in ''|*[!0-9]*|0*|???????*) fail 'invalid config/worker-park-minutes' ;; esac
+  if [ -e "$CONFIG/worker-park-minutes" ]; then
+    minutes=$(cat "$CONFIG/worker-park-minutes") || return 1
+    case "$minutes" in ''|*[!0-9]*|0*|???????*) fail 'invalid config/worker-park-minutes' ;; esac
+  fi
   lowered=$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')
   case "$lowered" in
     *upstream*maintainer*|*awaiting*maintainer*|*waiting*maintainer*|*merge*bot*|*merge*queue*|*captain*merge*|*captain*review*|*ci-only*|*waiting*' ci'*|*waiting*' checks'*)
