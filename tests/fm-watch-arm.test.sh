@@ -2001,6 +2001,204 @@ test_pre_lock_confirm_budget_scales_with_load() {
   pass "watch-arm: the pre-lock confirmation budget scales with the run queue and clamps"
 }
 
+# --- a stop is prompt while the watcher waits out a long poll ----------------
+# FM_TEST_BASH names the bash that runs the watcher, the arm, and the library
+# cases below (for example /bin/bash for 3.2.57); unset, the PATH bash does.
+# A shim directory puts it first in PATH, because the arm starts the watcher
+# through its #!/usr/bin/env bash line. FM_WATCH_ARM_ONLY=prompt-stop runs only
+# these cases.
+PROMPT_STOP_POLL=60
+prompt_stop_path() {  # <dir>: print a PATH whose bash is FM_TEST_BASH
+  if [ -n "${FM_TEST_BASH:-}" ]; then
+    mkdir -p "$1/bash-shim"
+    ln -sf "$FM_TEST_BASH" "$1/bash-shim/bash"
+    printf '%s\n' "$1/bash-shim:$PATH"
+  else
+    printf '%s\n' "$PATH"
+  fi
+}
+
+# fm_poll_wait with a deferring handler, as the watcher, the supervision host
+# and the Stop auto-arm install it. A signal before, during, or just after the
+# wait runs the handler once, ends a long wait at once, and leaves nothing that
+# cuts the next wait short. With bash older than 4.1 the wait is the fallback
+# sleep, and the read-boundary cases do not apply.
+test_poll_wait_signal_boundaries() {
+  local dir out status test_path
+  dir=$(make_case poll-wait-signal-boundaries)
+  test_path=$(prompt_stop_path "$dir")
+  out=$(PATH="$test_path" FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" bash -s "$ROOT" "$dir/handled" <<'SH' 2>&1
+set -u
+. "$1/bin/fm-wake-lib.sh"
+handled=$2
+: > "$handled"
+h() { printf '%s\n' "$1" >> "$handled"; }
+trap 'fm_poll_wait_signal h TERM' TERM
+trap 'fm_poll_wait_signal h HUP' HUP
+count() { local n=0 line; while IFS= read -r line; do n=$((n + 1)); done < "$handled"; printf '%s' "$n"; }
+full_wait() {  # <label>: a later 2-second wait must not end early
+  local start=$SECONDS
+  fm_poll_wait 2
+  [ $((SECONDS - start)) -ge 1 ] || { echo "$1: the next wait ended early"; exit 1; }
+  if [ -n "${FM_POLL_WAIT_FD:-}" ] && read -r -t 0 -u "$FM_POLL_WAIT_FD"; then
+    echo "$1: a wake line stayed queued"; exit 1
+  fi
+}
+short_wait() {  # <label> <least-count>
+  local start=$SECONDS
+  fm_poll_wait 30
+  [ $((SECONDS - start)) -le 3 ] || { echo "$1: the signal did not end the wait"; exit 1; }
+  [ "$(count)" -ge "$2" ] || { echo "$1: handler ran $(count) times, expected $2"; exit 1; }
+}
+echo "bash $BASH_VERSION"
+# Before: the trap is installed and the signal lands before the wait starts.
+kill -TERM $$
+[ "$(count)" = 1 ] || { echo "before: handler did not run"; exit 1; }
+full_wait before
+# During: one signal, then two in the same wait.
+( command sleep 0.5; kill -TERM $$ ) &
+short_wait during 2
+wait
+full_wait during
+( command sleep 0.5; kill -TERM $$; kill -HUP $$ ) &
+short_wait during-twice 3
+wait
+[ "$(count)" -le 4 ] || { echo "during-twice: handler ran more than twice"; exit 1; }
+: > "$handled"
+full_wait during-twice
+if [ "${BASH_VERSINFO[0]}" -gt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -ge 1 ]; }; then
+  [ -n "${FM_POLL_WAIT_FD:-}" ] || { echo "the fifo wait was not in use"; exit 1; }
+  # Just inside the start: the wait is active but the read has not begun.
+  read() {
+    if [ "${2:-}" = -t ] && [ "${3:-}" != 0 ] && [ -z "${boundary_done:-}" ]; then
+      boundary_done=1
+      kill -TERM $$
+    fi
+    builtin read "$@"
+  }
+  short_wait at-start 1
+  unset -f read
+  boundary_done=
+  full_wait at-start
+  # Just after the end: the read has returned but the wait is still active,
+  # so the wake line is never read by that wait and must be drained.
+  read() {
+    local rc=0
+    builtin read "$@" || rc=$?
+    if [ "${2:-}" = -t ] && [ "${3:-}" != 0 ] && [ -z "${boundary_done:-}" ]; then
+      boundary_done=1
+      kill -TERM $$
+    fi
+    return "$rc"
+  }
+  fm_poll_wait 0.2
+  unset -f read
+  [ "$(count)" = 2 ] || { echo "at-end: handler ran $(count) times, expected 2"; exit 1; }
+  full_wait at-end
+else
+  echo "fallback sleep in use; read boundaries not applicable"
+  # The fallback sleep must not outlive an interrupted wait.
+  ( command sleep 0.5; kill -TERM $$ ) &
+  short_wait fallback 1
+  wait
+fi
+# After: the signal lands once the wait has returned.
+fm_poll_wait 0.2
+kill -TERM $$
+full_wait after
+echo ok
+SH
+)
+  status=$?
+  [ "$status" -eq 0 ] && [ "${out##*$'\n'}" = ok ] \
+    || fail "a signal at a poll-wait boundary was lost or left a wake queued: $out"
+  pass "watch-arm: a signal before, during, at either edge of, or after a poll wait runs its handler at once ($(printf '%s' "$out" | head -1))"
+}
+
+# The watcher waits out POLL=60 between cycles. --stop must see it gone inside
+# its five-second window, and the exit must leave what any stop leaves: the
+# lock released and downtime published.
+test_stop_is_prompt_during_a_long_poll() {
+  local dir home state fakebin out status test_path started elapsed
+  dir="$TMP_ROOT/prompt-stop"
+  home="$dir/home"
+  state="$home/state"
+  fakebin=$(make_case prompt-stop-bin)/fakebin
+  mkdir -p "$state"
+  test_path=$(prompt_stop_path "$dir")
+  PATH="$test_path" FM_HOME="$home" start_seed_watcher "$state" "$fakebin" "$dir/watch.out" "$PROMPT_STOP_POLL"
+  # Let the first cycle finish so the stop lands inside the long wait.
+  sleep 2
+  is_live_non_zombie "$SEED_PID" || fail "the POLL=$PROMPT_STOP_POLL watcher exited before the stop"
+  started=$SECONDS
+  out=$(PATH="$fakebin:$test_path" FM_HOME="$home" FM_STATE_OVERRIDE="$state" "$WATCH_ARM" --stop 2>&1); status=$?
+  elapsed=$((SECONDS - started))
+  expect_code 0 "$status" "--stop during a POLL=$PROMPT_STOP_POLL wait must succeed: $out"
+  assert_contains "$out" "watcher: stopped pid=$SEED_PID" "--stop must see the waiting watcher gone"
+  [ "$elapsed" -lt 5 ] || fail "--stop took ${elapsed}s against a POLL=$PROMPT_STOP_POLL watcher"
+  wait_for_exit "$SEED_PID" 50 >/dev/null 2>&1 || true
+  kill -0 "$SEED_PID" 2>/dev/null && fail "--stop left the waiting watcher running"
+  [ "$(cat "$state/.watch.lock/pid" 2>/dev/null || true)" != "$SEED_PID" ] \
+    || fail "the stopped watcher did not release its lock"
+  case "$(cat "$state/.watcher-down" 2>/dev/null)" in
+    pending:downtime:*|announced:downtime:*) ;;
+    *) fail "the prompt stop did not publish downtime: $(cat "$state/.watcher-down" 2>/dev/null)" ;;
+  esac
+  pass "watch-arm: --stop ends a watcher inside a POLL=$PROMPT_STOP_POLL wait within ${elapsed}s and leaves the normal stop state"
+}
+
+# --restart against a watcher waiting out POLL=60 stops it inside the arm's
+# window and starts the replacement only after it is gone: sampled throughout,
+# a lock held by another pid never coexists with the old watcher alive.
+test_restart_replaces_a_long_poll_watcher_without_overlap() {
+  local dir home state fakebin test_path armout old lock_pid i overlap=0
+  dir="$TMP_ROOT/prompt-restart"
+  home="$dir/home"
+  state="$home/state"
+  fakebin=$(make_case prompt-restart-bin)/fakebin
+  armout="$dir/arm.out"
+  mkdir -p "$state"
+  test_path=$(prompt_stop_path "$dir")
+  PATH="$test_path" FM_HOME="$home" start_seed_watcher "$state" "$fakebin" "$dir/watch.out" "$PROMPT_STOP_POLL"
+  old=$SEED_PID
+  sleep 2
+  is_live_non_zombie "$old" || fail "the POLL=$PROMPT_STOP_POLL watcher exited before the restart"
+  PATH="$fakebin:$test_path" FM_HOME="$home" FM_STATE_OVERRIDE="$state" \
+    FM_POLL="$PROMPT_STOP_POLL" FM_SIGNAL_GRACE=0 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
+    FM_ARM_CONFIRM_TIMEOUT="$REARM_CONFIRM_SECONDS" \
+    "$WATCH_ARM" --restart > "$armout" 2>&1 &
+  ARM_PID=$!
+  i=0
+  while [ "$i" -lt "$REARM_REPORT_POLLS" ]; do
+    lock_pid=
+    IFS= read -r lock_pid < "$state/.watch.lock/pid" 2>/dev/null || true
+    if [ -n "$lock_pid" ] && [ "$lock_pid" != "$old" ] && kill -0 "$old" 2>/dev/null; then
+      overlap=1
+    fi
+    grep -q '^watcher: started ' "$armout" 2>/dev/null && break
+    is_live_non_zombie "$ARM_PID" || break
+    sleep 0.05
+    i=$((i + 1))
+  done
+  [ "$overlap" -eq 0 ] || fail "the replacement held the lock while the POLL=$PROMPT_STOP_POLL watcher was still alive"
+  grep -q '^watcher: started ' "$armout" \
+    || fail "--restart did not start a replacement for the waiting watcher: $(cat "$armout")"
+  kill -0 "$old" 2>/dev/null && fail "--restart left the waiting watcher running"
+  lock_pid=$(cat "$state/.watch.lock/pid" 2>/dev/null || true)
+  [ -n "$lock_pid" ] && [ "$lock_pid" != "$old" ] \
+    || fail "the replacement does not hold the lock after the restart (lock pid '$lock_pid')"
+  kill -TERM "$ARM_PID" "$lock_pid" 2>/dev/null || true
+  wait_for_exit "$ARM_PID" "$REARM_EXIT_POLLS" >/dev/null 2>&1 || true
+  pass "watch-arm: --restart stops a POLL=$PROMPT_STOP_POLL watcher first, then starts its replacement"
+}
+
+if [ "${FM_WATCH_ARM_ONLY:-}" = prompt-stop ]; then
+  test_poll_wait_signal_boundaries
+  test_stop_is_prompt_during_a_long_poll
+  test_restart_replaces_a_long_poll_watcher_without_overlap
+  exit 0
+fi
+
 test_attached_arm_reports_the_delivered_wake
 test_attached_arm_reports_the_delivered_wake_after_drain
 test_arm_refuses_an_unusable_launch_confirm_window
@@ -2032,6 +2230,9 @@ test_handling_window_close_keeps_the_acknowledgement_valid
 test_moved_generation_acknowledgement_is_self_healing
 test_downtime_marker_does_not_follow_symlink
 test_stop_ends_the_home_watcher_and_publishes_downtime
+test_poll_wait_signal_boundaries
+test_stop_is_prompt_during_a_long_poll
+test_restart_replaces_a_long_poll_watcher_without_overlap
 test_handling_delivered_accepts_already_acked_generation
 test_handling_delivered_rejects_a_superseded_generation
 test_take_over_attaches_to_a_cycle_the_named_arm_does_not_own
