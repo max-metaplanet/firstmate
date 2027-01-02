@@ -473,6 +473,14 @@ fm_watcher_lock_unheld() {
   [ -z "$pid" ]
 }
 
+fm_watcher_home_matches() {
+  [ "$1" = "$2" ] && return 0
+  local recorded_home requested_home
+  recorded_home=$(CDPATH='' cd -- "$1" 2>/dev/null && pwd -P) || return 1
+  requested_home=$(CDPATH='' cd -- "$2" 2>/dev/null && pwd -P) || return 1
+  [ "$recorded_home" = "$requested_home" ]
+}
+
 FM_WATCHER_MATCHED_IDENTITY=
 FM_WATCHER_IDENTITY_CACHE=0
 _FM_WATCHER_IDENTITY_KEY=
@@ -486,7 +494,7 @@ fm_watcher_lock_matches_pid() {
   fm_read_file_to lock_home "$lockdir/fm-home" || return 1
   fm_read_file_to lock_path "$lockdir/watcher-path" || return 1
   fm_read_file_to lock_identity "$lockdir/pid-identity" || return 1
-  [ "$lock_home" = "$home" ] || return 1
+  fm_watcher_home_matches "$lock_home" "$home" || return 1
   [ "$lock_path" = "$watch_path" ] || return 1
   [ -n "$lock_identity" ] || return 1
   # Only an attaching arm opts in. Every poll checks liveness and all lock
