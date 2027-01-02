@@ -2330,11 +2330,11 @@ def symlink_target(name, data, context):
     return target
 
 
-def skip_symlink(name, data, handled_links, context):
+def skip_symlink(name, data, handled_links, context, *, report=True):
     symlink_target(name, data, context)
-    if name not in handled_links:
+    if report and name not in handled_links:
         print('boat-offload: skipped in-repo symlink: ' + name, file=sys.stderr)
-        handled_links.add(name)
+    handled_links.add(name)
 
 
 def archived_link(name, links, files, directories):
@@ -2670,7 +2670,7 @@ def source(root, inputs, archive, key_files, history_depth=None, history_manifes
                                       name == '.claude/skills'):
                 links[name] = target
             else:
-                skip_symlink(name, data, handled_links, 'source refused: ')
+                skip_symlink(name, data, handled_links, 'source refused: ', report=not verify)
             continue
         if (excluded(name) and name not in SOURCE_ALLOWLIST and name not in templates) or (root / name).resolve() in key_files:
             continue
@@ -2766,12 +2766,14 @@ def archive_source(root, names, links, archive, history_depth, key_files, head, 
                          {'schema': 'fm-boat-exclusions.v1', 'objects': refused})
                     if history_depth is not None:
                         raise Failure('history input template refused: ' + name, 2)
-                    print('boat-offload: excluded screened template that failed review: ' + name,
-                          file=sys.stderr)
+                    if not verify:
+                        print('boat-offload: excluded screened template that failed review: ' + name,
+                              file=sys.stderr)
                     continue
                 if name not in templates and not safe_allowlisted(name, data):
-                    print('boat-offload: excluded allowlisted file with credential-looking content: ' +
-                          name, file=sys.stderr)
+                    if not verify:
+                        print('boat-offload: excluded allowlisted file with credential-looking content: ' +
+                              name, file=sys.stderr)
                     continue
                 info = output.gettarinfo(path, arcname=name)
                 info.size = len(data)
@@ -2800,7 +2802,7 @@ def archive_source(root, names, links, archive, history_depth, key_files, head, 
             admitted = kept
         for name, target in sorted(links.items()):
             if name not in admitted:
-                skip_symlink(name, target.encode('utf-8'), handled_links, 'source refused: ')
+                skip_symlink(name, target.encode('utf-8'), handled_links, 'source refused: ', report=not verify)
                 continue
             info = tarfile.TarInfo(name)
             info.type = tarfile.SYMTYPE
