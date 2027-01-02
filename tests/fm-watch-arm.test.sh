@@ -2245,7 +2245,7 @@ test_restart_replaces_a_long_poll_watcher_without_overlap() {
   i=0
   while [ "$i" -lt "$REARM_REPORT_POLLS" ]; do
     lock_pid=
-    IFS= read -r lock_pid < "$state/.watch.lock/pid" 2>/dev/null || true
+    { IFS= read -r lock_pid < "$state/.watch.lock/pid"; } 2>/dev/null || true
     if [ -n "$lock_pid" ] && [ "$lock_pid" != "$old" ] && kill -0 "$old" 2>/dev/null; then
       overlap=1
     fi
