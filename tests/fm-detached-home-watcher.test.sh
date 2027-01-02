@@ -123,6 +123,7 @@ install_fixture_scripts() {
   local dir=$1
   mkdir -p "$dir/bin" "$dir/state" "$dir/config" "$dir/t3base"
   cp "$ROOT/bin/fm-claude-stop-autoarm.sh" "$dir/bin/fm-claude-stop-autoarm.sh"
+  cp "$ROOT/bin/fm-turnend-guard.sh" "$dir/bin/fm-turnend-guard.sh"
   cp "$ROOT/bin/fm-secondmate-park-lib.sh" "$ROOT/bin/fm-secondmate-parent-lib.sh" "$dir/bin/"
   cp "$ROOT/bin/fm-primary-scope-lib.sh" "$dir/bin/fm-primary-scope-lib.sh"
   cp "$ROOT/bin/fm-supervision-lib.sh" "$dir/bin/fm-supervision-lib.sh"
@@ -574,8 +575,37 @@ home_watcher_snapshot() {
     -p ActiveState -p MainPID -p NRestarts --no-page 2>/dev/null || true
 }
 
+test_watcher_home_identity() {
+  local dir other
+  dir=$(make_home)
+  other=$(make_home)
+  HOMES+=("$dir" "$other")
+  ln -s "$dir" "$dir/alias"
+  FM_HOME="$dir" FM_STATE_OVERRIDE="$dir/state" bash -s -- "$dir" "$other" <<'SH' \
+    || fail_home "$dir" "watcher home equivalence or pid identity validation failed"
+. "$1/bin/fm-wake-lib.sh"
+cd "$1" || exit 1
+fm_watcher_home_matches . "$1" || exit 1
+fm_watcher_home_matches "$1" . || exit 1
+fm_watcher_home_matches alias "$1" || exit 1
+fm_watcher_home_matches "$1" alias || exit 1
+fm_watcher_home_matches missing missing || exit 1
+if fm_watcher_home_matches missing ./missing; then exit 1; fi
+if fm_watcher_home_matches . "$2"; then exit 1; fi
+mkdir -p "$STATE/.watch.lock"
+printf '%s\n' "$1" > "$STATE/.watch.lock/fm-home"
+printf '%s\n' "$1/bin/fm-watch.sh" > "$STATE/.watch.lock/watcher-path"
+identity=$(fm_pid_identity "$$") || exit 1
+printf '%s\n' "$identity" > "$STATE/.watch.lock/pid-identity"
+fm_watcher_lock_matches_pid "$STATE" "$1/bin/fm-watch.sh" "$$" . || exit 1
+printf 'wrong-identity\n' > "$STATE/.watch.lock/pid-identity"
+if fm_watcher_lock_matches_pid "$STATE" "$1/bin/fm-watch.sh" "$$" .; then exit 1; fi
+SH
+  pass "watcher home identity accepts physical aliases and preserves pid identity checks"
+}
+
 test_relative_home_systemd_launch() {
-  local dir record binpath park watch expected working_directory out rc launches
+  local dir record binpath park watch expected working_directory out rc launches arm starts
   dir=$(make_home)
   HOMES+=("$dir")
   fm_test_track_watcher_state "$dir/state"
@@ -625,6 +655,32 @@ test_relative_home_systemd_launch() {
   done
   launches=$(grep -c -- '--detached-park' "$record" || true)
   [ "$launches" = 1 ] || fail_home "$dir" "relative home: attaching session launched another park"
+  watch=$(watcher_pid_of "$dir")
+  starts=$(wc -l < "$dir/state/watcher-starts")
+  FM_HOME=. "$dir/bin/fm-watch-arm.sh" >"$dir/state/attach-relative.out" 2>&1 &
+  arm=$!
+  wait_until 10 file_has "$dir/state/attach-relative.out" "watcher: attached pid=$watch " \
+    || fail_home "$dir" "relative home: direct arm did not attach to the parked watcher"
+  kill -TERM "$arm" 2>/dev/null || true
+  wait "$arm" 2>/dev/null || true
+  if grep -q 'watcher: FAILED' "$dir/state/attach-relative.out"; then
+    fail_home "$dir" "relative home: direct arm reported failure"
+  fi
+  [ "$(wc -l < "$dir/state/watcher-starts")" = "$starts" ] \
+    || fail_home "$dir" "relative home: direct arm started another watcher"
+  sleep 2
+  rc=0
+  printf '%s\n' '{"stop_hook_active":false,"session_id":"sess-claude-mode"}' \
+    | CLAUDECODE=1 FM_HOME=. FM_CLAUDE_AUTOARM_SYNC_WAIT_MS=0 FM_CLAUDE_AUTOARM_EPOCH_FRESH=1 \
+      bash "$dir/bin/fm-turnend-guard.sh" --claude >"$dir/state/guard-relative.out" 2>&1 || rc=$?
+  [ "$rc" -eq 0 ] && [ ! -s "$dir/state/guard-relative.out" ] \
+    || fail_home "$dir" "relative home: guard did not recognize healthy supervision"
+  [ ! -e "$dir/state/.claude-autoarm-failure-alarmed" ] \
+    || fail_home "$dir" "relative home: guard wrote a failure alarm"
+  [ "$(watcher_pid_of "$dir")" = "$watch" ] && pid_alive "$watch" \
+    || fail_home "$dir" "relative home: direct arm or guard replaced or stopped the watcher"
+  [ "$(park_pid_of "$dir")" = "$park" ] && pid_alive "$park" \
+    || fail_home "$dir" "relative home: direct arm or guard replaced or stopped the park"
   cd "$working_directory" || fail "relative home: could not restore working directory"
   stop_home "$dir"
   pass "relative home sessions receive actionable wakes and attach to the same healthy park"
@@ -903,6 +959,7 @@ gap_case thread-unknown thread-unknown 0 "an unknown thread leaves the wake queu
 test_two_sessions
 test_model
 test_fake_systemd_run_records_one_launch_per_home
+test_watcher_home_identity
 test_relative_home_systemd_launch
 test_scope_launcher_cleanup_isolated
 test_scope_end_leaves_the_park
