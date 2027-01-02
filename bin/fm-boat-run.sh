@@ -465,8 +465,11 @@
 # creation. A delta is a compressed copy of the screened tar with matching
 # Git blobs omitted. The adapter checks the restored tar SHA-256 and every
 # extracted entry before removing the base and dependency caches. On a miss
-# it reports why and uses the full upload under the same gate. Unsafe cleanup
-# or insufficient TTL stops the run. upload_bytes and source_sha256 describe
+# it reports why and uses the full upload under the same gate. On a delta timeout,
+# cleanup failure or insufficient time, confirm deletion and retry once
+# on a fresh machine.
+# delta_failure_kind identifies the failed stage and delta_restart_reason
+# explains any replacement. upload_bytes and source_sha256 describe
 # the full local archive as before. result.json records upload_mode (full or
 # delta), upload_gave_way, delta_bytes when selected and upload_fallback_reason
 # on fallback. delta_inline_name_count counts members sent verbatim because
@@ -533,11 +536,11 @@
 # the run's ticket fresh. A gate folder that cannot be created, read or
 # written, a lock taken through both tries, or unreadable process start times
 # stop the run before any upload
-# with exit 73 and result.json kind=upload-gate-error. Only a run that gave up
-# its slot during a slow sandbox start waits again after the sandbox exists,
-# and only until its TTL leaves the transfer deadline, the command timeout and
-# 180 seconds of setup; then the run deletes the sandbox and exits 73 with
-# kind=upload-slot-timeout. check-result reports both as adapter-failure, so
+# with exit 73 and result.json kind=upload-gate-error. A slow sandbox start that gave up
+# its slot or a failed delta can require another wait after admission.
+# The deadline reserves transfer time, command timeout and 180 seconds of
+# setup. At expiry a delta run gets the replacement described above.
+# A full upload exits 73 with kind=upload-slot-timeout after deletion. check-result reports both as adapter-failure, so
 # no caller falls back to local execution.
 # result.json records upload_priority, upload_wait_seconds (every slot and
 # archive wait in the run) and upload_wait_before_sandbox_seconds (the part of

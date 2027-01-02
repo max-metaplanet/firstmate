@@ -66,13 +66,14 @@ class Boat:
         result = subprocess.run(argv, capture_output=True)
         if result.returncode:
             raise Failure(result.stderr.decode())
+        return result.stdout
 
 
 class DeltaTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
-        self.home = Path(tmp.name)
+        self.home = Path(tmp.name).resolve()
         self.root = self.home / 'core'
         self.root.mkdir()
         self.remote = self.home / 'vm'
@@ -169,8 +170,9 @@ class DeltaTest(unittest.TestCase):
     def test_dirty(self):
         self.compare(True)
 
-    def fallback(self):
+    def fallback(self, kind):
         self.send()
+        self.assertEqual(self.delta.result['delta_failure_kind'], kind)
         self.assertEqual(self.boat.sends, [self.short, self.upload])
         self.assertEqual(self.boat.slot.taken, 2)
         self.assertFalse(self.base.exists())
@@ -179,36 +181,139 @@ class DeltaTest(unittest.TestCase):
     def test_corruption(self):
         self.build()
         self.boat.corrupt = True
-        self.fallback()
+        self.fallback('delta-check')
 
     def test_transfer(self):
         self.build()
         self.boat.transfer_error = True
-        self.fallback()
+        self.fallback('transfer')
 
     def test_tree_mismatch(self):
         self.build()
         self.delta.tree = '0' * 64
-        self.fallback()
+        self.fallback('tree-check')
 
     def test_swapped_base(self):
         self.build()
         self.delta.row['commit'] = '0' * 40
-        self.fallback()
+        self.fallback('base-check')
 
     def test_cleanup_failure(self):
         self.build()
         self.boat.cleanup_error = True
-        with self.assertRaises(Failure):
+        with self.assertRaisesRegex(runner['RestartFullUpload'], 'cleanup'):
             self.send()
         self.assertEqual(self.boat.commands[-1], delta['CLEAN'])
 
     def test_timeout(self):
         self.build()
         self.boat.corrupt = True
-        with self.assertRaises(runner['UploadSlotTimeout']):
+        with self.assertRaisesRegex(runner['RestartFullUpload'], 'insufficient-ttl'):
             self.send(ttl=200)
         self.assertEqual(len(self.boat.sends), 1)
+
+    def test_transfer_timeout_requires_fresh_machine(self):
+        self.build()
+        self.boat.upload = Mock(side_effect=runner['UploadTimedOut']('timeout'))
+        with self.assertRaisesRegex(runner['RestartFullUpload'], 'transfer-timeout'):
+            self.send()
+        self.assertFalse(self.boat.slot.held)
+        self.assertEqual(self.boat.commands, [])
+        self.assertEqual(self.delta.result['delta_failure_kind'], 'transfer-timeout')
+
+    def test_fallback_slot_timeout(self):
+        self.build()
+        self.boat.transfer_error = True
+        acquire = self.boat.slot.acquire
+
+        def wait(deadline):
+            if self.boat.sends:
+                raise runner['UploadSlotTimeout']('expired')
+            acquire(deadline)
+
+        self.boat.slot.acquire = wait
+        with self.assertRaisesRegex(runner['RestartFullUpload'], 'slot-timeout'):
+            self.send()
+        self.assertFalse(self.boat.slot.held)
+
+    def retry(self, fail_full):
+        boat = self.boat
+        boat.state = self.home / 'state/boat-offload'
+        (boat.state / 'jobs').mkdir(parents=True)
+        boat.account.types = ('large',)
+        boat.account.key_file = self.home / 'unused'
+        args = SimpleNamespace(worktree=self.root, output=self.home / 'out', secret_file=None,
+                               reuse_only=False, history_depth=None, history_input=None, swap_gib=0,
+                               type='large', upload_priority='preflight', boat_account=None,
+                               artifact=[], input=[], timeout=30, command=['true'])
+        events = []
+        command = boat.command
+        upload = boat.upload
+
+        def build(home, root, archive, directory, result):
+            candidate = Delta(home, root, git, archive, directory)
+            candidate.result = result
+            return candidate
+
+        def admit(eligible, job, record, candidate):
+            self.assertTrue(boat.slot.held)
+            if not events:
+                self.assertTrue(candidate.select(boat))
+                job.update(vm_id='first', hard_expires=time.time() + 100)
+            else:
+                self.assertEqual(events, ['first', 'deleted-first'])
+                self.assertIsNone(candidate)
+                job.update(vm_id='second')
+            job.update(create_started=True)
+            events.append(job['vm_id'])
+            return boat
+
+        def cleanup(job, record):
+            events.append('deleted-' + job['vm_id'])
+            job['cleanup'] = 'deleted'
+
+        def send(vm, directory, timeout):
+            self.assertTrue(boat.slot.held)
+            if vm == 'first':
+                raise Failure('private transfer detail')
+            self.assertEqual(directory, args.output / 'upload')
+            if fail_full:
+                raise Failure('full upload failed')
+            upload(vm, directory, timeout)
+
+        def execute(vm, argv, **kwargs):
+            if 'capture_path' in kwargs:
+                events.append('execute-' + vm)
+                return b''
+            if argv[0] == 'cat':
+                return b'0'
+            return command(vm, argv, **kwargs)
+
+        boat.cleanup, boat.command, boat.upload = cleanup, execute, send
+        with patch.dict(os.environ, HEAVY_RUN_UPLOAD_GATE_DIR=str(self.home / 'gate'),
+                        HEAVY_RUN_UPLOAD_SLOTS='1'), patch('signal.signal'):
+            boat.slot = runner['UploadSlot']('preflight', 'core')
+            with patch.dict(runner['run'].__globals__, UploadSlot=Mock(return_value=boat.slot),
+                            check_start=Mock(), execution_owner=Mock(return_value=None),
+                            delta_home=Mock(return_value=self.home), build_delta=build, admit=admit):
+                runner['run'](args, [boat])
+        result = json.loads((args.output / 'result.json').read_text())
+        self.assertNotIn('private transfer detail', str(result))
+        self.assertEqual(result['creates'], 2)
+        self.assertEqual(result['delta_failure_kind'], 'transfer')
+        self.assertEqual(result['delta_restart_reason'], 'insufficient-ttl')
+        self.assertEqual(result['upload_mode'], 'full')
+        self.assertEqual(result['adapter_exit'] == 0, not fail_full)
+        expected = ['first', 'deleted-first', 'second']
+        if not fail_full:
+            expected.append('execute-second')
+        self.assertEqual(events, expected + ['deleted-second'])
+
+    def test_restart_full(self):
+        self.retry(False)
+
+    def test_restart_only_once(self):
+        self.retry(True)
 
     def test_recheck(self):
         self.build()
@@ -345,7 +450,7 @@ class DeltaTest(unittest.TestCase):
     def test_missing_objects(self):
         self.build()
         shutil.rmtree(self.base)
-        self.fallback()
+        self.fallback('restore')
 
     def test_no_matching_members(self):
         self.build()
