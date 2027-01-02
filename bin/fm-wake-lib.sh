@@ -87,20 +87,36 @@ fi
 # (the signal came just as the read returned) is drained before the next wait.
 # Where the fallback sleep runs, it runs in the background under the wait
 # builtin: a foreground sleep holds a trapped signal until it ends, up to the
-# whole POLL, while wait returns as soon as the trap runs. The handler path
-# stops that sleep, so nothing outlives the wait.
+# whole POLL, while wait returns as soon as the trap runs. From before the
+# sleep starts until it is reaped, a handler is only saved, and the sleep is
+# stopped as soon as its PID is known; the saved handler runs once the sleep
+# is reaped, so an exiting handler never leaves it running.
+# FM_POLL_SLEEP_LOG, when set, records each wait's length as the wait begins,
+# after the point where a signal is deferred (a test seam; no program starts).
 _FM_POLL_SLEEP_PID=
+_FM_POLL_SLEEP_DEFERRING=0
 _fm_poll_sleep() {  # <seconds>
-  local sleep_pid sleep_status=0
+  local sleep_pid
+  FM_POLL_WAIT_DEFERRED=()
+  _FM_POLL_SLEEP_DEFERRING=1
   sleep "$1" &
   sleep_pid=$!
   _FM_POLL_SLEEP_PID=$sleep_pid
-  wait "$sleep_pid" 2>/dev/null || sleep_status=$?
-  if [ "$sleep_status" -gt 128 ]; then
-    kill "$sleep_pid" 2>/dev/null || true
+  [ -z "${FM_POLL_SLEEP_LOG:-}" ] || printf '%s\n' "$1" >> "$FM_POLL_SLEEP_LOG"
+  if [ "${#FM_POLL_WAIT_DEFERRED[@]}" -eq 0 ]; then
+    # A handler saved from here on stops the sleep itself, so wait returns.
     wait "$sleep_pid" 2>/dev/null || true
   fi
   _FM_POLL_SLEEP_PID=
+  if [ "${#FM_POLL_WAIT_DEFERRED[@]}" -gt 0 ]; then
+    kill "$sleep_pid" 2>/dev/null || true
+    wait "$sleep_pid" 2>/dev/null || true
+  fi
+  _FM_POLL_SLEEP_DEFERRING=0
+  if [ "${#FM_POLL_WAIT_DEFERRED[@]}" -gt 0 ]; then
+    "${FM_POLL_WAIT_DEFERRED[@]}"
+    FM_POLL_WAIT_DEFERRED=()
+  fi
 }
 fm_poll_wait() {  # <seconds>
   local wait_status=0 wait_dir
@@ -127,6 +143,7 @@ fm_poll_wait() {  # <seconds>
   fi
   _FM_POLL_WAIT_WOKEN=0
   FM_POLL_WAIT_ACTIVE=1
+  [ -z "${FM_POLL_SLEEP_LOG:-}" ] || printf '%s\n' "$1" >> "$FM_POLL_SLEEP_LOG"
   IFS= read -r -t "$1" -u "$FM_POLL_WAIT_FD" _fm_wait_unused || wait_status=$?
   FM_POLL_WAIT_ACTIVE=0
   if [ "$_FM_POLL_WAIT_WOKEN" -eq 1 ] && read -r -t 0 -u "$FM_POLL_WAIT_FD"; then
@@ -150,11 +167,10 @@ fm_poll_wait_signal() {  # <handler> [arguments...]
       _FM_POLL_WAIT_WOKEN=1
       printf '\n' >&"$FM_POLL_WAIT_FD" 2>/dev/null || true
     fi
+  elif [ "$_FM_POLL_SLEEP_DEFERRING" -eq 1 ]; then
+    FM_POLL_WAIT_DEFERRED=("$@")
+    [ -z "$_FM_POLL_SLEEP_PID" ] || kill "$_FM_POLL_SLEEP_PID" 2>/dev/null || true
   else
-    if [ -n "$_FM_POLL_SLEEP_PID" ]; then
-      kill "$_FM_POLL_SLEEP_PID" 2>/dev/null || true
-      _FM_POLL_SLEEP_PID=
-    fi
     "$@"
   fi
 }
