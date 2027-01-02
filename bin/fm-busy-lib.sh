@@ -872,30 +872,33 @@ fm_busy_cursor_turn_state() {  # <transcript>
 }
 
 # fm_busy_grok_tail_busy: the Grok-only temporary rendered-tail fallback.
-# Consumes the tail on stdin; 0 when Grok's verified busy signature matches.
-# FM_BUSY_REGEX still globally overrides the signature, mirroring the
-# historical operator escape hatch.
-fm_busy_grok_tail_lines() {  # -> the last 12 non-blank lines, from FM_BUSY_TAIL
-  local line count=0
-  local -a kept=()
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in *[![:space:]]*) ;; *) continue ;; esac
-    kept+=("$line")
-    count=$((count + 1))
-    [ "$count" -le 12 ] || kept=( "${kept[@]:1}" )
-  done <<< "$FM_BUSY_TAIL"
-  printf '%s\n' "${kept[@]}"
-}
-
+# Consumes the tail on stdin, or from FM_BUSY_TAIL when that is set (even to
+# empty, so an empty capture never reads the caller's stdin); 0 when Grok's
+# verified busy signature matches one of the last 12 non-blank lines (the
+# footer contract: busy-looking text in displayed content must not hide
+# staleness). FM_BUSY_REGEX still globally overrides the signature, mirroring
+# the historical operator escape hatch.
+# The FM_BUSY_TAIL path is the pipeline below in builtins: the same blank-line
+# rule, the same last 12 lines, and the same extended regex matched line by
+# line and case-insensitively, so an anchor binds to one line as grep's does.
 fm_busy_grok_tail_busy() {
-  # A capture this short holds at most the last 12 non-blank lines, so the
-  # reduction and the match stay in this shell. A longer capture keeps the
-  # pipeline, which finds those lines wherever they sit.
-  if [ -n "${FM_BUSY_TAIL:-}" ] && [ "${#FM_BUSY_TAIL}" -le 240 ]; then
-    local kept matched=1 restore_case=0
-    kept=$(fm_busy_grok_tail_lines)
+  if [ -n "${FM_BUSY_TAIL+set}" ]; then
+    local line pattern matched=1 restore_case=0 first
+    local -a kept=()
+    pattern=${FM_BUSY_REGEX:-${FM_DELIVERY_GROK_BUSY_REGEX_DEFAULT:-Ctrl\\+c:cancel}}
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in *[![:space:]]*) kept+=("$line") ;; esac
+    done <<< "$FM_BUSY_TAIL"
+    first=$(( ${#kept[@]} - 12 ))
+    [ "$first" -ge 0 ] || first=0
+    [ "${#kept[@]}" -gt 0 ] || return 1
     shopt -q nocasematch || { shopt -s nocasematch; restore_case=1; }
-    [[ "$kept" =~ ${FM_BUSY_REGEX:-${FM_DELIVERY_GROK_BUSY_REGEX_DEFAULT:-Ctrl\+c:cancel}} ]] && matched=0
+    for line in "${kept[@]:$first}"; do
+      if [[ "$line" =~ $pattern ]]; then
+        matched=0
+        break
+      fi
+    done
     [ "$restore_case" -eq 0 ] || shopt -u nocasematch
     return "$matched"
   fi

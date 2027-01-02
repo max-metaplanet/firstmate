@@ -294,6 +294,10 @@ WATCH_HOME_EXISTED=0
 . "$SCRIPT_DIR/fm-quota-wall-lib.sh"
 # shellcheck source=bin/fm-worker-park-lib.sh
 . "$SCRIPT_DIR/fm-worker-park-lib.sh"
+# The worker-park tick gate resolves the load policy's config directory the way
+# the tick itself does (fm_project_capacity_config_dir).
+# shellcheck source=bin/fm-project-capacity-lib.sh
+. "$SCRIPT_DIR/fm-project-capacity-lib.sh"
 
 WATCH_LOCK="$STATE/.watch.lock"
 WATCH_PATH="$SCRIPT_DIR/fm-watch.sh"
@@ -1881,7 +1885,8 @@ wedge_timer_check() {  # <window> <since-file> <triage-label> <escalation-count-
       # Publish the repaired timer only after its old write-deferral chain is
       # gone, so observers cannot mistake a new idle window for the old chain.
       clear_write_tracking "$(window_key "$win")"
-      date +%s > "$since_file"
+      idle_now since
+      printf '%s\n' "$since" > "$since_file"
       triage_log "absorbed $label timer reset: $win"
       ;;
     *)
@@ -2590,23 +2595,30 @@ declared_wait_line_for_window() {
   last_read=1
 }
 
-# A status file's reported signature is a stat of the file plus a read of its
-# link and mode. The stat is the part that starts a program, and the one stat
-# this poll already took (idle_inputs_stat) holds the same size and mtime. A
-# size and mtime this process has already turned into a signature are the same
-# signature: nothing but a write moves either, and a restart forgets the
-# remembered one, so the first poll after one still states the file. A file the
-# batched stat did not cover, or whose size or mtime moved, is stated as before.
+# A status file's reported signature (status_observed_signature) is its type
+# and mode, size, device and inode, and birth time from one stat, plus its kind
+# and readability from file tests. The stat is the part that starts a program,
+# and the one stat this poll already took (idle_inputs_stat, fm_path_stat_keys)
+# holds every one of those stat fields. The key below is that stat line plus the
+# file tests the signature reads, so a file this process already signed under
+# the same key has the same signature, and a restart forgets the remembered one.
+# A symlink is always stated as before: its signature carries the link target,
+# which no field here holds. A file the batched stat did not cover, or whose
+# key moved, is stated as before.
 SIGNAL_SIG_PATH=()
 SIGNAL_SIG_STAT=()
 SIGNAL_SIG_VALUE=()
 
-signal_stat_of() {  # <file> -> size:mtime from this poll's one stat, or empty
-  local i
+signal_stat_of() {  # <file> -> this poll's stat key with its file tests, or empty
+  local i bits=''
+  [ ! -L "$1" ] || return 0
+  [ ! -e "$1" ] || bits=${bits}e
+  [ ! -f "$1" ] || bits=${bits}f
+  [ ! -r "$1" ] || bits=${bits}r
   for ((i = 0; i < ${#IDLE_INPUT_PATHS[@]}; i++)); do
     [ "${IDLE_INPUT_PATHS[$i]}" = "$1" ] || continue
     case "${IDLE_INPUT_STATS[$i]}" in
-      [0-9]*:[0-9]*) printf '%s' "${IDLE_INPUT_STATS[$i]}" ;;
+      [0-9]*:[0-9]*:?*) printf '%s|%s' "${IDLE_INPUT_STATS[$i]}" "$bits" ;;
     esac
     return 0
   done
@@ -2630,7 +2642,10 @@ scan_signals() {
     case "$f" in
       *.status)
         stat_now=$(signal_stat_of "$f")
-        [[ "$stat_now" =~ ^[0-9]+:[0-9]+$ ]] || stat_now=
+        case "$stat_now" in
+          [0-9]*:[0-9]*:*'|'*) ;;
+          *) stat_now= ;;
+        esac
         if [ -n "$stat_now" ]; then
           found=0
           for ((i = 0; i < ${#SIGNAL_SIG_PATH[@]}; i++)); do
@@ -3037,9 +3052,22 @@ heartbeat_scan_finds_actionable() {
 # not itself rewrite: the task's .meta and .status, its steering inbox, and its
 # check script and sidecar. idle_inputs_stat reads them all in one program start
 # per poll. A file that does not exist is part of the key, so one appearing or
-# vanishing is a change. The ladder's own markers (.hash, .count, .stale and
-# the rest) are NOT in the key: the step rewrites them on the poll that records
-# the verdict, and keying on them would make the next poll look changed.
+# vanishing is a change.
+#
+# Only a settled window is remembered: one whose stale ladder has already done
+# everything the same pane would make it do, so the next poll of it would change
+# nothing until a clock runs out. Settled means the pane hash is classified
+# (.stale-<key> holds it) and one of:
+#   - timer: a wedge timer is armed (.stale-since-<key>), and nothing but its
+#     due time can move it;
+#   - quiet: the hash was already surfaced or handed over, so nothing is left;
+#   - paused: a declared wait is absorbed on its re-surface cadence;
+#   - mate: a secondmate with no declared wait, which never reaches the pane.
+# A pane that is busy, not yet stably stale, or classified on this very poll
+# into a state the next poll would still act on (a new timer, a surface) is read
+# again. The ladder's markers (.stale, .stale-since, .paused, and .afk) are
+# snapshotted with the verdict and compared on reuse, so a marker written or
+# removed by anyone else ends the reuse.
 #
 # A missed dead worker is worse than the program it costs, so three things the
 # files cannot show are still noticed:
@@ -3047,25 +3075,33 @@ heartbeat_scan_finds_actionable() {
 #     re-read every poll: a dead endpoint, a wait whose declared time has
 #     passed, and a PR that merged can all arrive with no write to these files;
 #   - a task quieter than that is re-read once IDLE_VERDICT_MAX_AGE (15 min)
-#     has passed since its verdict was recorded, so a dead endpoint and a wait
-#     whose declared time has passed are still noticed inside that bound. A
-#     merged PR is noticed by the check sweep, which keeps its own cadence and
-#     is not skipped by this cache;
-#   - a wait that declared the instant it would clear, and a wedge timer, both
-#     come due by the clock. The window is re-read on the poll that first
-#     reaches that instant, so neither waits out the 15 minute bound.
-# The remembered verdict is the pane hash, the busy bit, and the crew-state
-# class. It lives only in this process: a restart re-reads every window once.
+#     has passed since its verdict was recorded, so a dead endpoint, a pane that
+#     moved again, and a change in crew state are still noticed inside that
+#     bound. A merged PR is noticed by the check sweep, which keeps its own
+#     cadence and is not skipped by this cache;
+#   - every clock the ladder keeps comes due on its own poll: the wedge timer,
+#     a paused window's re-surface, and the instant a declared wait said it
+#     would clear. The earliest of them is recorded with the verdict, and the
+#     window is read again on the first poll that reaches it.
+# A task with an unhandled steering record or a pending retry ring is never
+# reused: its doorbell ladder is still moving.
+# The record lives only in this process: a restart re-reads every window once.
 IDLE_VERDICT_NEWS_SECS=86400
 IDLE_VERDICT_MAX_AGE=900
 IDLE_INPUT_PATHS=()
 IDLE_INPUT_STATS=()
 
-# FM_IDLE_VERDICT_NOW pins the clock for a test. Unset, this is the real clock.
+# FM_IDLE_VERDICT_NOW pins the clock for a test, and FM_IDLE_VERDICT_NOW_FILE,
+# read on every call, lets a test move that pinned clock inside one watcher.
+# Unset, this is the real clock.
 idle_now() {  # <output-variable>
-  case "${FM_IDLE_VERDICT_NOW:-}" in
+  local idle_now_pinned=${FM_IDLE_VERDICT_NOW:-}
+  if [ -n "${FM_IDLE_VERDICT_NOW_FILE:-}" ]; then
+    fm_read_file_to idle_now_pinned "$FM_IDLE_VERDICT_NOW_FILE" || idle_now_pinned=
+  fi
+  case "$idle_now_pinned" in
     ''|*[!0-9]*) fm_epoch_seconds_to "$1" ;;
-    *) printf -v "$1" '%s' "$FM_IDLE_VERDICT_NOW" ;;
+    *) printf -v "$1" '%s' "$idle_now_pinned" ;;
   esac
 }
 
@@ -3097,7 +3133,7 @@ idle_inputs_stat() {
   while IFS= read -r line; do
     IDLE_INPUT_STATS[i]=$line
     i=$((i + 1))
-  done < <(fm_path_size_mtimes "${IDLE_INPUT_PATHS[@]}")
+  done < <(fm_path_stat_keys "${IDLE_INPUT_PATHS[@]}")
   [ "$i" -eq "${#IDLE_INPUT_PATHS[@]}" ] || IDLE_INPUT_STATS=()
 }
 
@@ -3139,46 +3175,46 @@ idle_status_news() {  # <task>
 # when that stat did not cover it. The news-age test reads it from there so a
 # reused window pays no stat of its own.
 idle_status_mtime() {  # <task>
-  local path=$STATE/$1.status i
+  local path=$STATE/$1.status i mtime
   for ((i = 0; i < ${#IDLE_INPUT_PATHS[@]}; i++)); do
     [ "${IDLE_INPUT_PATHS[$i]}" = "$path" ] || continue
-    printf '%s' "${IDLE_INPUT_STATS[$i]#*:}"
+    mtime=${IDLE_INPUT_STATS[$i]#*:}
+    printf '%s' "${mtime%%:*}"
     return 0
   done
   return 1
 }
 
-# The epoch a paused status line says it will clear, read with builtins. A line
-# that is not the latest event, or that declares no time, returns 1, and the
-# caller keeps the ordinary maximum age. Reading short can only re-check sooner.
-idle_declared_wait_epoch() {  # <status-file>
-  local line verb token paused_line=''
-  [ -f "$1" ] && [ -r "$1" ] || return 1
-  while IFS= read -r line || [ -n "$line" ]; do
-    case "$line" in *:*) ;; *) continue ;; esac
-    verb=${line%%:*}
-    verb=${verb#"${verb%%[![:space:]]*}"}
-    verb=${verb%"${verb##*[![:space:]]}"}
-    case "$verb" in ''|*' '*) continue ;; esac
-    case "$verb" in paused) paused_line=$line ;; *) paused_line='' ;; esac
-  done < "$1"
-  [ -n "$paused_line" ] || return 1
-  case "$paused_line" in *' until '*) token=${paused_line##* until } ;; *) return 1 ;; esac
-  token=${token%%[!0-9T:Z-]*}
-  case "$token" in
-    [0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]Z) ;;
-    [0-9][0-9][0-9][0-9]-[0-1][0-9]-[0-3][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]Z) ;;
-    *) return 1 ;;
-  esac
-  fm_utc_iso_to_epoch "$token"
+# 0 while <task> has a steering record nobody has handled yet, or a retry ring
+# it still owes. The worker's `mv` into handled/ is the acknowledgement, so a
+# record left in the inbox root is unhandled. File tests and a glob only.
+idle_inbox_pending() {  # <task>
+  local dir=$STATE/$1.inbox f
+  [ -d "$dir" ] || return 1
+  [ ! -e "$dir/.retry-ring" ] && [ ! -L "$dir/.retry-ring" ] || return 0
+  for f in "$dir"/*.msg; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
+    return 0
+  done
+  return 1
+}
+
+# The ladder markers a settled verdict stands on, read with builtins.
+idle_ladder_snapshot() {  # <window-key> <output-variable>
+  local key=$1 stale since paused=0 away=0
+  fm_read_file_to stale "$STATE/.stale-$key" || stale='<none>'
+  fm_read_file_to since "$STATE/.stale-since-$key" || since='<none>'
+  { [ ! -e "$STATE/.paused-$key" ] && [ ! -L "$STATE/.paused-$key" ]; } || paused=1
+  ! afk_present || away=1
+  printf -v "$2" '%s|%s|%s|%s' "$stale" "$since" "$paused" "$away"
 }
 
 # 0 when <task> may keep a remembered verdict this poll. A task with news
 # inside the last day never may. A quiet task may until the recorded verdict
-# reaches its maximum age, or until a wait it declared, or its wedge timer,
-# comes due - whichever is sooner.
-idle_verdict_fresh() {  # <task> <window-key> <recorded-epoch>
-  local task=$1 key=$2 recorded=$3 now news due bound
+# reaches its maximum age, or until the earliest clock recorded with it comes
+# due - whichever is sooner.
+idle_verdict_fresh() {  # <task> <recorded-epoch> <due-epoch or empty>
+  local task=$1 recorded=$2 due=$3 now news bound
   idle_now now
   news=$(idle_status_mtime "$task") || return 1
   case "$news" in
@@ -3186,87 +3222,113 @@ idle_verdict_fresh() {  # <task> <window-key> <recorded-epoch>
     *) [ $((now - news)) -ge "$IDLE_VERDICT_NEWS_SECS" ] || return 1 ;;
   esac
   bound=$((recorded + IDLE_VERDICT_MAX_AGE))
-  if due=$(idle_declared_wait_epoch "$STATE/$task.status"); then
-    [ "$due" -ge "$bound" ] || bound=$due
-  fi
-  if [ -f "$STATE/.stale-since-$key" ]; then
-    due=$(fm_read_file_to_value "$STATE/.stale-since-$key")
-    case "$due" in
-      ''|*[!0-9]*) return 1 ;;
-      *) due=$((due + STALE_ESCALATE_SECS)); [ "$due" -ge "$bound" ] || bound=$due ;;
-    esac
-  fi
+  case "$due" in
+    ''|*[!0-9]*) ;;
+    *) [ "$due" -ge "$bound" ] || bound=$due ;;
+  esac
   [ "$now" -lt "$bound" ]
 }
 
-fm_read_file_to_value() {  # <file>
-  local value
-  fm_read_file_to value "$1" || value=
-  printf '%s' "$value"
-}
-
-# Remember the verdict this poll computed, so the next poll of an unchanged
-# window can replay it. The record is the input key, the epoch it was taken,
-# the pane hash, the busy bit, and the crew-state class.
-IDLE_VERDICT_KEY=()
+# The remembered verdicts: window key, input key, the epoch it was taken, the
+# earliest clock due, and the ladder snapshot. An empty input key is a slot
+# whose verdict was forgotten.
+IDLE_VERDICT_WIN=()
+IDLE_VERDICT_INPUT=()
 IDLE_VERDICT_AT=()
-IDLE_VERDICT_HASH=()
-IDLE_VERDICT_BUSY=()
-IDLE_VERDICT_CLASS=()
+IDLE_VERDICT_DUE=()
+IDLE_VERDICT_LADDER=()
 
 idle_verdict_slot() {  # <window-key> -> index, or -1
   local key=$1 i
-  for ((i = 0; i < ${#IDLE_VERDICT_KEY[@]}; i++)); do
-    [ "${IDLE_VERDICT_KEY[$i]%% *}" = "$key" ] && { printf '%s' "$i"; return 0; }
+  for ((i = 0; i < ${#IDLE_VERDICT_WIN[@]}; i++)); do
+    [ "${IDLE_VERDICT_WIN[$i]}" = "$key" ] && { printf '%s' "$i"; return 0; }
   done
   printf '%s' -1
 }
 
-idle_verdict_remember() {  # <window-key> <input-key> <hash> <busy> <class>
-  local slot now
+# A window this poll reads again keeps no old verdict: only the state it
+# settles in on this poll may be remembered.
+idle_verdict_forget() {  # <window-key>
+  local slot
   slot=$(idle_verdict_slot "$1")
+  [ "$slot" -lt 0 ] || IDLE_VERDICT_INPUT[slot]=
+}
+
+# Remember the verdict of a window this poll left settled (see the header), with
+# the earliest clock that ends it. A settle whose clock cannot be read is not
+# remembered, so the window is simply read again.
+idle_verdict_settle() {  # <window-key> <task> <timer|quiet|paused|mate>
+  local key=$1 task=$2 settle=$3 due='' since status_mtime throttle throttle_mtime
+  local wait_line until='' now input ladder slot
+  case "$settle" in
+    timer)
+      fm_read_file_to since "$STATE/.stale-since-$key" || return 0
+      case "$since" in ''|*[!0-9]*) return 0 ;; esac
+      due=$((since + STALE_ESCALATE_SECS))
+      ;;
+    paused)
+      # resurface_absorbed wakes once the status is PAUSE_RESURFACE_SECS old
+      # and its throttle marker is too, so the later of the two is the due time.
+      status_mtime=$(idle_status_mtime "$task") || return 0
+      case "$status_mtime" in ''|*[!0-9]*) return 0 ;; esac
+      due=$((status_mtime + PAUSE_RESURFACE_SECS))
+      throttle="$STATE/.paused-resurfaced-$key"
+      if [ -e "$throttle" ] || [ -L "$throttle" ]; then
+        throttle_mtime=$(stat_mtime "$throttle")
+        case "$throttle_mtime" in ''|*[!0-9]*) return 0 ;; esac
+        [ $((throttle_mtime + PAUSE_RESURFACE_SECS)) -le "$due" ] \
+          || due=$((throttle_mtime + PAUSE_RESURFACE_SECS))
+      fi
+      ;;
+    quiet|mate) ;;
+    *) return 0 ;;
+  esac
+  if [ "$settle" != mate ]; then
+    # The instant a declared wait said it clears is read once here, where the
+    # window was read anyway; the status is in the input key, so a reused
+    # verdict's line, and so its time, cannot have changed. The builtin test
+    # only skips the read for a line that names no `until` at all.
+    wait_line=$(status_declared_wait_line "$STATE/$task.status")
+    case "$wait_line" in
+      *[Uu][Nn][Tt][Ii][Ll]*) until=$(status_paused_until "$wait_line") || until= ;;
+    esac
+    case "$until" in
+      ''|*[!0-9]*) ;;
+      *) if [ -z "$due" ] || [ "$until" -lt "$due" ]; then due=$until; fi ;;
+    esac
+  fi
+  input=$(idle_input_key "$task" "$key")
+  idle_ladder_snapshot "$key" ladder
   idle_now now
+  slot=$(idle_verdict_slot "$key")
   if [ "$slot" -lt 0 ]; then
-    IDLE_VERDICT_KEY+=("$1 $2")
+    IDLE_VERDICT_WIN+=("$key")
+    IDLE_VERDICT_INPUT+=("$input")
     IDLE_VERDICT_AT+=("$now")
-    IDLE_VERDICT_HASH+=("$3")
-    IDLE_VERDICT_BUSY+=("$4")
-    IDLE_VERDICT_CLASS+=("$5")
+    IDLE_VERDICT_DUE+=("$due")
+    IDLE_VERDICT_LADDER+=("$ladder")
   else
-    IDLE_VERDICT_KEY[slot]="$1 $2"
+    IDLE_VERDICT_INPUT[slot]=$input
     IDLE_VERDICT_AT[slot]=$now
-    IDLE_VERDICT_HASH[slot]=$3
-    IDLE_VERDICT_BUSY[slot]=$4
-    IDLE_VERDICT_CLASS[slot]=$5
+    IDLE_VERDICT_DUE[slot]=$due
+    IDLE_VERDICT_LADDER[slot]=$ladder
   fi
 }
 
-# Record that a secondmate's status declared no wait, so the next poll of the
-# same inputs can skip the read that found that out. The pane path never reaches
-# a healthy mate, so this is the only verdict it has: the status line itself.
-# A mate that does declare a wait is left unrecorded and read every poll, which
-# is what serves its bounded re-surface.
-idle_mate_remember_clear() {  # <window-key> <task>
-  idle_verdict_remember "$1" "$(idle_input_key "$2" "$1")" '' '' ''
-}
-
-# 0 when this window's inputs match its remembered verdict and that verdict is
-# still inside its age. Publishes the remembered hash, busy bit, and class.
+# 0 when this window's inputs and ladder markers match its remembered verdict,
+# nothing is pending in its steering inbox, and no clock recorded with the
+# verdict has come due.
 idle_verdict_reuse() {  # <task> <window-key>
-  local task=$1 key=$2 slot record input
-  IDLE_REUSED_HASH=
-  IDLE_REUSED_BUSY=
-  IDLE_REUSED_CLASS=
+  local task=$1 key=$2 slot input ladder
   slot=$(idle_verdict_slot "$key")
   [ "$slot" -ge 0 ] || return 1
-  record=${IDLE_VERDICT_KEY[$slot]}
+  [ -n "${IDLE_VERDICT_INPUT[$slot]}" ] || return 1
+  ! idle_inbox_pending "$task" || return 1
   input=$(idle_input_key "$task" "$key")
-  [ "${record#* }" = "$input" ] || return 1
-  idle_verdict_fresh "$task" "$key" "${IDLE_VERDICT_AT[$slot]}" || return 1
-  IDLE_REUSED_HASH=${IDLE_VERDICT_HASH[$slot]}
-  IDLE_REUSED_BUSY=${IDLE_VERDICT_BUSY[$slot]}
-  IDLE_REUSED_CLASS=${IDLE_VERDICT_CLASS[$slot]}
-  return 0
+  [ "${IDLE_VERDICT_INPUT[$slot]}" = "$input" ] || return 1
+  idle_ladder_snapshot "$key" ladder
+  [ "${IDLE_VERDICT_LADDER[$slot]}" = "$ladder" ] || return 1
+  idle_verdict_fresh "$task" "${IDLE_VERDICT_AT[$slot]}" "${IDLE_VERDICT_DUE[$slot]}"
 }
 
 # event_wait_or_sleep: the terminal wait of each supervision cycle. For a home
@@ -3530,69 +3592,46 @@ home_summary_refresh_detached() {
 # beside the poll exactly like publication; per-task park locks keep an
 # overlapping tick from acting on the same worker twice.
 WORKER_PARK_PID=
-# The load policy the tick would sample. A home with no parent binding, and a
-# remote binding, read this home's own config: a remote parent lives on another
-# machine, so this home is the top of the local tree. A local binding reads the
-# parent's config, walked the same way fm_firstmate_root_home walks it, but
-# without the cd it takes to canonicalize. A binding this shell cannot read, a
-# parent that does not exist, a cycle, or a chain deeper than the bound is left
-# for the tick, which owns the real resolution.
-worker_park_policy_path() {
-  local home=$FM_HOME route='' parent='' line seen='|' depth=0 marker
-  while [ -e "$home/.fm-secondmate-parent" ] || [ -L "$home/.fm-secondmate-parent" ]; do
-    marker="$home/.fm-secondmate-parent"
-    [ -f "$marker" ] && [ ! -L "$marker" ] || return 1
-    route=''
-    parent=''
-    while IFS= read -r line || [ -n "$line" ]; do
-      case "$line" in
-        route=*) route=${line#route=} ;;
-        parent_home=*) parent=${line#parent_home=} ;;
-      esac
-    done < "$marker"
-    case "$route" in
-      remote) break ;;
-      local) ;;
-      *) return 1 ;;
-    esac
-    [ -n "$parent" ] && [ -d "$parent" ] || return 1
-    case "$seen" in *"|$parent|"*) return 1 ;; esac
-    seen="$seen$home|"
-    home=$parent
-    depth=$((depth + 1))
-    [ "$depth" -le 64 ] || return 1
-  done
-  printf '%s/config/fleet-load-policy\n' "$home"
-}
-
 # Every input the tick reads is a path, so an idle home can answer "nothing to
-# do" with file tests instead of the child shell and interpreter it takes to
-# ask. A park record, a deferred-spawn record, or the load policy is work. A
-# task record is work only when its status is one auto() can park from (a
-# paused line, or a done line that names a PR) or a park record already
-# remembers it: a working task with nothing parked has nothing for the tick to
-# change, and saying so stays in this shell.
+# do" without the child shell and interpreter it takes to ask. A park record, a
+# deferred-spawn record, or the load policy is work. A task record is work when
+# auto() might park it: its current status line (status_current_line, the line
+# auto() reads) is a paused line or a done line that names a PR. That line is
+# always one of the log's own lines or a decision record whose verb is neither,
+# so a log with no paused or done line anywhere cannot be parked and skips the
+# read. A meta or status this shell cannot read is left for the tick.
+# The load policy lives in the config directory the tick samples
+# (fm_project_capacity_config_dir, the same call fm_fleet_load_tick makes). It
+# is resolved last, only when nothing else is pending, and a resolution that
+# fails is work, because the tick reports that failure itself.
 worker_park_tick_pending() {
-  local path meta id line verb policy
+  local path meta id status line verb candidate policy_dir
   for path in "$STATE"/*.park "$STATE"/*.deferred-spawn.json \
     "$STATE"/.secondmate-park-*; do
     [ ! -e "$path" ] && [ ! -L "$path" ] || return 0
   done
-  policy=$(worker_park_policy_path) || return 0
-  [ ! -e "$policy" ] && [ ! -L "$policy" ] || return 0
   for meta in "$STATE"/*.meta; do
-    [ -f "$meta" ] || continue
+    [ -e "$meta" ] || [ -L "$meta" ] || continue
+    [ -f "$meta" ] && [ ! -L "$meta" ] || return 0
     id=${meta##*/}
     id=${id%.meta}
-    [ -f "$STATE/$id.status" ] && [ -r "$STATE/$id.status" ] || return 0
-    line=
-    while IFS= read -r line || [ -n "$line" ]; do :; done < "$STATE/$id.status"
+    status="$STATE/$id.status"
+    [ -f "$status" ] && [ -r "$status" ] || return 0
+    candidate=0
+    while IFS= read -r line || [ -n "$line" ]; do
+      status_line_verb "$line" verb
+      case "$verb" in paused|done) candidate=1; break ;; esac
+    done < "$status"
+    [ "$candidate" -eq 1 ] || continue
+    line=$(status_current_line "$status" '')
     status_line_verb "$line" verb
     case "$verb" in
       paused) return 0 ;;
       done) case "$line" in *'PR '*) return 0 ;; esac ;;
     esac
   done
+  policy_dir=$(fm_project_capacity_config_dir "$FM_HOME" "$CONFIG") || return 0
+  [ ! -e "$policy_dir/fleet-load-policy" ] && [ ! -L "$policy_dir/fleet-load-policy" ] || return 0
   return 1
 }
 
@@ -4165,6 +4204,9 @@ EOF
   if [ -n "$pending" ]; then
     sleep "$SIGNAL_GRACE"
     watcher_progress_beat
+    # The stat above is older than the grace, so it is taken again: a write
+    # that landed during the grace must reach the re-scan under its new key.
+    idle_inputs_stat
     pending=$(printf '%s\n%s' "$pending" "$(scan_signals)")
     # The final coalesced signal set is the watcher-carried status-change
     # trigger for this home's published summary. Start it before either
@@ -4291,7 +4333,7 @@ EOF
   # on were taken above the signal scan, which reads the same stat. A window
   # whose files are unchanged reuses the verdict recorded last poll instead of
   # capturing its pane and reading crew state again. The rule lives on
-  # idle_verdict_remember, below the loop.
+  # idle_verdict_settle, above event_wait_or_sleep.
   # One touch, paid only when a window will actually be polled, buys every busy
   # window's busy_turn_over_age check a builtin -ot test instead of its own stat
   # fork; an idle watcher with no recorded windows pays nothing here.
@@ -4312,14 +4354,19 @@ EOF
     last_read=0
     label=
     [ -z "$FM_WIN_TASK" ] || label="fm-$FM_WIN_TASK"
-    idle_class=
-    # A window whose inputs match its remembered verdict has nothing new for
-    # this poll, including a declared wait: the wait's own line is one of those
-    # inputs, and the verdict's age already comes due when the wait's declared
-    # time does. Reading the line first would pay its tail on every quiet poll
-    # of a paused window, which is the read the reuse exists to skip.
-    if [ -n "$task" ] && idle_verdict_reuse "$task" "$key"; then
-      continue
+    idle_settle=
+    # A settled window whose inputs and ladder markers match its remembered
+    # verdict has nothing new for this poll, including a declared wait: the
+    # wait's own line is one of those inputs, and the verdict already comes due
+    # when the wait's declared time does. Reading the line first would pay its
+    # tail on every quiet poll of a paused window, which is the read the reuse
+    # exists to skip. A window read again forgets its old verdict; only the
+    # state this poll leaves it in may be remembered, at the end of the loop.
+    if [ -n "$task" ]; then
+      if idle_verdict_reuse "$task" "$key"; then
+        continue
+      fi
+      idle_verdict_forget "$key"
     fi
     # An idle secondmate endpoint is healthy by design, so a mate is admitted to
     # the pane-stale path ONLY to serve a status-declared wait's bounded
@@ -4337,7 +4384,7 @@ EOF
         clear_pause_tracking "$key"
       fi
       if [ "$kind" = secondmate ] && ! status_is_paused_or_captain_held "$last"; then
-        [ -z "$task" ] || idle_mate_remember_clear "$key" "$task"
+        [ -z "$task" ] || idle_verdict_settle "$key" "$task" mate
         continue
       fi
     fi
@@ -4392,9 +4439,8 @@ EOF
           fi
         fi
         if [ "$kind" = secondmate ]; then
-          idle_class=$(pause_state_class "$w" "$task")
-          case "$idle_class" in
-            paused) handle_paused_stale "$w" "$task" "$h" ;;
+          case "$(pause_state_class "$w" "$task")" in
+            paused) handle_paused_stale "$w" "$task" "$h"; idle_settle=paused ;;
             *)      clear_pause_tracking "$key" ;;
           esac
         elif afk_present; then
@@ -4410,6 +4456,11 @@ EOF
             fm_wake_append stale "$w" "$stale_reason" || exit 1
             printf '%s' "$h" > "$sf"
             wake "$stale_reason"
+          fi
+          # Handed over (or silenced) once per hash: nothing is left for this
+          # hash while the away-posture marker stands, and the snapshot holds it.
+          if fm_read_file_to stale_seen "$sf" && [ "$stale_seen" = "$h" ]; then
+            idle_settle=quiet
           fi
         elif stale_is_terminal "$w" "$STATE"; then
           # The log's latest status event is captain-relevant - but that alone is not
@@ -4428,14 +4479,12 @@ EOF
           # over the log) a chance to override before trusting the log.
           if fm_read_file_to stale_seen "$sf"; [ "$stale_seen" != "$h" ]; then
             if crew_is_provably_working "$task"; then
-              idle_class=working
-            fi
-            if [ "$idle_class" = working ]; then
               printf '%s' "$h" > "$sf"
-              fm_epoch_seconds_to _idle_now
+              idle_now _idle_now
               printf '%s\n' "$_idle_now" > "$ssf"
               clear_write_tracking "$key"
               triage_log "absorbed stale (provably working, overriding a stale captain-relevant status): $w"
+              idle_settle=timer
             elif captain_call_stale_bound "$key" "$task"; then
               # The line is captain-relevant and stays so, but the backlog says
               # the captain already holds this work: further NEW pane hashes with
@@ -4448,6 +4497,7 @@ EOF
               rm -f "$ssf"
               clear_write_tracking "$key"
               triage_log "absorbed stale (open captain call already surfaced for this status): $w"
+              idle_settle=quiet
             else
               stale_reason=$(stale_reason_naming_dialog "stale: $w" "$dialog")
               fm_wake_append stale "$w" "$stale_reason" || exit 1
@@ -4469,12 +4519,14 @@ EOF
             # wedge timer is running for it) - keep treating it that way
             # without re-reading the crew state every poll, and without
             # letting the still-captain-relevant log line re-surface it.
-            idle_class=working
             wedge_timer_check "$w" "$ssf" "stale (overridden terminal status)" "$ewf" "$task" "$h" "$dialog"
+            idle_settle=timer
+          else
+            # Already surfaced as genuinely terminal on a prior poll of this
+            # same hash - nothing left to do (matches the original, unmodified
+            # terminal-status behavior).
+            idle_settle=quiet
           fi
-          # else: already surfaced as genuinely terminal on a prior poll of
-          # this same hash - nothing left to do (matches the original,
-          # unmodified terminal-status behavior).
         else
           # Non-terminal stale: a crew gone quiet without a captain-relevant status.
           # Decided once per distinct stale hash (the costly state reads run only
@@ -4496,13 +4548,14 @@ EOF
           # can all arrive with no write, and the hash marker would otherwise
           # suppress the read that notices them. A quiet status, and a status this
           # poll could not age, keeps the once-per-hash read.
-          if [ "$stale_seen" != "$h" ] || { idle_status_news "$task" && ! idle_verdict_fresh "$task" "$key" 0; }; then
-            idle_class=$(pause_state_class "$w" "$task")
-            case "$idle_class" in
+          # A window classified on this poll is not settled yet: the next poll
+          # of the same hash still arms or checks what this one recorded.
+          if [ "$stale_seen" != "$h" ] || idle_status_news "$task"; then
+            case "$(pause_state_class "$w" "$task")" in
               working)
                 clear_pause_tracking "$key"
                 printf '%s' "$h" > "$sf"
-                fm_epoch_seconds_to _idle_now
+                idle_now _idle_now
                 printf '%s\n' "$_idle_now" > "$ssf"
                 triage_log "absorbed non-terminal stale (provably working): $w"
                 ;;
@@ -4515,18 +4568,18 @@ EOF
             esac
           else
             if [ -e "$pf" ] || status_is_paused_or_captain_held "$(status_declared_wait_line "$STATE/$task.status")"; then
-              idle_class=$(pause_state_class "$w" "$task")
-              case "$idle_class" in
-                paused)  handle_paused_stale "$w" "$task" "$h" ;;
+              case "$(pause_state_class "$w" "$task")" in
+                paused)  handle_paused_stale "$w" "$task" "$h"; idle_settle=paused ;;
                 working) clear_pause_state "$key"
                          printf '%s' "$h" > "$sf"
                          wedge_timer_check "$w" "$ssf" "non-terminal stale (provably working after a declared pause)" "$ewf" "$task" "$h" "$dialog"
-                         triage_log "absorbed non-terminal stale (provably working): $w" ;;
-                *)       handle_paused_stale "$w" "$task" "$h" ;;
+                         triage_log "absorbed non-terminal stale (provably working): $w"
+                         idle_settle=timer ;;
+                *)       handle_paused_stale "$w" "$task" "$h"; idle_settle=paused ;;
               esac
             else
-              idle_class=working
               wedge_timer_check "$w" "$ssf" "non-terminal stale" "$ewf" "$task" "$h" "$dialog"
+              idle_settle=timer
             fi
           fi
         fi
@@ -4561,8 +4614,7 @@ EOF
         clear_write_tracking "$key"
       fi
       if ! afk_present && status_is_paused_or_captain_held "$(status_declared_wait_line "$STATE/$task.status")" && [ "$busy_now" -ne 0 ]; then
-        idle_class=$(pause_state_class "$w" "$task")
-        case "$idle_class" in
+        case "$(pause_state_class "$w" "$task")" in
           paused) handle_paused_stale "$w" "$task" "$h" ;;
           # Inconclusive, but the declared wait itself still stands, so only the
           # per-hash bookkeeping resets. The re-surface throttle bounds the
@@ -4581,12 +4633,12 @@ EOF
         clear_pause_tracking "$key"
       fi
     fi
-    # Record the verdict only for a window this poll actually read. A reused
-    # window keeps the record it already has, so its age keeps counting toward
-    # the 15 minute bound instead of being restarted by every quiet poll.
-    if [ -n "$task" ] && [ -n "${h:-}" ]; then
-      [ "$busy_now" -ne 0 ] || idle_class=working
-      idle_verdict_remember "$key" "$(idle_input_key "$task" "$key")" "$h" "$busy_now" "$idle_class"
+    # Remember the verdict only for a window this poll read and left settled
+    # (see idle_verdict_settle). A reused window keeps the record it already
+    # has, so its age keeps counting toward the 15 minute bound instead of being
+    # restarted by every quiet poll.
+    if [ -n "$task" ] && [ -n "$idle_settle" ]; then
+      idle_verdict_settle "$key" "$task" "$idle_settle"
     fi
   done <<< "$poll_windows"
 

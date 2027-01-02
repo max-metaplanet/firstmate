@@ -206,6 +206,20 @@ fm_path_size_mtimes() {  # <file>...
   fi
 }
 
+# fm_path_size_mtimes with the file's identity and mode appended,
+# "size:mtime:identity" per file, the identity being device, inode, birth time,
+# and type and permission bits. A file replaced by a rename inside the same
+# second and at the same size keeps its size and mtime but not its inode, and a
+# chmod moves neither; a key that stands in for a status signature
+# (status_observed_signature) must see both.
+fm_path_stat_keys() {  # <file>...
+  if [ "$_FM_UNAME" = Darwin ]; then
+    /usr/bin/stat -f '%z:%m:%d,%i,%B,%p' "$@" 2>/dev/null
+  else
+    stat -c '%s:%Y:%d,%i,%W,%f' "$@" 2>/dev/null
+  fi
+}
+
 fm_path_age() {
   local path=$1 m now
   m=$(fm_path_mtime "$path") || { echo 999999; return; }

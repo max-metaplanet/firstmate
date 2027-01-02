@@ -513,21 +513,15 @@ report_child_ledger_locked() { # <id> <meta>
   return 1
 }
 
-# The verb the shared latest-event reader would return for a short status log,
-# read with builtins. Empty when the file is missing, unreadable, a symlink, or
-# longer than the event window: a long log's last event can sit behind trailing
-# prose, and only the shared reader is allowed to find it. A recognized verb is
-# enough to decide that a ledger pass owes nothing; anything else, including a
-# verb this reader could not see, is left for the locked path.
+# The verb of the event child_terminal_ledger_line would select, through the
+# same guards and the same shared latest-event reader, so continuation prose
+# after a terminal line is skipped exactly as it is there. Empty when that
+# function would refuse the file. The reader stays in this shell for a log
+# inside its event window; a longer one pays the tail the locked path would.
 ledger_quick_verb() {  # <status>
-  local status=$1 line verb='' lines=0
-  [ -f "$status" ] && [ ! -L "$status" ] && [ -r "$status" ] && [ -s "$status" ] || return 0
-  while IFS= read -r line || [ -n "$line" ]; do
-    lines=$((lines + 1))
-    [ "$lines" -le "$FM_CLASSIFY_EVENT_WINDOW_LINES" ] || { printf '%s' ''; return 0; }
-    case "$line" in *:*) status_line_verb "$line" verb ;; esac
-  done < "$status"
-  printf '%s' "$verb"
+  local status=$1
+  [ -f "$status" ] && [ ! -L "$status" ] && [ -s "$status" ] || return 0
+  status_line_verb "$(last_status_line "$status")"
 }
 
 # Every direct child's ledger, under its meta lock. File reads, plus a local

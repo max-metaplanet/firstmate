@@ -82,21 +82,33 @@ _fm_parent_channel_id_valid() {  # <id>
 }
 
 # The secondmate identity of <home>, printed, or non-zero for a main home (1)
-# or an unusable identity marker (2). A NUL in the marker is unusable. The
-# builtin read stops at the first one, so its byte length is shorter than the
-# file's whenever one is present; that is the refusal `wc` and `tr` made.
+# or an unusable identity marker (2). A NUL in the marker, anywhere including
+# its last byte, is unusable, and the identity is the marker's text with every
+# trailing newline removed, as `$(cat)` gave it. Both are read one byte at a
+# time in the C locale: a NUL byte ends a read with nothing read, which no other
+# byte does, and any other byte the identity check rejects is rejected however
+# it reads.
+_fm_parent_channel_marker_text() {  # <marker> <output-variable>
+  local LC_ALL=C _fm_pc_byte _fm_pc_text=''
+  [ -r "$1" ] || return 1
+  while IFS= read -r -d '' -n 1 _fm_pc_byte; do
+    [ -n "$_fm_pc_byte" ] || return 1
+    _fm_pc_text=$_fm_pc_text$_fm_pc_byte
+  done < "$1"
+  while [ "${_fm_pc_text%$'\n'}" != "$_fm_pc_text" ]; do
+    _fm_pc_text=${_fm_pc_text%$'\n'}
+  done
+  printf -v "$2" '%s' "$_fm_pc_text"
+}
+
 fm_parent_channel_home_id() {  # <home>
-  local home=$1 marker id raw='' byte
+  local home=$1 marker id
   marker="$home/.fm-secondmate-home"
   if [ ! -e "$marker" ] && [ ! -L "$marker" ]; then
     return 1
   fi
   [ -f "$marker" ] && [ ! -L "$marker" ] || return 2
-  IFS= read -r -d '' id < "$marker" || true
-  while IFS= read -r -d '' -n 1 byte || [ -n "$byte" ]; do
-    raw=$raw$byte
-  done < "$marker"
-  [ "${#raw}" -eq "${#id}" ] || return 2
+  _fm_parent_channel_marker_text "$marker" id || return 2
   _fm_parent_channel_id_valid "$id" || return 2
   printf '%s\n' "$id"
 }

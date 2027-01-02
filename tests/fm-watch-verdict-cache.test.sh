@@ -57,28 +57,153 @@ watch_rounds() {  # <state> <fakebin> <out> <capture> <window> <now> <cycles>
   reap "$pid"
 }
 
-# (a) An unchanged quiet task is read on the poll that records its verdict and
-# not on the next one.
+captures() {  # <count-file>
+  local n
+  n=$(cat "$1" 2>/dev/null || true)
+  case "$n" in ''|*[!0-9]*) n=0 ;; esac
+  printf '%s' "$n"
+}
+
+# One watcher left running in the background on a pinned clock the test can
+# move (FM_IDLE_VERDICT_NOW_FILE), counting its pane captures. Sets CLOCK_PID.
+clock_watch() {  # <state> <fakebin> <out> <capture> <window> <clock-file> <capture-count-file>
+  local state=$1 fakebin=$2 out=$3 capture=$4 window=$5 clock=$6 counted=$7
+  PATH="$fakebin:$PATH" FM_FAKE_TMUX_WINDOW="$window" FM_FAKE_TMUX_CAPTURE="$capture" \
+    FM_FAKE_TMUX_CAPTURE_COUNT_FILE="$counted" \
+    FM_HOME="$(dirname "$state")" FM_DATA_OVERRIDE="$(dirname "$state")/data" \
+    FM_CONFIG_OVERRIDE="$(dirname "$state")/config" \
+    FM_FAKE_TMUX_CURRENT_COMMAND=grok \
+    FM_FAKE_CREW_STATE="${FM_FAKE_CREW_STATE:-$WORKING}" \
+    FM_FAKE_CREW_STATE_LOG="$state/crew-state.calls" \
+    FM_IDLE_VERDICT_NOW_FILE="$clock" FM_WATCH_HANDLING_SUCCESSOR=1 \
+    FM_STATE_OVERRIDE="$state" FM_CREW_STATE_BIN="$fakebin/fm-crew-state.sh" \
+    FM_PAUSE_RESURFACE_SECS=999999 FM_STALE_ESCALATE_SECS=240 \
+    FM_TASK_INBOX_GRACE_SECS=999999 \
+    FM_POLL=1 FM_SIGNAL_GRACE=1 \
+    FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 "$WATCH" >> "$out" &
+  CLOCK_PID=$!
+}
+
+clock_cycles() {  # <state> <pid> <count>
+  local n=0
+  while [ "$n" -lt "$3" ]; do
+    wait_poll_cycle "$1" "$2" 300 || return 1
+    n=$((n + 1))
+  done
+}
+
+# (a) An unchanged quiet task is classified once, settles on the next round,
+# and from then on is neither read nor captured.
 test_unchanged_quiet_task_is_not_rechecked() {
-  local dir state fakebin out capture window
+  local dir state fakebin out capture window clock counted settled
   dir=$(make_case quiet-unchanged); state="$dir/state"; fakebin="$dir/fakebin"
-  out="$dir/watch.out"; capture="$dir/pane.txt"
+  out="$dir/watch.out"; capture="$dir/pane.txt"; clock="$dir/clock"; counted="$dir/captures"
   window="test:fm-quiet"
   printf 'idle pane' > "$capture"
   seed_quiet_task "$state" quiet "$window" >/dev/null
   : > "$state/crew-state.calls"
   mkdir -p "$dir/config"
+  printf '%s\n' "$((QUIET_EPOCH + 90000))" > "$clock"
   export FM_FAKE_CREW_STATE="$WORKING"
 
-  watch_rounds "$state" "$fakebin" "$out" "$capture" "$window" \
-    $((QUIET_EPOCH + 90000)) 2 \
-    || fail "the quiet watcher exited before two rounds: $(cat "$out")"
+  clock_watch "$state" "$fakebin" "$out" "$capture" "$window" "$clock" "$counted"
+  clock_cycles "$state" "$CLOCK_PID" 3 \
+    || { reap "$CLOCK_PID"; fail "the quiet watcher exited before three rounds: $(cat "$out")"; }
+  settled=$(captures "$counted")
+  clock_cycles "$state" "$CLOCK_PID" 2 \
+    || { reap "$CLOCK_PID"; fail "the quiet watcher exited on a reused round: $(cat "$out")"; }
+  reap "$CLOCK_PID"
   [ "$(crew_reads "$state/crew-state.calls" quiet)" -eq 1 ] \
-    || fail "an unchanged quiet task was read $(crew_reads "$state/crew-state.calls" quiet) times across two rounds"
+    || fail "an unchanged quiet task was read $(crew_reads "$state/crew-state.calls" quiet) times"
+  [ "$(captures "$counted")" -eq "$settled" ] \
+    || fail "a settled quiet task was captured again ($settled, then $(captures "$counted"))"
   [ ! -s "$out" ] || fail "a quiet reused verdict printed a wake: $(cat "$out")"
   [ ! -s "$state/.wake-queue" ] || fail "a quiet reused verdict enqueued a wake"
   unset FM_FAKE_CREW_STATE
-  pass "an unchanged quiet task is read once and reused on the next round"
+  pass "an unchanged quiet task is read once and reused once it settles"
+}
+
+# (e) The watcher arms the wedge timer itself, remembers the window only once
+# the timer is armed, and the escalation fires on the round the timer comes
+# due, inside one watcher whose verdict is being reused.
+test_a_timer_the_watcher_armed_fires_on_time() {
+  local dir state fakebin out capture window clock counted key now settled since rc
+  dir=$(make_case self-armed-timer); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture="$dir/pane.txt"; clock="$dir/clock"; counted="$dir/captures"
+  window="test:fm-quiet"
+  printf 'idle pane' > "$capture"
+  key=$(seed_quiet_task "$state" quiet "$window")
+  [ ! -e "$state/.stale-since-$key" ] || fail "the fixture seeded a wedge timer"
+  : > "$state/crew-state.calls"
+  mkdir -p "$dir/config"
+  now=$((QUIET_EPOCH + 90000))
+  printf '%s\n' "$now" > "$clock"
+  export FM_FAKE_CREW_STATE="$WORKING"
+
+  clock_watch "$state" "$fakebin" "$out" "$capture" "$window" "$clock" "$counted"
+  clock_cycles "$state" "$CLOCK_PID" 3 \
+    || { reap "$CLOCK_PID"; fail "the watcher exited before it armed the timer: $(cat "$out")"; }
+  since=$(cat "$state/.stale-since-$key" 2>/dev/null || true)
+  [ "$since" = "$now" ] || { reap "$CLOCK_PID"; fail "the watcher did not arm the timer at the pinned clock (got '$since')"; }
+  settled=$(captures "$counted")
+  clock_cycles "$state" "$CLOCK_PID" 2 \
+    || { reap "$CLOCK_PID"; fail "the watcher exited before the timer was due: $(cat "$out")"; }
+  [ "$(captures "$counted")" -eq "$settled" ] \
+    || { reap "$CLOCK_PID"; fail "the armed window was not reused ($settled, then $(captures "$counted"))"; }
+
+  printf '%s\n' "$((now + 239))" > "$clock"
+  clock_cycles "$state" "$CLOCK_PID" 2 \
+    || { reap "$CLOCK_PID"; fail "a wedge escalated before its due time: $(cat "$out")"; }
+  ! grep -F 'possible wedge' "$out" >/dev/null \
+    || { reap "$CLOCK_PID"; fail "a wedge escalated one second early: $(cat "$out")"; }
+
+  printf '%s\n' "$((now + 240))" > "$clock"
+  rc=0
+  wait_for_exit "$CLOCK_PID" 100 || rc=$?
+  [ "$rc" -ne 124 ] || fail "the watcher kept reusing the verdict past the wedge due time: $(cat "$out")"
+  grep -F 'possible wedge' "$out" >/dev/null \
+    || fail "the due wedge was not reported on time: $(cat "$out")"
+  ack_stopped_cycle "$state" || fail "could not acknowledge the due-wedge report"
+  unset FM_FAKE_CREW_STATE
+  pass "a wedge timer the watcher armed itself escalates on the round it comes due"
+}
+
+# (f) A task with an unhandled steering record is never reused: its window is
+# captured on every round until the worker acknowledges the record.
+test_a_pending_steer_is_never_reused() {
+  local dir state fakebin out capture window clock counted before after
+  dir=$(make_case pending-steer); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture="$dir/pane.txt"; clock="$dir/clock"; counted="$dir/captures"
+  window="test:fm-quiet"
+  printf 'idle pane' > "$capture"
+  seed_quiet_task "$state" quiet "$window" >/dev/null
+  mkdir -p "$state/quiet.inbox/handled" "$dir/config"
+  printf 'from=firstmate\n--\nplease rebase\n' > "$state/quiet.inbox/1.msg"
+  : > "$state/crew-state.calls"
+  printf '%s\n' "$((QUIET_EPOCH + 90000))" > "$clock"
+  export FM_FAKE_CREW_STATE="$WORKING"
+
+  clock_watch "$state" "$fakebin" "$out" "$capture" "$window" "$clock" "$counted"
+  clock_cycles "$state" "$CLOCK_PID" 3 \
+    || { reap "$CLOCK_PID"; fail "the watcher exited with a pending steer: $(cat "$out")"; }
+  before=$(captures "$counted")
+  clock_cycles "$state" "$CLOCK_PID" 2 \
+    || { reap "$CLOCK_PID"; fail "the watcher exited with a pending steer: $(cat "$out")"; }
+  after=$(captures "$counted")
+  [ "$after" -gt "$before" ] \
+    || { reap "$CLOCK_PID"; fail "a window with an unhandled steer was reused ($before, then $after)"; }
+
+  mv "$state/quiet.inbox/1.msg" "$state/quiet.inbox/handled/1.msg"
+  clock_cycles "$state" "$CLOCK_PID" 3 \
+    || { reap "$CLOCK_PID"; fail "the watcher exited after the steer was handled: $(cat "$out")"; }
+  before=$(captures "$counted")
+  clock_cycles "$state" "$CLOCK_PID" 2 \
+    || { reap "$CLOCK_PID"; fail "the watcher exited after the steer was handled: $(cat "$out")"; }
+  reap "$CLOCK_PID"
+  [ "$(captures "$counted")" -eq "$before" ] \
+    || fail "a handled steer still kept the window from settling ($before, then $(captures "$counted"))"
+  unset FM_FAKE_CREW_STATE
+  pass "a task with an unhandled steer is read every round, and settles once it is handled"
 }
 
 # (b) A rewritten status re-reads only the task it belongs to.
@@ -246,3 +371,5 @@ test_unchanged_quiet_task_is_not_rechecked
 test_a_changed_status_rechecks_only_that_task
 test_age_bound_notices_a_dead_endpoint_and_an_elapsed_wait
 test_a_status_newer_than_a_day_is_read_every_round
+test_a_timer_the_watcher_armed_fires_on_time
+test_a_pending_steer_is_never_reused
