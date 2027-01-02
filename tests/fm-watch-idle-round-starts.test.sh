@@ -9,7 +9,8 @@ set -u
 # shellcheck source=tests/watch-triage-helpers.sh
 . "$(dirname "${BASH_SOURCE[0]}")/watch-triage-helpers.sh"
 
-if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 2 ]; }; then
+WATCHER_BASH=${FM_IDLE_ROUND_BASH:-${BASH:-$(command -v bash)}}
+if ! "$WATCHER_BASH" -c 'if [ "${BASH_VERSINFO[0]}" -lt 4 ] || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 2 ]; }; then exit 1; fi'; then
   printf 'skip: idle-round sampler needs dynamic descriptors and builtin epoch clock (Bash 4.2+)\n'
   exit 0
 fi
@@ -90,11 +91,22 @@ if [ -z "${BUDGET_OWNER:-}" ] && [ "$0" = "$BUDGET_TARGET" ]; then
   export BUDGET_OWNER
 fi
 budget_debug() {
-  local command=$1 caller=$2
-  case "$command" in
-    /usr/bin/stat\ *|*\ /usr/bin/stat\ *) printf 'program stat\n' >> "$EVENTS" ;;
-  esac
+  local command=$1 caller=$2 word
   [ "$BASHPID" = "${BUDGET_OWNER:-}" ] || return 0
+  case "$command" in
+    /usr/bin/stat\ *|/bin/rm\ *|/usr/bin/stat|/bin/rm)
+      printf 'program %s\n' "${command%% *}" >> "$EVENTS"
+      ;;
+    *)
+      for word in $command; do
+        case "$word" in
+          /usr/bin/stat|/bin/rm|/bin/ps|/usr/bin/ps|/bin/sleep|/usr/bin/touch)
+            printf 'program %s\n' "$word" >> "$EVENTS"
+            ;;
+        esac
+      done
+      ;;
+  esac
   case "$caller:$command" in
     main:event_wait_or_sleep)
       budget_cycle=$((${budget_cycle:-0} + 1))
@@ -112,9 +124,8 @@ SH
 }
 
 test_an_idle_secondmate_round_starts_under_fifty_programs() {
-  local dir state counter events started fakebin
+  local dir state counter events started cycles watcher
   dir=$(make_case idle-round)
-  fakebin="$dir/fakebin"
   state="$dir/state"
   counter="$dir/counter"
   events="$dir/events"
@@ -123,7 +134,8 @@ test_an_idle_secondmate_round_starts_under_fifty_programs() {
   install_counter "$counter"
   : > "$events"
   export EVENTS="$events"
-  PATH="$counter/shims:$fakebin:$PATH" \
+  watcher=$WATCHER_BASH
+  PATH="$counter/shims:$dir/fakebin:${FM_IDLE_ROUND_PATH:-$PATH}" \
     FM_HOME="$(dirname "$state")" FM_ROOT_OVERRIDE="$(dirname "$state")" \
     FM_STATE_OVERRIDE="$state" FM_CONFIG_OVERRIDE="$dir/config" FM_DATA_OVERRIDE="$dir/data" \
     FM_POLL=1 FM_SIGNAL_GRACE=1 FM_CHECK_INTERVAL=999999 FM_HEARTBEAT=999999 \
@@ -133,14 +145,21 @@ test_an_idle_secondmate_round_starts_under_fifty_programs() {
     FM_FAKE_CREW_STATE='state: working · source: run-step · ci running' \
     FM_CREW_STATE_BIN="$dir/fakebin/fm-crew-state.sh" \
     BASH_ENV="$counter/instrument" BUDGET_TARGET="$WATCH" \
-    "$WATCH" > "$dir/watch.out" 2>&1
+    "$watcher" "$WATCH" > "$dir/watch.out" 2>&1
+  cycles=$(awk '$1 == "cycle" { n++ } END { printf "%d", n+0 }' "$events")
+  [ "$cycles" -ge 2 ] \
+    || fail "the idle watcher never finished round 2 ($cycles cycle markers, $(wc -c < "$events" | tr -d ' ') event bytes): $(tail -20 "$dir/watch.out")"
+  [ -s "$events" ] || fail "the idle watcher wrote no events"
   started=$(awk '
     $1 == "cycle" { cycle=$2; next }
     cycle == 2 && $1 == "program" { n++ }
     END { printf "%d", n+0 }
   ' "$events")
+  case "$started" in ''|*[!0-9]*) fail "the idle round count was not a number: $started" ;; esac
+  [ "$started" -gt 0 ] \
+    || fail "the idle round recorded no program starts; the sampler did not see the round"
   [ "$started" -lt "$IDLE_ROUND_START_LIMIT" ] \
-    || fail "the idle round started $started programs, not under $IDLE_ROUND_START_LIMIT: $(sort "$events" | uniq -c | tail -30)"
+    || fail "the idle round started $started programs, not under $IDLE_ROUND_START_LIMIT: $(awk '$1=="cycle"{c=$2} c==2 && $1=="program"{print $2}' "$events" | sort | uniq -c)"
   unset EVENTS
   pass "an idle second-mate round started $started programs"
 }

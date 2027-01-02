@@ -563,6 +563,10 @@ fm_task_inbox_is_fire_and_forget() {  # <record-path>
 fm_task_inbox_oldest_unhandled() {  # <state-dir> <task-id>
   local dir best='' best_n=0 f n
   dir=$(fm_task_inbox_dir "$1" "$2")
+  # A missing inbox, the steady state of a task that was never steered, has no
+  # record to scan. The glob below would otherwise name one unmatched path and
+  # the fire-and-forget check would start awk to read it.
+  [ -d "$dir" ] || return 1
   for f in "$dir"/*.msg; do
     [ -e "$f" ] || continue
     fm_task_inbox_is_fire_and_forget "$f" && continue
