@@ -1425,6 +1425,7 @@ SCAN_OTHER_ID=$(scan_stage "$SCAN_HOME_B" fm-delay-job.sh 1 "$TMP_ROOT/other-ran
 HOME="$SCAN_ACCOUNT" PATH="$QUIET_SHIM:/usr/bin:/bin:/usr/sbin:/sbin" \
   FM_TEST_EXEC_LOG="$SCAN_EXEC_LOG" FM_ROOT_OVERRIDE="$REMOTE_ROOT" \
   FM_REMOTE_JOB_STATE_ROOT="$SCAN_STATE" FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux \
+  FM_POLL_SLEEP_LOG="$TMP_ROOT/scan-pauses.log" \
   "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" --lane "$SCAN_POLL_ID" \
   > "$TMP_ROOT/scan-lane.out" 2> "$TMP_ROOT/scan-lane.err" &
 SCAN_LANE_PID=$!
@@ -1436,13 +1437,15 @@ done
   || fail "the long poll did not begin running in the scan fixture"
 sleep 1.5
 : > "$SCAN_EXEC_LOG"
+: > "$TMP_ROOT/scan-pauses.log"
 sleep 4
 for SCAN_TOOL in wc tr tail; do
   SCAN_HITS=$(grep -cx "$SCAN_TOOL" "$SCAN_EXEC_LOG" || true)
   [ "$SCAN_HITS" -eq 0 ] \
     || fail "the lane scan ran $SCAN_TOOL $SCAN_HITS times in a 4-second window"
 done
-[ "$(grep -cx sleep "$SCAN_EXEC_LOG" || true)" -gt 0 ] \
+# Each wait is logged whether it runs as a builtin read or as sleep.
+[ -s "$TMP_ROOT/scan-pauses.log" ] \
   || fail "the lane stopped sampling during the window"
 [ "$(grep -cx 'child-stat' "$SCAN_CHILD_LOG" || true)" -gt 0 ] \
   || fail "the long poll stopped statting during the window"
