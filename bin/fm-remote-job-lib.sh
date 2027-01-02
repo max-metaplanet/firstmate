@@ -66,8 +66,11 @@
 # Once-per-second cancellation, preemption, and disconnect checks can overshoot
 # their due time by one sampling interval plus work/scheduling time, as can the
 # active command's timeout check. Completion and result collection can each add
-# one interval. Sleeps stay ordinary child processes: existing signal handlers
-# and the separate cancellation/preemption TERM-to-KILL grace are unchanged.
+# one interval. A polling wait uses the builtin timed read (fm_poll_wait in
+# bin/fm-wake-lib.sh) rather than a child sleep, so an idle lane starts no
+# program per sample. The interval is unchanged, and a shell without a
+# fractional read timeout falls back to sleep inside that helper. The separate
+# cancellation/preemption TERM-to-KILL grace is unchanged.
 #
 # The worker accepts only a tracked, non-symlink executable named fm-*.sh below
 # its configured FM_ROOT/bin. Every child receives env -i with the composed
@@ -125,6 +128,41 @@ FM_REMOTE_JOB_REPAIRED=0
 fm_remote_job_die() {
   printf 'error: %s\n' "$1" >&2
   return 1
+}
+
+# A polling wait with no child process, the same shape as fm_poll_wait in
+# bin/fm-wake-lib.sh: a held-open fifo has neither data nor EOF, so read waits
+# the whole timeout. Bash 3.2 has no fractional read timeout, and a host
+# without a usable fifo is probed once; both keep sleep. The fifo lives in the
+# remote-job state directory once that exists and in the shell's own temp
+# before it does, so the wait never needs the home's state directory.
+FM_REMOTE_JOB_WAIT_FD=
+fm_remote_job_pause() {  # <seconds>
+  local wait_dir
+  if [ "${BASH_VERSINFO[0]}" -lt 4 ] \
+    || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 1 ]; } \
+    || [[ ! $1 =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+    [ -z "${FM_POLL_SLEEP_LOG:-}" ] || printf '%s\n' "$1" >> "$FM_POLL_SLEEP_LOG"
+    sleep "$1"
+    return
+  fi
+  if [ -z "$FM_REMOTE_JOB_WAIT_FD" ]; then
+    wait_dir=$(mktemp -d "${FM_REMOTE_JOB_STATE:-${TMPDIR:-/tmp}}/.remote-wait.XXXXXX") || { sleep "$1"; return; }
+    if mkfifo "$wait_dir/fifo" && { exec {FM_REMOTE_JOB_WAIT_FD}<> "$wait_dir/fifo"; }; then
+      rm -f "$wait_dir/fifo"
+      rmdir "$wait_dir"
+    else
+      rm -f "$wait_dir/fifo"
+      rmdir "$wait_dir"
+      FM_REMOTE_JOB_WAIT_FD=sleep
+    fi
+  fi
+  if [ "$FM_REMOTE_JOB_WAIT_FD" = sleep ]; then
+    sleep "$1"
+    return
+  fi
+  [ -z "${FM_POLL_SLEEP_LOG:-}" ] || printf '%s\n' "$1" >> "$FM_POLL_SLEEP_LOG"
+  read -r -t "$1" -u "$FM_REMOTE_JOB_WAIT_FD" _fm_remote_job_wait || true
 }
 
 fm_remote_job_safe_id() {
@@ -470,8 +508,19 @@ fm_remote_job_job_dir() { # <id>
 }
 
 fm_remote_job_regular_bounded() { # <file> <max-bytes>
-  local file=$1 max=$2 bytes
+  local file=$1 max=$2 bytes content
   [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  if [ "$max" -le 8192 ]; then
+    IFS= read -r -d '' content < "$file"
+    case $? in
+      0) bytes=$(LC_ALL=C wc -c < "$file" | tr -d ' ') || return 1 ;;
+      1) bytes=${#content} ;;
+      *) return 1 ;;
+    esac
+    case "$bytes" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$bytes" -le "$max" ]
+    return
+  fi
   bytes=$(LC_ALL=C wc -c < "$file" | tr -d ' ') || return 1
   case "$bytes" in ''|*[!0-9]*) return 1 ;; esac
   [ "$bytes" -le "$max" ]
@@ -781,7 +830,7 @@ fm_remote_job_wait() { # <account-home> <id>; honors FM_REMOTE_JOB_DISCONNECT_PR
         return 1
       fi
     fi
-    sleep "$FM_REMOTE_JOB_ACTIVE_POLL_SECONDS"
+    fm_remote_job_pause "$FM_REMOTE_JOB_ACTIVE_POLL_SECONDS"
   done
 }
 
@@ -1065,11 +1114,10 @@ fm_remote_job_stop_worker_tree() { # <pid>
 fm_remote_job_read_single_line() {
   local file=$1 max=$2 value extra
   fm_remote_job_regular_bounded "$file" "$max" || return 1
-  IFS= read -r value < "$file" || return 1
-  if IFS= read -r extra < <(tail -n +2 "$file"); then
-    : "$extra"
-    return 1
-  fi
+  {
+    IFS= read -r value || return 1
+    IFS= read -r extra && return 1
+  } < "$file"
   [ -n "$value" ] || return 1
   printf '%s\n' "$value"
 }

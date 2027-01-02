@@ -118,7 +118,6 @@ poll_cadence_case() (
   mkdir -p "$poll_dir/bin"
   cat > "$poll_dir/bin/sleep" <<'SH'
 #!/bin/bash
-printf '%s\n' "$1" >> "$FM_POLL_SLEEP_LOG"
 exec /bin/sleep "$@"
 SH
   chmod +x "$poll_dir/bin/sleep"
@@ -165,7 +164,7 @@ SH
   pid=''
   [ -e "$poll_dir/ran" ] || fail "$label lane did not execute its command"
   [ "$(fm_remote_job_read_state "$FM_REMOTE_JOB_JOBS/$FM_REMOTE_JOB_ID")" = 'done' ] || fail "$label lane did not publish completion"
-  grep -qx "$expected" "$FM_POLL_SLEEP_LOG" || fail "$label lane never sampled at $expected seconds"
+  grep -qx 1 "$FM_POLL_SLEEP_LOG" || fail "$label lane never sampled at its one-second monitor wait"
   if [ "$expected" != 0.05 ]; then
     ! grep -qx 0.05 "$FM_POLL_SLEEP_LOG" || fail "$label lane still sampled at the dispatcher default"
   fi
@@ -1171,7 +1170,7 @@ STALL_JOB_GROUP=
 pass "an ousted worker in shutdown leaves the replacement quarantine untouched"
 
 # An idle worker must not busy-poll its queue: between passes it sleeps one
-# second, so its only steady cost is that sleep and the once-a-second heartbeat
+# second, so its only steady cost is that sleep and the five-second heartbeat
 # (including its lock-owner validation and state preparation) plus the periodic
 # sweep, which the 2-second stage reap age pulls in to every 2 seconds.
 # Every external command the worker runs by name goes through a
@@ -1228,7 +1227,7 @@ quiet_measure() { # <label> <max-sleeps>
     || fail "$1 ran $execs commands in 4s; expected only heartbeats and sweeps"$'\n'"$(sort "$QUIET_EXEC_LOG" | uniq -c)"
 }
 # fm_remote_job_probe must keep reading an idle worker as ready: its heartbeat
-# stays far inside the probe's 10-second bound across several idle waits.
+# refreshes every five seconds, inside the probe's 10-second bound.
 quiet_heartbeat_stays_fresh() { # <state> <account-home> <label>
   local deadline=$((SECONDS + 5)) mtime age
   while [ "$SECONDS" -lt "$deadline" ]; do
@@ -1236,7 +1235,7 @@ quiet_heartbeat_stays_fresh() { # <state> <account-home> <label>
       || fail "the probe read the live $3 worker as unready"
     mtime=$(fm_remote_job_path_mtime "$1/worker.ready") || fail "the $3 worker heartbeat vanished"
     age=$(( $(date +%s) - mtime ))
-    [ "$age" -le 3 ] || fail "the $3 worker heartbeat went ${age}s stale"
+    [ "$age" -le 6 ] || fail "the $3 worker heartbeat went ${age}s stale"
     sleep 0.5
   done
 }

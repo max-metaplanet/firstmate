@@ -36,7 +36,12 @@
 # size, subsecond mtime and ctime, inode, and device key is unchanged. If either
 # timestamp lacks a nonzero subsecond fraction, every sample captures the log
 # rather than trusting a coarse key that could hide a same-second rewrite.
-# The wait remains an ordinary child sleep; signal handling is unchanged.
+# The wait between samples is a builtin timed read on a held-open fifo, so an
+# idle poll starts no program for the wait; a shell without a fractional read
+# timeout falls back to one sleep. The sample still stats the log once, which
+# is the one program an unchanged log costs, and skips the snapshot and the
+# hashing whenever that stat matches the previous sample. Signal handling is
+# unchanged.
 #
 # Exit 75 means the wait window closed with no complete line. SIGTERM exits the
 # same way after cleanup. The remote job worker preempts this read-only poll to
@@ -51,6 +56,37 @@ POLL_SECONDS=${FM_REMOTE_DELTA_POLL_SECONDS:-0.5}
 
 die() { printf 'error: %s\n' "$1" >&2; exit 1; }
 usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
+
+# A held-open fifo has neither data nor EOF, so read waits the whole timeout
+# and the sample loop starts no program while the log is quiet. Bash 3.2 has
+# no fractional read timeout; it keeps sleep, which is also the fallback when
+# the fifo cannot be created.
+DELTA_WAIT_FD=
+delta_wait() {  # <seconds>
+  local wait_dir
+  if [ "${BASH_VERSINFO[0]}" -lt 4 ] \
+    || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 1 ]; } \
+    || [[ ! $1 =~ ^[0-9]+([.][0-9]+)?$ ]]; then
+    sleep "$1"
+    return
+  fi
+  if [ -z "$DELTA_WAIT_FD" ]; then
+    wait_dir=$(mktemp -d "${TMPDIR:-/tmp}/.delta-wait.XXXXXX") || { sleep "$1"; return; }
+    if mkfifo "$wait_dir/fifo" && { exec {DELTA_WAIT_FD}<> "$wait_dir/fifo"; }; then
+      rm -f "$wait_dir/fifo"
+      rmdir "$wait_dir"
+    else
+      rm -f "$wait_dir/fifo"
+      rmdir "$wait_dir"
+      DELTA_WAIT_FD=sleep
+    fi
+  fi
+  if [ "$DELTA_WAIT_FD" = sleep ]; then
+    sleep "$1"
+    return
+  fi
+  read -r -t "$1" -u "$DELTA_WAIT_FD" _delta_wait || true
+}
 
 sha256_file() {
   if command -v shasum >/dev/null 2>&1; then
@@ -487,5 +523,5 @@ while :; do
   if [ $((SECONDS - START)) -ge "$WAIT" ]; then
     exit 75
   fi
-  sleep "$POLL_SECONDS"
+  delta_wait "$POLL_SECONDS"
 done

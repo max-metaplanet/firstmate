@@ -29,8 +29,11 @@
 # arriving after the four-pass burst may wait for that quiet scan. Newly staged or cancelled work, a lane that died, an
 # orphaned claim, or an expired queue deadline can wait that interval plus
 # scan work and scheduling time. A separate heartbeat process refreshes readiness
-# about once per second, including during slow scans and sweeps, only while the
+# every five seconds, including during slow scans and sweeps, only while the
 # serving process is alive and its recorded lock ownership still verifies.
+# Five seconds stays inside the probe's ten-second freshness bound, so a live
+# owner is never read as stale. The process-state and lock-owner checks, which
+# start programs, run on that same refresh rather than once a second.
 # The heartbeat recreates a missing ready file with the serving process's PID
 # and mode 0600 after verifying ownership, without waiting for the serving loop.
 # Losing lock ownership stops heartbeat refresh; losing the heartbeat process
@@ -118,27 +121,33 @@ worker_write_heartbeat() { # <owner-pid>
   mv -f -- "$tmp" "$ready"
 }
 
+worker_heartbeat_owner_live() { # <account-home> <owner-pid>
+  local account_home=$1 owner=$2 owner_state
+  kill -0 "$owner" 2>/dev/null || return 1
+  owner_state=$(ps -p "$owner" -o state= 2>/dev/null) || return 1
+  [ -n "$owner_state" ] && [[ "$owner_state" != *Z* ]] || return 1
+  fm_remote_job_lock_owner_matches_process "$account_home" || return 1
+  [ "$FM_REMOTE_JOB_OWNER_PID" = "$owner" ]
+}
+
 worker_heartbeat_loop() { # <account-home> <owner-pid>
-  local account_home=$1 owner=$2 ready owner_state
+  local account_home=$1 owner=$2 ready
   ready=$(fm_remote_job_worker_ready_path)
   trap 'exit 0' HUP INT TERM
-  while kill -0 "$owner" 2>/dev/null &&
-    owner_state=$(/bin/ps -p "$owner" -o state= 2>/dev/null) &&
-    [ -n "$owner_state" ] && [[ "$owner_state" != *Z* ]] &&
-    fm_remote_job_lock_owner_matches_process "$account_home" &&
-    [ "$FM_REMOTE_JOB_OWNER_PID" = "$owner" ]; do
+  while worker_heartbeat_owner_live "$account_home" "$owner"; do
     if [ ! -e "$ready" ] && [ ! -L "$ready" ]; then
       worker_write_heartbeat "$owner" || exit 1
     else
-      touch -c -- "$ready" || exit 1
+      command touch -c -- "$ready" || exit 1
     fi
-    /bin/sleep 1
+    fm_remote_job_pause 5
   done
 }
 
 worker_start_heartbeat() { # <account-home>
   local account_home=$1 owner=${BASHPID:-$$}
-  worker_heartbeat_loop "$account_home" "$owner" &
+  FM_REMOTE_JOB_HEARTBEAT_HOME=$account_home FM_REMOTE_JOB_HEARTBEAT_OWNER=$owner \
+    "$BASH" "$SCRIPT_DIR/fm-remote-job-worker.sh" --heartbeat &
   WORKER_HEARTBEAT_PID=$!
 }
 
@@ -667,11 +676,10 @@ worker_reclaim_running_job() { # <job-dir>
 worker_read_text() { # <job-dir> <field> <max>
   local job=$1 field=$2 max=$3 value extra
   fm_remote_job_regular_bounded "$job/$field" "$max" || return 1
-  IFS= read -r value < "$job/$field" || return 1
-  if IFS= read -r extra < <(tail -n +2 "$job/$field"); then
-    : "$extra"
-    return 1
-  fi
+  {
+    IFS= read -r value || return 1
+    IFS= read -r extra && return 1
+  } < "$job/$field"
   [ -n "$value" ] || return 1
   [ "$(LC_ALL=C tr -cd '\000\015' < "$job/$field" | LC_ALL=C wc -c | tr -d ' ')" -eq 0 ] || return 1
   printf '%s\n' "$value"
@@ -699,7 +707,7 @@ worker_publish_result() { # <job-dir> <exit>
 
 worker_run_with_timeout() { # <job-dir> <seconds> <command> [args...]
   local job=$1 timeout=$2 group_file group_start_file armed_file group_pid group_start
-  local group_tmp group_start_tmp rc tmp deadline next_check attempt timed_out=0 cancelled=0
+  local group_tmp group_start_tmp rc tmp deadline next_check attempt remaining timed_out=0 cancelled=0
   WORKER_PREEMPTED=0
   shift 2
   group_file="$job/.claim/group"
@@ -769,7 +777,7 @@ worker_run_with_timeout() { # <job-dir> <seconds> <command> [args...]
         attempt=0
         while worker_process_or_group_alive group "$group_pid" && [ "$attempt" -lt 20 ]; do
           attempt=$((attempt + 1))
-          sleep 0.05
+          fm_remote_job_pause 0.05
         done
         worker_signal_process_or_group group KILL "$group_pid"
         cancelled=1
@@ -780,7 +788,7 @@ worker_run_with_timeout() { # <job-dir> <seconds> <command> [args...]
         attempt=0
         while worker_process_or_group_alive group "$group_pid" && [ "$attempt" -lt 20 ]; do
           attempt=$((attempt + 1))
-          sleep 0.05
+          fm_remote_job_pause 0.05
         done
         worker_signal_process_or_group group KILL "$group_pid"
         WORKER_PREEMPTED=1
@@ -788,7 +796,9 @@ worker_run_with_timeout() { # <job-dir> <seconds> <command> [args...]
       fi
       next_check=$((SECONDS + 1))
     fi
-    sleep "$FM_REMOTE_JOB_ACTIVE_POLL_SECONDS"
+    remaining=$((next_check - SECONDS))
+    [ "$remaining" -gt 0 ] || remaining=1
+    fm_remote_job_pause "$remaining"
   done
   wait "$group_pid" 2>/dev/null
   rc=$?
@@ -1097,7 +1107,7 @@ worker_lane_execute() { # <account-home> <job-dir>
 # has always run in.
 worker_start_lane() { # <job-dir> <home>
   local job=$1 home=$2 lane_pid lane_start
-  "$SCRIPT_DIR/fm-remote-job-worker.sh" --lane "${job##*/}" &
+  "$BASH" "$SCRIPT_DIR/fm-remote-job-worker.sh" --lane "${job##*/}" &
   lane_pid=$!
   WORKER_ACTIVITY=1
   lane_start=$(fm_remote_job_process_start "$lane_pid" 2>/dev/null || true)
@@ -1199,10 +1209,10 @@ worker_wait_for_work() {
   fi
   if [ "$WORKER_FAST_REMAINING" -gt 0 ]; then
     WORKER_FAST_REMAINING=$((WORKER_FAST_REMAINING - 1))
-    sleep "$FM_REMOTE_JOB_POLL_SECONDS"
+    fm_remote_job_pause "$FM_REMOTE_JOB_POLL_SECONDS"
     return 0
   fi
-  sleep "$WORKER_IDLE_WAIT_SECONDS"
+  fm_remote_job_pause "$WORKER_IDLE_WAIT_SECONDS"
 }
 
 main() {
@@ -1337,6 +1347,14 @@ case "${1:-}" in
   --lane)
     [ "$#" -eq 2 ] || { worker_error "unexpected worker arguments"; exit 2; }
     worker_lane_main "$2"
+    ;;
+  --heartbeat)
+    [ "$#" -eq 1 ] || { worker_error "unexpected worker arguments"; exit 2; }
+    [ -n "${FM_REMOTE_JOB_HEARTBEAT_HOME:-}" ] && [ -n "${FM_REMOTE_JOB_HEARTBEAT_OWNER:-}" ] \
+      || { worker_error "heartbeat has no owner"; exit 2; }
+    fm_remote_job_prepare_state "$FM_REMOTE_JOB_HEARTBEAT_HOME" \
+      || { worker_error "$FM_REMOTE_JOB_ERROR"; exit 1; }
+    worker_heartbeat_loop "$FM_REMOTE_JOB_HEARTBEAT_HOME" "$FM_REMOTE_JOB_HEARTBEAT_OWNER"
     ;;
   '')
     if [ "$(fm_remote_job_platform)" = linux ]; then worker_supervise_linux; else main; fi
