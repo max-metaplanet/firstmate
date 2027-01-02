@@ -226,15 +226,40 @@ class DeltaTest(unittest.TestCase):
                         enabled = mode == '1' or mode == priority == 'other'
                         probe = Mock(wraps=git)
                         with patch.dict(runner['delta_home'].__globals__, git=probe):
-                            home = runner['delta_home'](self.root, True, False, priority, {})
+                            setting, source = runner['delta_setting'](self.home)
+                            self.assertEqual(source, 'environment')
+                            home = runner['delta_home'](self.root, True, False, priority, dict(delta_setting=setting))
                         self.assertEqual(home, self.home if enabled else None)
                         self.assertEqual(probe.called, enabled)
+
+    def test_file_switch(self):
+        path = self.home / 'config/boat-delta'
+        path.parent.mkdir()
+        with patch.dict(os.environ):
+            os.environ.pop('FM_BOAT_DELTA', None)
+            self.assertEqual(runner['delta_setting'](self.home), ('0', 'default'))
+            for data, setting in [(b'1', '1'), (b'other\n', 'other'), (b'1\r\n', '1'), (b'', '0'),
+                                  (b'0', '0'), (b' OTHER ', '0'), (b'1\nother', '0'), (b'1\n\n', '0'),
+                                  (b'other ', '0'), (b'other\nmore', '0'), (b'\xff', '0')]:
+                with self.subTest(data=data):
+                    path.write_bytes(data)
+                    self.assertEqual(runner['delta_setting'](self.home), (setting, 'file'))
+            with patch('os.open', side_effect=PermissionError):
+                self.assertEqual(runner['delta_setting'](self.home), ('0', 'default'))
+            path.unlink()
+            os.mkfifo(path)
+            self.assertEqual(runner['delta_setting'](self.home), ('0', 'default'))
+
+    def test_variable_prevents_file_read(self):
+        for raw, expected in [('', '0'), ('0', '0'), ('unknown', '0'), ('1', '1'), ('other', 'other')]:
+            with patch.dict(os.environ, FM_BOAT_DELTA=raw), patch('os.open', side_effect=AssertionError):
+                self.assertEqual(runner['delta_setting'](self.home), (expected, 'environment'))
 
     def test_ineligible_runs(self):
         with patch.dict(os.environ, FM_BOAT_DELTA='1'):
             for root, prebuild, reuse_only in ((self.root, False, False), (self.root, True, True),
                                                (self.remote, True, False)):
-                result = {}
+                result = dict(delta_setting='1')
                 self.assertIsNone(runner['delta_home'](root, prebuild, reuse_only, 'other', result))
                 self.assertEqual(result['upload_mode'], 'full')
                 self.assertTrue(result['upload_fallback_reason'])

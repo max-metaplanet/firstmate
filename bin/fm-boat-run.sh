@@ -455,8 +455,12 @@
 # Local fallback is safe ONLY when result.json kind is unavailable; remote
 # commands can also exit 69/75.
 # FM_BOAT_DELTA=1 opts ordinary fresh core runs into heavy-run snapshot
-# transfers. FM_BOAT_DELTA=other limits this to priority other. Every other
-# setting, including unset, skips the base registry. The selected Boat
+# transfers. FM_BOAT_DELTA=other limits this to priority other. When unset,
+# the runner reads one line from FM_HOME/config/boat-delta (1 or other).
+# Remove that file to disable the home default. An explicit variable always
+# wins, including empty or 0 for off. Missing, unreadable or invalid settings
+# leave delta off. result.json records delta_setting (1, other or 0) and
+# delta_setting_source (environment, file or default). The selected Boat
 # account must still list the same ready snapshot under 48 hours old at
 # creation. A delta is a compressed copy of the screened tar with matching
 # Git blobs omitted. The adapter checks the restored tar SHA-256 and every

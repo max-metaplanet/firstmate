@@ -814,8 +814,27 @@ def full_upload(reason, result=None):
     print(f'boat-offload: delta unavailable ({reason}); using full upload', file=sys.stderr, flush=True)
 
 
+def delta_setting(home):
+    value = os.environ.get('FM_BOAT_DELTA')
+    if value is not None:
+        return (value if value in ('1', 'other') else '0'), 'environment'
+    try:
+        path = home / 'config/boat-delta'
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                return '0', 'default'
+            line = os.read(fd, 8)
+        finally:
+            os.close(fd)
+    except OSError:
+        return '0', 'default'
+    match = re.fullmatch(rb'(1|other)(?:\r?\n)?', line)
+    return (match[1].decode('ascii') if match else '0'), 'file'
+
+
 def delta_home(root, prebuild, reuse_only, priority, result):
-    mode = os.environ.get('FM_BOAT_DELTA')
+    mode = result['delta_setting']
     if mode != '1' and not (mode == 'other' and priority == 'other'):
         return None
     if not prebuild or reuse_only:
@@ -3795,6 +3814,7 @@ def run(args, boats):
               'swap_gib': args.swap_gib, 'provider': 'boat',
               'requested_type': args.type, 'actual_size': args.type,
               'upload_priority': args.upload_priority, 'upload_mode': 'full'}
+    result['delta_setting'], result['delta_setting_source'] = delta_setting(boat.state.parent.parent)
     if secret:
         result.update(secret_file=True, secret_scope='/'.join(SECRET_SCOPE),
                       secret_path=str(Path(args.secret_file)))

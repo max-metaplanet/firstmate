@@ -102,6 +102,7 @@ def case(name, settings=None, clean_history=False):
                FM_BOAT_BIN=str(wrapper), DEV_SECRET='host-only',
                NODE_OPTIONS='--require=/should/not/travel.js')
     env.pop('FM_BOAT_EARLY_SLOT', None)
+    env.pop('FM_BOAT_DELTA', None)
     env.pop('FM_BOAT_REUSE_ONLY', None)
     env.pop('FM_BOAT_UPLOAD_PRIORITY', None)
     # Older retention cases test the seven-day sweep of a kept archive; the shed cases turn this off.
@@ -413,6 +414,29 @@ def upload_slot_cases():
         return [json.loads(line)[0] for line in path.read_text().splitlines()] if path.exists() else []
 
     try:
+        for label, setting, priority, override, expected, source, attempted in [
+                ('file-other', 'other', 'other', None, 'other', 'file', True),
+                ('file-preflight', 'other', 'preflight', None, 'other', 'file', False),
+                ('file-all', '1', 'push', None, '1', 'file', True),
+                ('empty-override', '1', 'other', '', '0', 'environment', False),
+                ('off-override', '1', 'other', '0', '0', 'environment', False),
+                ('on-override', '0', 'push', '1', '1', 'environment', True),
+                ('no-switch', None, 'other', None, '0', 'default', False)]:
+            p, state, env = case('delta-' + label)
+            if setting is not None:
+                config = p / 'home/config'
+                config.mkdir(exist_ok=True)
+                (config / 'boat-delta').write_text(setting + '\n')
+            if override is not None:
+                env['FM_BOAT_DELTA'] = override
+            r = launch(p, env, options=('--upload-priority', priority))
+            assert r.returncode == 0, (label, r.stderr)
+            evidence = result(p)
+            assert (evidence['delta_setting'], evidence['delta_setting_source']) == (expected, source), evidence
+            assert (evidence.get('upload_fallback_reason') == 'not a core worktree') == attempted, evidence
+            empty(state)
+        print('ok - delta switch uses the selected home, priority and explicit environment overrides')
+
         # Two heavy-run holders, two direct runs and two heavy-run waiters share 2 slots.
         world, gate, marks, gate_env = gate_world('mixed', 2)
         peak = Peak(gate, marks)
