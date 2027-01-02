@@ -14,6 +14,11 @@
 #     TERM stops it
 #   - a bounded model (seed 20261231) keeps at most one live watcher and at
 #     most one live park, and removing the switch stops the park
+#   - a fake systemd-run records one per-home unit launch, a second session
+#     does not launch another, and a failing systemd-run still parks
+#   - where a real user scope can start, a park launched inside that scope
+#     is still alive after the scope ends, and the hand-started home watcher
+#     unit is unchanged
 # shellcheck disable=SC2016
 set -u
 
@@ -97,6 +102,8 @@ dump_home() {
   local dir=$1
   echo "--- hook ---" >&2
   cat "$dir/state/hook.out" 2>/dev/null >&2 || true
+  echo "--- scope ---" >&2
+  cat "$dir/state/scope.out" 2>/dev/null >&2 || true
   echo "--- park ---" >&2
   cat "$dir/state/.detached-home-watcher.log" 2>/dev/null >&2 || true
   echo "--- delivery ---" >&2
@@ -108,7 +115,7 @@ dump_home() {
 }
 
 fail_home() {
-  dump_home "$1" 
+  dump_home "$1"
   fail "$2"
 }
 
@@ -132,8 +139,9 @@ install_fixture_scripts() {
   cp "$ROOT/bin/fm-supervision-engine-lib.sh" "$dir/bin/fm-supervision-engine-lib.sh"
   cp "$ROOT/bin/fm-gate-refuse-lib.sh" "$dir/bin/fm-gate-refuse-lib.sh"
   cp "$ROOT/bin/fm-watch-arm.sh" "$dir/bin/fm-watch-arm.sh"
+  cp "$ROOT/bin/fm-memcap.sh" "$dir/bin/fm-memcap.sh"
   chmod +x "$dir/bin/fm-claude-stop-autoarm.sh" "$dir/bin/fm-watch-arm.sh" \
-    "$dir/bin/fm-lock.sh" "$dir/bin/fm-afk-contract.sh"
+    "$dir/bin/fm-lock.sh" "$dir/bin/fm-afk-contract.sh" "$dir/bin/fm-memcap.sh"
   cat > "$dir/bin/fm-watch.sh" <<'SH'
 #!/usr/bin/env bash
 set -u
@@ -177,8 +185,8 @@ SH
   cat > "$dir/bin/fake-t3" <<'SH'
 #!/usr/bin/env bash
 set -u
-log=${T3_LOG:?}
-mode=$(cat "${T3_MODE:?}")
+log=${T3_LOG:-$FM_HOME/state/t3.log}
+mode=$(cat "${T3_MODE:-$FM_HOME/state/t3-mode}")
 printf '%s\n' "$*" >> "$log"
 if [ "${1:-}" = thread ] && [ "${2:-}" = start ]; then
   printf 'start\n' >> "$log"
@@ -203,11 +211,11 @@ if [ "${1:-}" = thread ] && [ "${2:-}" = send ]; then
       exit 1
     fi
   done
-  cat > "${T3_MSG:?}"
+  cat > "${T3_MSG:-$FM_HOME/state/t3-msg}"
   if [ "$mode" = send-fail ]; then
     exit 1
   fi
-  printf 'send\n' >> "${T3_SENDS:?}"
+  printf 'send\n' >> "${T3_SENDS:-$FM_HOME/state/t3-sends}"
   exit 0
 fi
 exit 1
@@ -274,7 +282,7 @@ watcher_pid_of() {
 }
 
 park_pid_of() {
-  local line= file=$1/state/.detached-home-watcher.pid
+  local line='' file=$1/state/.detached-home-watcher.pid
   [ -f "$file" ] && [ ! -L "$file" ] || return 0
   IFS= read -r line < "$file" || true
   printf '%s\n' "$line"
@@ -333,8 +341,9 @@ test_switch_on_survives_and_delivers() {
   watch_pgid=$(pgid_of "$watch_pid")
   park_pid=$(park_pid_of "$dir")
   park_pgid=$(pgid_of "$park_pid")
-  [ -n "$park_pid" ] && pid_alive "$park_pid" \
-    || fail_home "$dir" "switch on: park is not alive"
+  if [ -z "$park_pid" ] || ! pid_alive "$park_pid"; then
+    fail_home "$dir" "switch on: park is not alive"
+  fi
   [ "$watch_pgid" != "$SESSION_PGID" ] \
     || fail_home "$dir" "switch on: watcher stayed in the session process group"
   [ "$park_pgid" != "$SESSION_PGID" ] \
@@ -500,6 +509,242 @@ test_model() {
   pass "model seed $seed kept one watcher and stopped the park when the switch went off"
 }
 
+write_fake_systemd_run() {  # <bin-dir>
+  mkdir -p "$1"
+  cat > "$1/systemd-run" <<'SH'
+#!/usr/bin/env bash
+set -u
+record=${FM_FAKE_SYSTEMD_RUN_RECORD:?}
+{
+  printf 'invoke\n'
+  for arg in "$@"; do
+    printf 'arg %s\n' "$arg"
+  done
+} >> "$record"
+if [ "${FM_FAKE_SYSTEMD_RUN_MODE:-ok}" = fail ]; then
+  exit 1
+fi
+last=
+if [ "$#" -gt 0 ]; then
+  last=${*: -1}
+fi
+if [ "$last" = true ]; then
+  exit 0
+fi
+cmd=()
+take=0
+for arg in "$@"; do
+  if [ "$take" -eq 1 ]; then
+    cmd+=("$arg")
+  elif [ "$arg" = -- ]; then
+    take=1
+  elif [ "${arg#--setenv=}" != "$arg" ]; then
+    export "${arg#--setenv=}"
+  fi
+done
+if [ "${#cmd[@]}" -eq 0 ]; then
+  exit 0
+fi
+"${cmd[@]}" </dev/null >/dev/null 2>&1 &
+exit 0
+SH
+  chmod +x "$1/systemd-run"
+}
+
+unit_arg_of() {  # <record>
+  local line
+  line=$(grep -F -- '--unit=' "$1" | head -n 1 || true)
+  printf '%s\n' "${line#arg --unit=}"
+}
+
+home_watcher_snapshot() {
+  systemctl --user show fm-home-watcher.service \
+    -p ActiveState -p MainPID -p NRestarts --no-page 2>/dev/null || true
+}
+
+test_fake_systemd_run_records_one_launch_per_home() {
+  local dir other record binpath saved_path unit_a unit_b launches park
+  local saved_record saved_mode first second other_session
+  saved_path=$PATH
+  saved_record=${FM_FAKE_SYSTEMD_RUN_RECORD:-}
+  saved_mode=${FM_FAKE_SYSTEMD_RUN_MODE:-}
+  dir=$(make_home)
+  other=$(make_home)
+  HOMES+=("$dir" "$other")
+  fm_test_track_watcher_state "$dir/state"
+  fm_test_track_watcher_state "$other/state"
+  enable_switch "$dir"
+  enable_switch "$other"
+  export_t3 "$dir"
+  record=$dir/state/systemd-run.args
+  binpath=$dir/state/fake-systemd-bin
+  write_fake_systemd_run "$binpath"
+  : > "$record"
+  export FM_FAKE_SYSTEMD_RUN_RECORD=$record
+  export FM_FAKE_SYSTEMD_RUN_MODE=ok
+  export PATH="$binpath:$saved_path"
+  start_session "$dir" "$dir/state/hook.out"
+  first=$SESSION_PID
+  wait_until 25 bash -c "test -s '$dir/state/.detached-home-watcher.pid'" \
+    || fail_home "$dir" "fake systemd-run: park did not publish a pid"
+  park=$(park_pid_of "$dir")
+  pid_alive "$park" || fail_home "$dir" "fake systemd-run: park is not alive"
+  launches=$(grep -c -- '--detached-park' "$record" || true)
+  [ "$launches" = 1 ] || fail_home "$dir" "fake systemd-run: expected one park launch, saw $launches"
+  grep -F -q -- '--user' "$record" || fail_home "$dir" "fake systemd-run: launch missed --user"
+  grep -F -q -- '--collect' "$record" || fail_home "$dir" "fake systemd-run: launch missed --collect"
+  grep -F -q -- 'Restart=on-failure' "$record" || fail_home "$dir" "fake systemd-run: launch missed Restart=on-failure"
+  grep -F -q -- "--setenv=FM_HOME=$dir" "$record" \
+    || fail_home "$dir" "fake systemd-run: launch missed this home"
+  unit_a=$(unit_arg_of "$record")
+  case "$unit_a" in
+    fm-detached-park-*) ;;
+    *) fail_home "$dir" "fake systemd-run: unit is '$unit_a'" ;;
+  esac
+
+  start_session "$dir" "$dir/state/hook-next.out"
+  second=$SESSION_PID
+  sleep 1
+  launches=$(grep -c -- '--detached-park' "$record" || true)
+  [ "$launches" = 1 ] || fail_home "$dir" "fake systemd-run: a second session launched again ($launches)"
+  [ "$(park_pid_of "$dir")" = "$park" ] || fail_home "$dir" "fake systemd-run: a second session replaced the park"
+  kill_session_pid "$first"
+  kill_session_pid "$second"
+  stop_home "$dir"
+  pid_alive "$park" && fail_home "$dir" "fake systemd-run: stop left the park alive"
+
+  record=$other/state/systemd-run.args
+  : > "$record"
+  export FM_FAKE_SYSTEMD_RUN_RECORD=$record
+  export_t3 "$other"
+  start_session "$other" "$other/state/hook.out"
+  other_session=$SESSION_PID
+  wait_until 25 bash -c "test -s '$other/state/.detached-home-watcher.pid'" \
+    || fail_home "$other" "fake systemd-run: second home did not park"
+  unit_b=$(unit_arg_of "$record")
+  [ -n "$unit_b" ] && [ "$unit_b" != "$unit_a" ] \
+    || fail_home "$other" "fake systemd-run: homes shared unit '$unit_b'"
+  kill_session_pid "$other_session"
+  stop_home "$other"
+
+  : > "$record"
+  export FM_FAKE_SYSTEMD_RUN_MODE=fail
+  start_session "$other" "$other/state/hook-fallback.out"
+  wait_until 25 bash -c "test -s '$other/state/.detached-home-watcher.pid'" \
+    || fail_home "$other" "fake systemd-run: fallback did not park"
+  park=$(park_pid_of "$other")
+  pid_alive "$park" || fail_home "$other" "fake systemd-run: fallback park is not alive"
+  if grep -F -q -- '--detached-park' "$record"; then
+    fail_home "$other" "fake systemd-run: a failed probe still launched a unit"
+  fi
+  grep -F -q -- '--scope' "$record" \
+    || fail_home "$other" "fake systemd-run: fallback did not probe systemd-run"
+  other_session=$SESSION_PID
+  kill_session_pid "$other_session"
+  stop_home "$other"
+
+  export PATH="$saved_path"
+  if [ -n "$saved_record" ]; then
+    export FM_FAKE_SYSTEMD_RUN_RECORD=$saved_record
+  else
+    unset FM_FAKE_SYSTEMD_RUN_RECORD
+  fi
+  if [ -n "$saved_mode" ]; then
+    export FM_FAKE_SYSTEMD_RUN_MODE=$saved_mode
+  else
+    unset FM_FAKE_SYSTEMD_RUN_MODE
+  fi
+  pass "fake systemd-run records one unit per home, attaches, and falls back when the probe fails"
+}
+
+start_scope_session() {  # <home> <scope-unit>
+  local dir=$1 scope=$2
+  cat > "$dir/state/scope-session.sh" <<'SH'
+#!/usr/bin/env bash
+set -u
+printf '%s\n' '{"session_id":"sess-scope","stop_hook_active":false}' \
+  | "$FAKE_CLAUDE" -c '
+      printf "%s\n" "$$" > "$FM_HOME/state/.lock"
+      "$FM_HOME/bin/fm-claude-stop-autoarm.sh"
+    '
+SH
+  chmod +x "$dir/state/scope-session.sh"
+  systemd-run --user --scope --collect --unit="$scope" \
+    --setenv="FM_HOME=$dir" \
+    --setenv="T3_LOG=$dir/state/t3.log" \
+    --setenv="T3_MODE=$dir/state/t3-mode" \
+    --setenv="T3_SENDS=$dir/state/t3-sends" \
+    --setenv="T3_MSG=$dir/state/t3-msg" \
+    --setenv="PATH=$PATH" \
+    --setenv="HOME=${HOME:-}" \
+    --setenv="FAKE_CLAUDE=$FAKE_CLAUDE" \
+    -- "$dir/state/scope-session.sh" >"$dir/state/scope.out" 2>&1 &
+  SESSION_PID=$!
+  SESSION_PIDS+=("$SESSION_PID")
+}
+
+test_scope_end_leaves_the_park() {
+  local mechanism dir scope park watch cgroup before after unit main
+  mechanism=$("$ROOT/bin/fm-memcap.sh" --mechanism 2>/dev/null || true)
+  if [ "$mechanism" != cgroup ]; then
+    pass "scope survival skipped: this host cannot start a systemd user scope"
+    return
+  fi
+  before=$(home_watcher_snapshot)
+  dir=$(make_home)
+  HOMES+=("$dir")
+  fm_test_track_watcher_state "$dir/state"
+  enable_switch "$dir"
+  export_t3 "$dir"
+  scope=fm-scope-park-$RANDOM-$$
+  start_scope_session "$dir" "$scope"
+  wait_until 25 bash -c "test -s '$dir/state/.detached-home-watcher.pid'" \
+    || fail_home "$dir" "scope: park did not publish a pid"
+  wait_until 25 bash -c "test -s '$dir/state/.watch.lock/pid'" \
+    || fail_home "$dir" "scope: watcher did not publish a lock"
+  park=$(park_pid_of "$dir")
+  watch=$(watcher_pid_of "$dir")
+  pid_alive "$park" || fail_home "$dir" "scope: park died before the scope ended"
+  systemctl --user stop "$scope.scope" >/dev/null 2>&1 \
+    || fail_home "$dir" "scope: could not stop the transient scope"
+  wait "$SESSION_PID" 2>/dev/null || true
+  pid_alive "$park" || fail_home "$dir" "scope: ending the scope killed the park"
+  pid_alive "$watch" || fail_home "$dir" "scope: ending the scope killed the watcher"
+  cgroup=$(sed -n 's/^0:://p' "/proc/$park/cgroup" 2>/dev/null | head -n 1 || true)
+  case "$cgroup" in
+    *"$scope"*) fail_home "$dir" "scope: park cgroup still names the dead scope ($cgroup)" ;;
+  esac
+  case "$cgroup" in
+    *fm-detached-park-*) ;;
+    *) fail_home "$dir" "scope: park cgroup is not its own unit ($cgroup)" ;;
+  esac
+  unit=
+  main=
+  while read -r candidate _; do
+    [ -n "$candidate" ] || continue
+    main=$(systemctl --user show -p MainPID --value "$candidate" 2>/dev/null || true)
+    if [ "$main" = "$park" ]; then
+      unit=$candidate
+      break
+    fi
+  done < <(systemctl --user list-units 'fm-detached-park-*.service' --no-legend --no-pager --plain 2>/dev/null || true)
+  [ -n "$unit" ] || fail_home "$dir" "scope: no per-home unit owns the park"
+  start_scope_session "$dir" "${scope}-again"
+  sleep 1
+  [ "$(park_pid_of "$dir")" = "$park" ] || fail_home "$dir" "scope: a later session replaced the park"
+  systemctl --user stop "${scope}-again.scope" >/dev/null 2>&1 || true
+  wait "$SESSION_PID" 2>/dev/null || true
+  pid_alive "$park" || fail_home "$dir" "scope: the later session's end killed the park"
+  stop_home "$dir"
+  pid_alive "$park" && fail_home "$dir" "scope: stop left the park alive"
+  if systemctl --user is-active --quiet "$unit"; then
+    fail_home "$dir" "scope: stop left $unit active"
+  fi
+  after=$(home_watcher_snapshot)
+  [ "$before" = "$after" ] || fail_home "$dir" "scope: the hand-started home watcher unit changed"
+  pass "a park launched inside a transient scope outlives that scope"
+}
+
 test_switch_off_dies_with_session
 test_switch_on_survives_and_delivers
 gap_case busy turn-running 0 "a running turn leaves the wake queued"
@@ -508,3 +753,5 @@ gap_case send-fail send-failed 0 "a failed send leaves the wake queued"
 gap_case thread-unknown thread-unknown 0 "an unknown thread leaves the wake queued"
 test_two_sessions
 test_model
+test_fake_systemd_run_records_one_launch_per_home
+test_scope_end_leaves_the_park

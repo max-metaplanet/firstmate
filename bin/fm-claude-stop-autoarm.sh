@@ -50,15 +50,19 @@
 #     closing the arm.
 #     config/detached-home-watcher (docs/configuration.md) changes only this
 #     paragraph when its single line is 1: the parked watcher is started once
-#     per home in the handling successor's detached way, and this hook waits
-#     for that park's wake instead of parenting the watcher. A session
-#     process-group TERM then kills this hook and leaves the park. The file
-#     absent, or any other contents, keeps the in-process arm above. The
-#     supervision host's path is unchanged either way.
+#     per home, and this hook waits for that park's wake instead of parenting
+#     the watcher. Where bin/fm-memcap.sh --mechanism reports cgroup, the park
+#     is its own systemd user unit, named from the home so two homes never
+#     share one, and ending the session scope leaves that unit. Elsewhere the
+#     park uses the detached nohup launch below. A session process-group TERM
+#     kills this hook and leaves the park. The file absent, or any other
+#     contents, keeps the in-process arm above. The supervision host's path is
+#     unchanged either way.
 #     The park writes state/.detached-home-watcher.pid as two lines, its pid
 #     and fm_pid_identity, after taking state/.detached-home-watcher.claim so
-#     two sessions cannot start two parks. --stop-detached signals that pid
-#     only when the identity still matches. While state/.lock is not a live
+#     two sessions cannot start two parks. --stop-detached stops the unit when
+#     its main pid is that recorded pid, and otherwise signals the pid, only
+#     when the identity still matches. While state/.lock is not a live
 #     harness, an actionable wake is posted once with `t3 thread send` into
 #     the confirmed thread in state/.t3-leader-handover.json, after
 #     `t3 thread show` proves that thread idle, and never with --wait. A
@@ -322,6 +326,7 @@ detached_stop_recorded_park() {
     rm -f "$STATE/.detached-home-watcher.pid"
     return 0
   fi
+  detached_park_stop_unit "$pid" || true
   kill -TERM "$pid" 2>/dev/null || true
   i=0
   while [ "$i" -lt 50 ] && fm_pid_alive "$pid"; do
@@ -477,8 +482,135 @@ wait_detached_park_alive() {  # <seconds>
   done
 }
 
+# fm-memcap.sh owns the probe. cgroup means a user scope actually started.
+detached_park_systemd_user_works() {
+  local mechanism
+  mechanism=$("$SCRIPT_DIR/fm-memcap.sh" --mechanism 2>/dev/null) || return 1
+  [ "$mechanism" = cgroup ]
+}
+
+# Stable across launches, distinct across homes. The token is a hash of the
+# canonical home path, so the unit name never embeds the path itself.
+detached_park_unit() {
+  local home token
+  home=$(cd "$FM_HOME" && pwd -P) || return 1
+  if command -v sha256sum >/dev/null 2>&1; then
+    token=$(printf '%s' "$home" | sha256sum)
+  elif command -v shasum >/dev/null 2>&1; then
+    token=$(printf '%s' "$home" | shasum -a 256)
+  else
+    token=$(printf '%s' "$home" | cksum)
+  fi
+  token=${token%%[[:space:]]*}
+  case "$token" in
+    ''|*[!0-9A-Fa-f]*) return 1 ;;
+  esac
+  printf 'fm-detached-park-%s\n' "$token"
+}
+
+detached_park_prepare_log() {
+  if [ -L "$STATE/.detached-home-watcher.log" ]; then
+    rm -f "$STATE/.detached-home-watcher.log"
+  fi
+}
+
+# The unit does not inherit the hook's environment. Always pass the home,
+# HOME, and PATH. Also pass FM_* variables and XDG_RUNTIME_DIR when this
+# hook already has them, so the arm sees the same supervision settings it
+# saw from the previous detached launch.
+detached_park_env_flags() {  # <array-name>
+  local -n _env=$1
+  local name value seen_home=0 seen_path=0 seen_user_home=0
+  while IFS= read -r name; do
+    case "$name" in
+      FM_*|HOME|PATH|XDG_RUNTIME_DIR) ;;
+      *) continue ;;
+    esac
+    value=${!name-}
+    [ -n "$value" ] || continue
+    case "$name" in
+      FM_HOME) seen_home=1 ;;
+      PATH) seen_path=1 ;;
+      HOME) seen_user_home=1 ;;
+    esac
+    _env+=("--setenv=${name}=${value}")
+  done < <(compgen -e)
+  [ "$seen_home" -eq 1 ] || _env+=("--setenv=FM_HOME=$FM_HOME")
+  [ "$seen_path" -eq 1 ] || _env+=("--setenv=PATH=$PATH")
+  if [ "$seen_user_home" -eq 0 ] && [ -n "${HOME:-}" ]; then
+    _env+=("--setenv=HOME=$HOME")
+  fi
+}
+
+# Stop only the unit whose main process is this pid. A park recorded under
+# some other unit, including a hand-started one, is left for the pid signal.
+detached_park_stop_unit() {  # <pid>
+  local unit main
+  command -v systemctl >/dev/null 2>&1 || return 1
+  unit=$(detached_park_unit) || return 1
+  main=$(systemctl --user show -p MainPID --value "$unit" 2>/dev/null) || return 1
+  [ "$main" = "$1" ] || return 1
+  systemctl --user stop "$unit" >/dev/null 2>&1
+}
+
+detached_park_launch_nohup() {
+  local monitor_was_on=0 launched claim
+  claim=$STATE/.detached-home-watcher.claim
+  detached_park_prepare_log
+  case $- in *m*) monitor_was_on=1 ;; esac
+  set -m 2>/dev/null || true
+  nohup "$SCRIPT_DIR/fm-claude-stop-autoarm.sh" --detached-park >>"$STATE/.detached-home-watcher.log" 2>&1 </dev/null &
+  launched=$!
+  [ "$monitor_was_on" -eq 1 ] || set +m 2>/dev/null || true
+  printf '%s\n' "$launched" > "$claim/starter" 2>/dev/null || true
+  if wait_detached_park_alive 5; then
+    return 0
+  fi
+  kill -TERM "$launched" 2>/dev/null || true
+  return 1
+}
+
+detached_park_launch_systemd() {
+  local unit log claim
+  local -a cmd
+  claim=$STATE/.detached-home-watcher.claim
+  unit=$(detached_park_unit) || return 1
+  log=$STATE/.detached-home-watcher.log
+  detached_park_prepare_log
+  : >>"$log" || return 1
+  if systemctl --user is-active --quiet "$unit"; then
+    if wait_detached_park_alive 5; then
+      return 0
+    fi
+    # Our unit is up, but it never published a live park record. Stop that
+    # unit and start it again. This name is per home, so a hand-started unit
+    # under another name is not this one.
+    systemctl --user stop "$unit" >/dev/null 2>&1 || true
+  fi
+  cmd=(systemd-run --user --collect --unit="$unit" --expand-environment=no
+    -p Restart=on-failure
+    -p RestartSec=1
+    -p TimeoutStopSec=5
+    -p "StandardOutput=append:$log"
+    -p "StandardError=append:$log")
+  detached_park_env_flags cmd
+  cmd+=(-- "$SCRIPT_DIR/fm-claude-stop-autoarm.sh" --detached-park)
+  if ! "${cmd[@]}" >>"$log" 2>&1; then
+    if wait_detached_park_alive 5; then
+      return 0
+    fi
+    return 1
+  fi
+  printf '%s\n' "$$" > "$claim/starter" 2>/dev/null || true
+  if wait_detached_park_alive 5; then
+    return 0
+  fi
+  systemctl --user stop "$unit" >/dev/null 2>&1 || true
+  return 1
+}
+
 ensure_detached_park() {
-  local claim starter launched now deadline monitor_was_on=0
+  local claim starter now deadline use_systemd=0 rc=0
   if detached_park_process_alive; then
     return 0
   fi
@@ -486,6 +618,9 @@ ensure_detached_park() {
     if ! detached_park_process_alive; then
       rm -f "$STATE/.detached-home-watcher.pid"
     fi
+  fi
+  if detached_park_systemd_user_works; then
+    use_systemd=1
   fi
   claim=$STATE/.detached-home-watcher.claim
   if [ -d "$claim" ] || [ -L "$claim" ]; then
@@ -514,21 +649,16 @@ ensure_detached_park() {
     return 0
   fi
   printf '%s\n' "$$" > "$claim/starter"
-  case $- in *m*) monitor_was_on=1 ;; esac
-  set -m 2>/dev/null || true
-  if [ -L "$STATE/.detached-home-watcher.log" ]; then
-    rm -f "$STATE/.detached-home-watcher.log"
+  if [ "$use_systemd" -eq 1 ]; then
+    detached_park_launch_systemd || rc=1
+  else
+    detached_park_launch_nohup || rc=1
   fi
-  nohup "$SCRIPT_DIR/fm-claude-stop-autoarm.sh" --detached-park >>"$STATE/.detached-home-watcher.log" 2>&1 </dev/null &
-  launched=$!
-  [ "$monitor_was_on" -eq 1 ] || set +m 2>/dev/null || true
-  printf '%s\n' "$launched" > "$claim/starter" 2>/dev/null || true
-  if wait_detached_park_alive 5; then
-    return 0
+  if [ "$rc" -ne 0 ]; then
+    rm -rf "$claim"
+    return 1
   fi
-  kill -TERM "$launched" 2>/dev/null || true
-  rm -rf "$claim"
-  return 1
+  return 0
 }
 
 wait_detached_watcher() {  # <deadline-epoch>
