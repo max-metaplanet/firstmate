@@ -40,12 +40,12 @@ WORKER_BASH=${FM_IDLE_WORKER_BASH:-$BASH}
 WORKER_PID=
 LANES=3
 MEASURE_SECONDS=${FM_IDLE_MEASURE_SECONDS:-30}
-# Expected steady cost in a 30-second window (see the reply notes in the
-# commit): each delta reader stats its log once per 0.5-second sample (3 lanes
-# x 2 x 30 = 180), the dispatcher checks each live lane's identity with ps once
-# a pass (3 x 30 = 90), and the heartbeat's ownership checks run every five
-# seconds (about 6 refreshes x 4). The limit leaves room over that sum.
-IDLE_LIMIT=${FM_IDLE_LIMIT:-400}
+# Measured on Boat (Linux, bash 5.2) at 7d6caf06: 315 program starts in the
+# 30-second window (178 stat from the delta readers' 0.5-second samples, 102
+# ps from the dispatcher's lane identity checks and the heartbeat's ownership
+# checks every five seconds, plus chmod, touch, dirname and basename). The
+# limit is that measurement plus about 10%.
+IDLE_LIMIT=${FM_IDLE_LIMIT:-350}
 READER_WAIT=120
 SYSTEM_PATH=/usr/bin:/bin:/usr/sbin:/sbin
 

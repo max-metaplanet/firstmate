@@ -128,27 +128,28 @@ sha256_file() {
 }
 
 # Drive the real delta-reader executable across its unchanged-file wait.
-# The recording sleep appends a complete line after the initial empty snapshot,
-# so the next snapshot must deliver it without consuming or modifying the log.
+# The reader waits with a builtin, not a sleep program, so the test appends a
+# complete line once the first wait is recorded; the next snapshot must deliver
+# it without consuming or modifying the log.
 delta_cadence_case() {
-  local label=$1 override=$2 expected=$3 dir log empty_hash
+  local label=$1 override=$2 expected=$3 dir log empty_hash reader
   dir="$TMP_ROOT/delta-$label"
-  mkdir -p "$dir/bin" "$dir/home/state"
+  mkdir -p "$dir/home/state"
   log="$dir/home/state/replies.status"
   : > "$log"
   empty_hash=$(sha256_file "$log")
-  cat > "$dir/bin/sleep" <<'SH'
-#!/bin/bash
-printf '%s\n' "$1" >> "$FM_DELTA_SLEEP_LOG"
-printf 'cadence-delivered\n' >> "$FM_DELTA_APPEND_LOG"
-exec /bin/sleep "$@"
-SH
-  chmod +x "$dir/bin/sleep"
-  FM_HOME="$dir/home" PATH="$dir/bin:$PATH" FM_REMOTE_DELTA_POLL_SECONDS="$override" \
-    FM_DELTA_SLEEP_LOG="$dir/sleeps" FM_DELTA_APPEND_LOG="$log" \
+  FM_HOME="$dir/home" FM_REMOTE_DELTA_POLL_SECONDS="$override" FM_POLL_SLEEP_LOG="$dir/waits" \
     "$BASH" "$ROOT/bin/fm-remote-delta-read.sh" state/replies.status 0 "$empty_hash" 30 \
-    > "$dir/result" || fail "$label delta reader failed"
-  [ "$(cat "$dir/sleeps")" = "$expected" ] || fail "$label delta reader did not wait $expected seconds"
+    > "$dir/result" &
+  reader=$!
+  for _ in $(seq 1 200); do
+    [ -s "$dir/waits" ] && break
+    sleep 0.05
+  done
+  [ -s "$dir/waits" ] || fail "$label delta reader never waited"
+  printf 'cadence-delivered\n' >> "$log"
+  wait "$reader" || fail "$label delta reader failed"
+  [ "$(sort -u "$dir/waits")" = "$expected" ] || fail "$label delta reader did not wait $expected seconds"
   assert_grep 'status=delta' "$dir/result" "$label delta reader did not publish a delta"
   assert_grep 'cadence-delivered' "$dir/result" "$label delta reader lost the appended complete line"
   [ "$(cat "$log")" = cadence-delivered ] || fail "$label delta reader changed its source log"

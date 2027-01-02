@@ -292,8 +292,10 @@ pass 'concurrent Darwin ensures serialize one reload and adopt its fresh worker'
 
 fm_remote_job_launchagent_owner_current "$REMOTE_ROOT" "$ACCOUNT_HOME" "$(id -u)" \
   || fail 'the stale-readiness fixture is not a verified launchd-tracked current owner'
+# The heartbeat refreshes about every five seconds, inside the probe's
+# ten-second bound, so the refresh attempt gets ten seconds to show.
 : > "$FM_TEST_STALE_GATE"
-for _ in $(seq 1 100); do
+for _ in $(seq 1 200); do
   [ -f "$FM_TEST_STALE_GATE.observed" ] && break
   /bin/sleep 0.05
 done

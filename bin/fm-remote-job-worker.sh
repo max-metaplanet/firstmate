@@ -29,14 +29,16 @@
 # arriving after the four-pass burst may wait for that quiet scan. Newly staged or cancelled work, a lane that died, an
 # orphaned claim, or an expired queue deadline can wait that interval plus
 # scan work and scheduling time. A separate heartbeat process refreshes readiness
-# every five seconds, including during slow scans and sweeps, only while the
-# serving process is alive and its recorded lock ownership still verifies.
-# Five seconds stays inside the ten-second freshness bound both readers apply
+# about every five seconds (four whole seconds of SECONDS plus its one-second
+# look), including during slow scans and sweeps, only while the serving
+# process is alive and its recorded lock ownership still verifies.
+# That stays inside the ten-second freshness bound both readers apply
 # (fm_remote_job_probe and fm-remote-doctor.sh's remote_job_probe_ok), so a
-# live owner is never read as stale. The process-state and lock-owner checks,
-# which start programs, run on that same refresh rather than once a second.
-# Where the builtin wait is unavailable the refresh stays once a second, so
-# the heartbeat's TERM is never held behind a five-second child sleep.
+# live owner is never read as stale. Between refreshes it looks once a second,
+# with builtins only, for a serving process that has exited, a ready file that
+# is missing, or one older than the lock's ownership record; either file case
+# is repaired at once rather than at the next refresh. The process-state and
+# lock-owner checks, which start programs, run only before a write.
 # The heartbeat recreates a missing ready file with the serving process's PID
 # and mode 0600 after verifying ownership, without waiting for the serving loop.
 # Losing lock ownership stops heartbeat refresh; losing the heartbeat process
@@ -134,23 +136,21 @@ worker_heartbeat_owner_live() { # <account-home> <owner-pid>
 }
 
 worker_heartbeat_loop() { # <account-home> <owner-pid>
-  local account_home=$1 owner=$2 ready
+  local account_home=$1 owner=$2 ready lock next_refresh=0
   ready=$(fm_remote_job_worker_ready_path)
+  lock=$(fm_remote_job_worker_lock_path)
   trap 'exit 0' HUP INT TERM
-  while worker_heartbeat_owner_live "$account_home" "$owner"; do
+  while kill -0 "$owner" 2>/dev/null; do
     if [ ! -e "$ready" ] && [ ! -L "$ready" ]; then
+      worker_heartbeat_owner_live "$account_home" "$owner" || break
       worker_write_heartbeat "$owner" || exit 1
-    else
+      next_refresh=$((SECONDS + 4))
+    elif [ "$SECONDS" -ge "$next_refresh" ] || [ "$ready" -ot "$lock/pid" ]; then
+      worker_heartbeat_owner_live "$account_home" "$owner" || break
       command touch -c -- "$ready" || exit 1
+      next_refresh=$((SECONDS + 4))
     fi
-    # The builtin wait returns as soon as TERM arrives. A child sleep defers
-    # the trap until it ends, so without the builtin the wait stays one second
-    # and worker_stop_heartbeat waits no longer than it always has.
-    if fm_remote_job_pause_ready; then
-      fm_remote_job_pause 5
-    else
-      fm_remote_job_pause 1
-    fi
+    fm_remote_job_pause 1
   done
 }
 
@@ -1358,6 +1358,9 @@ case "${1:-}" in
     ;;
   --heartbeat)
     [ "$#" -eq 1 ] || { worker_error "unexpected worker arguments"; exit 2; }
+    # The wait log records the serving and lane cadence; the heartbeat's own
+    # one-second look would satisfy a check for the dispatcher's quiet wait.
+    unset FM_POLL_SLEEP_LOG
     [ -n "${FM_REMOTE_JOB_HEARTBEAT_HOME:-}" ] && [ -n "${FM_REMOTE_JOB_HEARTBEAT_OWNER:-}" ] \
       || { worker_error "heartbeat has no owner"; exit 2; }
     fm_remote_job_prepare_state "$FM_REMOTE_JOB_HEARTBEAT_HOME" \

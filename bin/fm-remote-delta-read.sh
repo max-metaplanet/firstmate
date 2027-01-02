@@ -62,10 +62,12 @@ usage() { sed -n '2,30p' "$0" | sed 's/^# \{0,1\}//'; exit 2; }
 # 4.1 has no fractional read timeout; it keeps sleep, which is also the
 # fallback when the fifo cannot be created or stops blocking. The fifo is made
 # inside $TMP, which the EXIT trap already removes, so TERM at any point leaves
-# nothing behind.
+# nothing behind. FM_POLL_SLEEP_LOG, when set, records each wait's length, as
+# fm_remote_job_pause does, since no sleep program is left to observe.
 DELTA_WAIT_FD=
 delta_wait() {  # <seconds>
   local wait_status=0
+  [ -z "${FM_POLL_SLEEP_LOG:-}" ] || printf '%s\n' "$1" >> "$FM_POLL_SLEEP_LOG"
   if [ "${BASH_VERSINFO[0]}" -lt 4 ] \
     || { [ "${BASH_VERSINFO[0]}" -eq 4 ] && [ "${BASH_VERSINFO[1]}" -lt 1 ]; } \
     || [[ ! $1 =~ ^[0-9]+([.][0-9]+)?$ ]] || [ "$DELTA_WAIT_FD" = sleep ]; then
