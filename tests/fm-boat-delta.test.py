@@ -85,6 +85,9 @@ class DeltaTest(unittest.TestCase):
         self.upload.mkdir()
         self.archive = self.upload / 'source.tar.gz'
         git(self.root, 'init', '-q', '-b', 'main')
+        self.public_file = '.github/scripts/workforce/pgdg-ACCC4CF8.asc'
+        (self.root / self.public_file).parent.mkdir(parents=True)
+        (self.root / self.public_file).write_bytes(b'public fixture')
         (self.root / 'large').write_bytes(os.urandom(100000))
         (self.root / 'remove').write_text('gone')
         (self.root / 'edit').write_text('original')
@@ -100,8 +103,14 @@ class DeltaTest(unittest.TestCase):
         self.boat = Boat(self.job)
         self.boat.call = lambda *a, **kw: dict(named=[self.row])
         self.boat.records = [self.row]
-        mock = patch.dict(Delta.__init__.__globals__, records=lambda home, repo, **kw:
-                          kw['listing']['named'] if 'listing' in kw else self.boat.records)
+        def bridge(home, repo, **request):
+            if 'names' in request:
+                return [name for name in request['names'] if name.endswith('.asc')]
+            if 'listing' in request:
+                return request['listing']['named']
+            return self.boat.records
+
+        mock = patch.dict(Delta.__init__.__globals__, heavy_run=bridge)
         mock.start()
         self.addCleanup(mock.stop)
         path = runner['REMOTE_ROOT']
@@ -265,24 +274,40 @@ class DeltaTest(unittest.TestCase):
                 self.assertTrue(result['upload_fallback_reason'])
         self.assertEqual(runner['select_delta'](self.boat, None, {}), [])
 
-    def test_screen_refusals_preserve_full_archive(self):
-        name = 'pgdg-ACCC4CF8.asc'
-        (self.root / name).write_text('public fixture')
-        git(self.root, 'add', name)
-        for code, reason in [(4, 'names'), (3, 'content')]:
-            with self.subTest(code=code), patch.dict(os.environ, FM_BOAT_DELTA='1'):
-                runner['source'](self.root, [name], self.archive, set())
-                original = self.archive.read_bytes()
-                result = {}
-                with patch('runpy.run_path', return_value=delta), patch.dict(
-                        Delta.__init__.__globals__, records=Mock(side_effect=[
-                            [self.row], subprocess.CalledProcessError(code, 'screen')])):
-                    self.assertIsNone(runner['build_delta'](self.home, self.root, self.archive, self.short, result))
-                self.assertEqual(result['upload_mode'], 'full')
-                self.assertIn(reason, result['upload_fallback_reason'])
-                self.assertEqual(self.archive.read_bytes(), original)
-                with tarfile.open(self.archive) as packed:
-                    self.assertEqual(packed.extractfile(name).read(), b'public fixture')
+    def test_refused_name_travels_verbatim_without_base_object(self):
+        self.install_bridge()
+        oid = git(self.root, 'rev-parse', 'HEAD:' + self.public_file).decode().strip()
+        (self.base / 'objects' / oid[:2] / oid[2:]).unlink()
+        with patch.dict(Delta.__init__.__globals__, heavy_run=delta['heavy_run']):
+            self.build()
+            checks = runner['check_snapshots']([self.boat], self.delta)
+            runner['select_delta'](self.boat, self.delta, checks)
+        original = self.archive.read_bytes()
+        tree = self.send()
+        self.assertEqual(self.boat.sends, [self.short])
+        self.assertEqual(self.delta.result['upload_mode'], 'delta')
+        self.assertEqual(self.delta.result['delta_inline_name_count'], 1)
+        self.assertNotIn('upload_fallback_reason', self.delta.result)
+        with tarfile.open(self.archive) as packed:
+            self.assertIn(self.public_file, packed.getnames())
+            for member in packed:
+                self.assertEqual((self.job / 'source' / member.name).read_bytes(), packed.extractfile(member).read())
+        self.assertEqual(self.archive.read_bytes(), original)
+        shutil.rmtree(self.job)
+        self.assertEqual(self.send(False), tree)
+
+    def test_content_refusal_preserves_full_archive(self):
+        self.install_bridge()
+        (self.root / self.public_file).write_bytes(b'fixture')
+        runner['source'](self.root, [], self.archive, set())
+        original = self.archive.read_bytes()
+        result = {}
+        with patch('runpy.run_path', return_value=delta), patch.dict(
+                Delta.__init__.__globals__, heavy_run=delta['heavy_run']):
+            self.assertIsNone(runner['build_delta'](self.home, self.root, self.archive, self.short, result))
+        self.assertEqual(result['upload_mode'], 'full')
+        self.assertIn('content', result['upload_fallback_reason'])
+        self.assertEqual(self.archive.read_bytes(), original)
 
     def test_unreadable_registry(self):
         for exc in (OSError(), ValueError(), subprocess.TimeoutExpired('listing', 1)):
@@ -325,24 +350,24 @@ class DeltaTest(unittest.TestCase):
     def test_no_matching_members(self):
         self.build()
         with self.assertRaisesRegex(ValueError, 'no usable'):
-            delta['pack'](self.archive, self.short / 'other', {}, set())
+            delta['pack'](self.archive, self.short / 'other', {}, set(), lambda names: [])
 
     def test_delta_too_large(self):
         self.build()
-        def larger(archive, path, blobs, published):
+        def larger(archive, path, blobs, published, inline_names):
             shutil.copyfile(archive, path)
-            return '', [], []
+            return '', 0, []
         with patch.dict(Delta.__init__.__globals__, pack=larger):
             with self.assertRaisesRegex(ValueError, 'no smaller'):
                 Delta(self.home, self.root, git, self.archive, self.short)
 
     def test_changed_record_during_pack(self):
         self.build()
-        with patch.dict(Delta.__init__.__globals__, records=Mock(side_effect=[[self.row], []])):
+        with patch.dict(Delta.__init__.__globals__, heavy_run=Mock(side_effect=[[self.row], [], []])):
             with self.assertRaisesRegex(ValueError, 'changed during packing'):
                 Delta(self.home, self.root, git, self.archive, self.short)
 
-    def test_installed_bridge(self):
+    def install_bridge(self):
         registry = self.home / '.local/state/heavy-run/bases.json'
         registry.parent.mkdir(parents=True)
         repo = str(self.root / '.git')
@@ -360,7 +385,7 @@ exports.readRecord = () => JSON.parse(require('fs').readFileSync(process.env.HOM
 exports.savedBases = (listing, rows) => rows.filter(r => JSON.parse(listing).named.some(s => s.snapshotId === r.snapshotId));
 """)
         (lib / 'screen.js').write_text("""
-exports.nameReason = name => name === 'refused';
+exports.nameReason = name => name.endsWith('.asc');
 exports.contentReason = data => data === 'fixture';
 exports.SCAN_LIMIT = 100;
 """)
@@ -369,16 +394,21 @@ exports.SCAN_LIMIT = 100;
         git(pin, '-c', 'user.name=test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'fixture')
         commit = git(pin, 'rev-parse', 'HEAD').decode().strip()
         launcher.write_text(f'pin={pin}\ntest "$(/usr/bin/git -C "$pin" rev-parse HEAD)" = {commit}\n')
-        read = delta['records']
+        return registry
+
+    def test_installed_bridge(self):
+        registry = self.install_bridge()
+        repo = str(self.root / '.git')
+        read = delta['heavy_run']
         self.assertEqual(read(self.home, repo), [self.row])
         self.assertEqual(read(self.home, repo, listing=dict(named=[self.row])), [self.row])
         self.assertEqual(read(self.home, repo, listing=dict(named=[self.row, self.row])), [])
         self.assertEqual(read(self.home, repo, listing=dict(named=[])), [])
         self.assertEqual(read(self.home, 'other'), [])
-        for names, changes in [(['refused'], []), (['new'], ['Zml4dHVyZQ=='])]:
-            with self.assertRaises(subprocess.CalledProcessError) as failure:
-                read(self.home, repo, names=names, changes=changes)
-            self.assertEqual(failure.exception.returncode, 4 if names == ['refused'] else 3)
+        self.assertEqual(read(self.home, repo, names=[self.public_file, 'new']), [self.public_file])
+        with self.assertRaises(subprocess.CalledProcessError) as failure:
+            read(self.home, repo, changes=['Zml4dHVyZQ=='])
+        self.assertEqual(failure.exception.returncode, 3)
         registry.chmod(0o666)
         with self.assertRaisesRegex(ValueError, 'untrusted'):
             read(self.home, repo)

@@ -21,19 +21,20 @@ const {readRecord, savedBases} = require(lib + '/backends');
 const {nameReason, contentReason, SCAN_LIMIT} = require(lib + '/screen');
 const {repo, listing, names, changes} = JSON.parse(fs.readFileSync(0, 'utf8'));
 const rows = readRecord({}).filter(row => row.repo === repo);
-if (names && names.some(n => nameReason(n))) process.exit(4);
+
 if (changes && changes.some(encoded => {
   const data = Buffer.from(encoded, 'base64').subarray(0, SCAN_LIMIT);
   return !data.subarray(0,8192).includes(0) && contentReason(data.toString('utf8'));
 })) process.exit(3);
 const valid = listing ? savedBases(JSON.stringify(listing), rows) : rows.filter(r => !r.retiredAt)
   .sort((a,b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt));
-process.stdout.write(JSON.stringify(valid.flatMap(b => {
+const snapshots = valid.flatMap(b => {
   const matches = rows.filter(r => r.name === b.name);
   if (matches.length !== 1 || (listing && listing.named.filter(s => s.name === b.name).length !== 1)) return [];
   const {name,main,commit,snapshotId,sourceSandboxId,createdAt,recordedAt} = matches[0];
   return [{name,main,commit,snapshotId,sourceSandboxId,createdAt,recordedAt}];
-})));
+});
+process.stdout.write(JSON.stringify(names ? names.filter(n => nameReason(n)) : snapshots));
 '''
 
 
@@ -41,7 +42,7 @@ class Unavailable(ValueError):
     pass
 
 
-def records(home, repo, **request):
+def heavy_run(home, repo, **request):
     registry = home / '.local/state/heavy-run/bases.json'
     info = registry.lstat()
     if not registry.is_file() or registry.is_symlink() or info.st_uid != os.getuid() or info.st_mode & 0o022:
@@ -88,13 +89,16 @@ def objects(git, root, rev):
     return blobs
 
 
-def pack(archive, dest, blobs, published):
-    names, changes, spans = [], [], []
+def pack(archive, dest, blobs, published, inline_names):
+    changes, spans = [], []
     with gzip.open(archive, 'rb') as f:
         raw = f.read()
     with tarfile.open(fileobj=io.BytesIO(raw), mode='r:') as tar:
+        names = tar.getnames()
+        if len(names) != len(set(names)):
+            raise Unavailable('duplicate archive member')
+        inline = set(inline_names(names))
         for m in tar:
-            names.append(m.name)
             if m.issym():
                 changes.append(base64.b64encode(os.fsencode(m.linkname)).decode())
                 continue
@@ -104,11 +108,11 @@ def pack(archive, dest, blobs, published):
             h = hashlib.sha1(b'blob %d\0' % m.size)
             h.update(data)
             oid = h.hexdigest()
-            if oid not in published:
+            if m.name in inline or oid not in published:
                 changes.append(base64.b64encode(data[:2 << 20]).decode())
-            if m.size and blobs.get(m.name) == oid:
+            if m.name not in inline and m.size and blobs.get(m.name) == oid:
                 spans.append((m.offset_data, m.size, oid))
-    if not spans or len(names) != len(set(names)):
+    if not spans:
         raise Unavailable('no usable base members')
     with gzip.open(dest, 'wb', compresslevel=1) as out:
         out.write(json.dumps(spans, separators=(',', ':')).encode() + b'\n')
@@ -117,7 +121,7 @@ def pack(archive, dest, blobs, published):
             out.write(memoryview(raw)[pos:offset])
             pos = offset + size
         out.write(memoryview(raw)[pos:])
-    return hashlib.sha256(raw).hexdigest(), names, changes
+    return hashlib.sha256(raw).hexdigest(), len(inline), changes
 
 
 class Delta:
@@ -126,7 +130,7 @@ class Delta:
         self.repo = (root / os.fsdecode(git(root, 'rev-parse', '--git-common-dir')).strip()).resolve()
         if self.repo != home / 'core/.git':
             raise Unavailable('not a core worktree')
-        rows = records(home, self.repo)
+        rows = heavy_run(home, self.repo)
         self.row = next((r for r in rows if fresh(r, time.time())), None)
         if not self.row:
             raise Unavailable('no recent recorded core snapshot')
@@ -134,8 +138,9 @@ class Delta:
         published = set(objects(git, root, 'refs/remotes/origin/main').values())
         self.directory = directory
         path = directory / 'source.tar.gz'
-        self.tree, names, changes = pack(archive, path, blobs, published)
-        if self.row not in records(home, self.repo, names=names, changes=changes):
+        self.tree, self.inline_count, changes = pack(
+            archive, path, blobs, published, lambda names: heavy_run(home, self.repo, names=names))
+        if self.row not in heavy_run(home, self.repo, changes=changes):
             raise Unavailable('snapshot changed during packing')
         self.size = path.stat().st_size
         if self.size >= archive.stat().st_size:
@@ -158,7 +163,7 @@ class Delta:
         listing = boat.call('snapshots', '--json', timeout=10)
         if not isinstance(listing, dict) or not isinstance(listing.get('named'), list):
             return False
-        self.selected = (self.row in records(self.home, self.repo, listing=listing)
+        self.selected = (self.row in heavy_run(self.home, self.repo, listing=listing)
                          and fresh(self.row, time.time()))
         return self.selected
 
