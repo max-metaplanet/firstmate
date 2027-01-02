@@ -90,7 +90,9 @@ fi
 # whole POLL, while wait returns as soon as the trap runs. From before the
 # sleep starts until it is reaped, a handler is only saved, and the sleep is
 # stopped as soon as its PID is known; the saved handler runs once the sleep
-# is reaped, so an exiting handler never leaves it running.
+# is reaped, so an exiting handler never leaves it running. The sleep is
+# stopped with KILL: below bash 4 a TERM that lands after fork but before
+# exec is caught by the child's inherited trap and lost, and the sleep runs on.
 # FM_POLL_SLEEP_LOG, when set, records each wait's length as the wait begins,
 # after the point where a signal is deferred (a test seam; no program starts).
 _FM_POLL_SLEEP_PID=
@@ -109,7 +111,7 @@ _fm_poll_sleep() {  # <seconds>
   fi
   _FM_POLL_SLEEP_PID=
   if [ "${#FM_POLL_WAIT_DEFERRED[@]}" -gt 0 ]; then
-    kill "$sleep_pid" 2>/dev/null || true
+    kill -KILL "$sleep_pid" 2>/dev/null || true
     wait "$sleep_pid" 2>/dev/null || true
   fi
   _FM_POLL_SLEEP_DEFERRING=0
@@ -169,7 +171,7 @@ fm_poll_wait_signal() {  # <handler> [arguments...]
     fi
   elif [ "$_FM_POLL_SLEEP_DEFERRING" -eq 1 ]; then
     FM_POLL_WAIT_DEFERRED=("$@")
-    [ -z "$_FM_POLL_SLEEP_PID" ] || kill "$_FM_POLL_SLEEP_PID" 2>/dev/null || true
+    [ -z "$_FM_POLL_SLEEP_PID" ] || kill -KILL "$_FM_POLL_SLEEP_PID" 2>/dev/null || true
   else
     "$@"
   fi
