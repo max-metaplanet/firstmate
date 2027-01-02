@@ -425,10 +425,6 @@ STALE_ESCALATE_SECS=${FM_STALE_ESCALATE_SECS:-240}  # idle secs before a provabl
 # tool calls, builds, or test runs.
 BUSY_TURN_MAX_SECS=${FM_BUSY_TURN_MAX_SECS:-3600}
 BUSY_TURN_THRESHOLD="$STATE/.busy-turn-threshold"
-# Touched after every cadence stat, so a marker older than it is one this
-# process already read and nobody has written since. A marker newer than it was
-# rewritten and is stated again.
-CADENCE_FRESH_MARK="$STATE/.cadence-fresh-mark"
 # A local secondmate's foreign queue is checked on every poll, but only after this
 # bounded interval with no drain progress can it produce a parent notification.
 # A healthy mate drains its queue between turns, not inside one, so this default
@@ -2487,46 +2483,22 @@ age_of() {  # <file> [output-variable]; seconds since mtime, 999999 when missing
   fi
 }
 
-# cadence_ages_read: every cadence marker this cycle will consult. Each gate
-# asks the same question - how old is this marker at this poll - so one pass at
-# the top of the cycle answers them all. The mtime stays the authority: ageing
-# a marker is how a session start, an operator, or a test forces the next
-# cadence. A marker whose size and mtime match what this process already read
-# keeps that mtime, because nothing but a write moves them and a restart forgets
-# the remembered one; a marker that moved, or that this process has not seen, is
-# read with the others in one stat. Only existing paths are passed to that stat,
-# so the results line up with them in order; any other count reads each marker
-# on its own, because a shifted mapping would mis-time a cadence.
+# cadence_ages_read: every cadence marker this cycle will consult, read in ONE
+# program start. Five separate mtime reads were the whole fixed program cost of
+# a quiet poll, and each gate asks the same question - how old is this marker at
+# this poll - so one read at the top of the cycle answers them all. The mtime
+# stays the authority: ageing a marker is how a session start, an operator, or a
+# test forces the next cadence, and a cache that assumed mtimes only move
+# forward would ignore exactly that.
+# Only existing paths are passed, so the results line up with them in order; any
+# other count reads each marker on its own, because a shifted mapping would
+# mis-time a cadence.
 CADENCE_AGES=()
-CADENCE_SEEN_PATHS=()
-CADENCE_SEEN_STATS=()
-cadence_remembered_mtime() {  # <file> -> mtime when this process already read it
-  local cadence_i
-  for ((cadence_i = 0; cadence_i < ${#CADENCE_SEEN_PATHS[@]}; cadence_i++)); do
-    [ "${CADENCE_SEEN_PATHS[$cadence_i]}" = "$1" ] || continue
-    printf '%s' "${CADENCE_SEEN_STATS[$cadence_i]#*:}"
-    return 0
-  done
-  return 1
-}
-
-cadence_remember() {  # <file> <size:mtime>
-  local cadence_i
-  for ((cadence_i = 0; cadence_i < ${#CADENCE_SEEN_PATHS[@]}; cadence_i++)); do
-    [ "${CADENCE_SEEN_PATHS[$cadence_i]}" = "$1" ] || continue
-    CADENCE_SEEN_STATS[cadence_i]=$2
-    return 0
-  done
-  CADENCE_SEEN_PATHS+=("$1")
-  CADENCE_SEEN_STATS+=("$2")
-}
-
 cadence_ages_read() {  # <file>...
-  local cadence_i=0 cadence_now cadence_line cadence_count=0 cadence_age cadence_known
-  local -a cadence_present=() cadence_slots=() cadence_mtimes=() cadence_unread=() cadence_stats=()
+  local cadence_i=0 cadence_now cadence_line cadence_count=0 cadence_age
+  local -a cadence_present=() cadence_slots=() cadence_mtimes=()
   CADENCE_AGES=()
   fm_epoch_seconds_to cadence_now
-  [ -e "$CADENCE_FRESH_MARK" ] || : > "$CADENCE_FRESH_MARK"
   for cadence_line in "$@"; do
     CADENCE_AGES[cadence_i]=999999
     if [ -e "$cadence_line" ]; then
@@ -2536,46 +2508,22 @@ cadence_ages_read() {  # <file>...
     cadence_i=$((cadence_i + 1))
   done
   [ "${#cadence_present[@]}" -gt 0 ] || return 0
-  for cadence_line in "${cadence_present[@]}"; do
-    cadence_known=
-    if cadence_known=$(cadence_remembered_mtime "$cadence_line") \
-      && [ "$cadence_line" -ot "$CADENCE_FRESH_MARK" ]; then
-      :
-    else
-      cadence_known=
-      cadence_unread+=( "$cadence_line" )
-    fi
-    cadence_mtimes+=( "$cadence_known" )
-  done
-  if [ "${#cadence_unread[@]}" -gt 0 ]; then
-    while IFS= read -r cadence_line; do
-      cadence_stats[cadence_count]=$cadence_line
-      cadence_count=$((cadence_count + 1))
-    done < <(fm_path_size_mtimes "${cadence_unread[@]}")
-    if [ "$cadence_count" -ne "${#cadence_unread[@]}" ]; then
-      cadence_count=0
-      for cadence_i in "${cadence_slots[@]}"; do
-        age_of "${cadence_present[$cadence_count]}" cadence_age
-        CADENCE_AGES[cadence_i]=$cadence_age
-        cadence_count=$((cadence_count + 1))
-      done
-      return 0
-    fi
-    cadence_i=0
+  while IFS= read -r cadence_line; do
+    cadence_mtimes[cadence_count]=$cadence_line
+    cadence_count=$((cadence_count + 1))
+  done < <(fm_path_mtimes "${cadence_present[@]}")
+  if [ "$cadence_count" -ne "${#cadence_present[@]}" ]; then
     cadence_count=0
-    for cadence_line in "${cadence_present[@]}"; do
-      if [ -z "${cadence_mtimes[$cadence_count]}" ]; then
-        cadence_remember "$cadence_line" "${cadence_stats[$cadence_i]}"
-        cadence_mtimes[cadence_count]=${cadence_stats[$cadence_i]#*:}
-        cadence_i=$((cadence_i + 1))
-      fi
+    for cadence_i in "${cadence_slots[@]}"; do
+      age_of "${cadence_present[cadence_count]}" cadence_age
+      CADENCE_AGES[cadence_i]=$cadence_age
       cadence_count=$((cadence_count + 1))
     done
-    : > "$CADENCE_FRESH_MARK"
+    return 0
   fi
   cadence_count=0
   for cadence_i in "${cadence_slots[@]}"; do
-    cadence_line=${cadence_mtimes[$cadence_count]}
+    cadence_line=${cadence_mtimes[cadence_count]}
     cadence_count=$((cadence_count + 1))
     case "$cadence_line" in
       ''|*[!0-9]*) continue ;;
@@ -3039,8 +2987,8 @@ heartbeat_scan_finds_actionable() {
 # A missed dead worker is worse than the program it costs, so three things the
 # files cannot show are still noticed:
 #   - a task with a status line newer than IDLE_VERDICT_NEWS_SECS (24h) is
-#     re-read every poll: a dead endpoint, a wait whose declared time has
-#     passed, and a PR that merged can all arrive with no write to these files;
+#     never reused, so every poll captures its pane and runs the ladder exactly
+#     as it would without this cache;
 #   - a task quieter than that is re-read once IDLE_VERDICT_MAX_AGE (15 min)
 #     has passed since its verdict was recorded, so a dead endpoint, a pane that
 #     moved again, and a change in crew state are still noticed inside that
@@ -3082,12 +3030,12 @@ wedge_timer_arm() {  # <since-file>
   printf '%s\n' "$wedge_timer_now" > "$1"
 }
 
+# Fills IDLE_TASK_PATHS with every input file a verdict on <task> stands on.
+# An unmatched record glob stays as its literal pattern, which no stat covers.
 idle_task_input_paths() {  # <task>
-  local task=$1 path
-  printf '%s\n%s\n' "$STATE/$task.meta" "$STATE/$task.status"
-  path=$(fm_task_inbox_dir "$STATE" "$task")
-  printf '%s\n' "$path"/*.msg "$path/.retry-ring"
-  printf '%s\n%s\n%s\n' "$STATE/$task.check.sh" "$STATE/$task.pr-poll" "$STATE/$task.check.sidecar"
+  local task=$1 inbox=$STATE/$1.inbox
+  IDLE_TASK_PATHS=("$STATE/$task.meta" "$STATE/$task.status" "$inbox"/*.msg "$inbox/.retry-ring"
+    "$STATE/$task.check.sh" "$STATE/$task.pr-poll" "$STATE/$task.check.sidecar")
 }
 
 idle_inputs_stat() {
@@ -3100,10 +3048,11 @@ idle_inputs_stat() {
     window_fields_forget
     window_fields "$line"
     [ -n "$FM_WIN_TASK" ] || continue
-    while IFS= read -r path; do
+    idle_task_input_paths "$FM_WIN_TASK"
+    for path in "${IDLE_TASK_PATHS[@]}"; do
       [ -e "$path" ] || continue
       IDLE_INPUT_PATHS+=("$path")
-    done < <(idle_task_input_paths "$FM_WIN_TASK")
+    done
   done <<< "$poll_windows"
   window_fields_forget
   [ "${#IDLE_INPUT_PATHS[@]}" -gt 0 ] || return 0
@@ -3114,11 +3063,12 @@ idle_inputs_stat() {
   [ "$i" -eq "${#IDLE_INPUT_PATHS[@]}" ] || IDLE_INPUT_STATS=()
 }
 
-idle_input_key() {  # <task> <window-key> -> key on stdout
-  local task=$1 key=$2 path stat_line i found
-  while IFS= read -r path; do
+idle_input_key_to() {  # <output-variable> <task> <window-key>
+  local task=$2 key=$3 path stat_line i found out=''
+  idle_task_input_paths "$task"
+  for path in "${IDLE_TASK_PATHS[@]}"; do
     if [ ! -e "$path" ]; then
-      printf 'absent '
+      out+='absent '
       continue
     fi
     found=0
@@ -3126,37 +3076,26 @@ idle_input_key() {  # <task> <window-key> -> key on stdout
       for ((i = 0; i < ${#IDLE_INPUT_PATHS[@]}; i++)); do
         [ "${IDLE_INPUT_PATHS[$i]}" = "$path" ] || continue
         stat_line=${IDLE_INPUT_STATS[$i]}
-        case "$stat_line" in [0-9]*:[0-9]*) found=1; printf '%s ' "$stat_line" ;; esac
+        case "$stat_line" in [0-9]*:[0-9]*) found=1; out+="$stat_line " ;; esac
         break
       done
     fi
     if [ "$found" -eq 0 ]; then
-      printf 'unread '
+      out+='unread '
     fi
-  done < <(idle_task_input_paths "$task")
-  printf 'key=%s' "$key"
+  done
+  printf -v "$1" '%skey=%s' "$out" "$key"
 }
 
-# 0 when this poll's stat covered <task>'s status and that status is newer than
-# a day. A status the stat did not cover answers 1, so a caller that only wants
-# to force a re-read of fresh news does not force one for a file it could not age.
-idle_status_news() {  # <task>
-  local now news
-  news=$(idle_status_mtime "$1") || return 1
-  case "$news" in ''|*[!0-9]*) return 1 ;; esac
-  idle_now now
-  [ $((now - news)) -lt "$IDLE_VERDICT_NEWS_SECS" ]
-}
-
-# The status file's mtime from the one stat this poll already took, or empty
-# when that stat did not cover it. The news-age test reads it from there so a
-# reused window pays no stat of its own.
-idle_status_mtime() {  # <task>
-  local path=$STATE/$1.status i mtime
+# The status file's mtime from the one stat this poll already took; fails when
+# that stat did not cover it. The news-age test reads it from there so a reused
+# window pays no stat of its own.
+idle_status_mtime_to() {  # <output-variable> <task>
+  local path=$STATE/$2.status i mtime
   for ((i = 0; i < ${#IDLE_INPUT_PATHS[@]}; i++)); do
     [ "${IDLE_INPUT_PATHS[$i]}" = "$path" ] || continue
     mtime=${IDLE_INPUT_STATS[$i]#*:}
-    printf '%s' "${mtime%%:*}"
+    printf -v "$1" '%s' "${mtime%%:*}"
     return 0
   done
   return 1
@@ -3193,7 +3132,7 @@ idle_ladder_snapshot() {  # <window-key> <output-variable>
 idle_verdict_fresh() {  # <task> <recorded-epoch> <due-epoch or empty>
   local task=$1 recorded=$2 due=$3 now news bound
   idle_now now
-  news=$(idle_status_mtime "$task") || return 1
+  idle_status_mtime_to news "$task" || return 1
   case "$news" in
     ''|*[!0-9]*) return 1 ;;
     *) [ $((now - news)) -ge "$IDLE_VERDICT_NEWS_SECS" ] || return 1 ;;
@@ -3215,19 +3154,19 @@ IDLE_VERDICT_AT=()
 IDLE_VERDICT_DUE=()
 IDLE_VERDICT_LADDER=()
 
-idle_verdict_slot() {  # <window-key> -> index, or -1
-  local key=$1 i
+idle_verdict_slot_to() {  # <output-variable> <window-key>; index, or -1
+  local key=$2 i
   for ((i = 0; i < ${#IDLE_VERDICT_WIN[@]}; i++)); do
-    [ "${IDLE_VERDICT_WIN[$i]}" = "$key" ] && { printf '%s' "$i"; return 0; }
+    [ "${IDLE_VERDICT_WIN[$i]}" = "$key" ] && { printf -v "$1" '%s' "$i"; return 0; }
   done
-  printf '%s' -1
+  printf -v "$1" '%s' -1
 }
 
 # A window this poll reads again keeps no old verdict: only the state it
 # settles in on this poll may be remembered.
 idle_verdict_forget() {  # <window-key>
   local slot
-  slot=$(idle_verdict_slot "$1")
+  idle_verdict_slot_to slot "$1"
   [ "$slot" -lt 0 ] || IDLE_VERDICT_INPUT[slot]=
 }
 
@@ -3246,7 +3185,7 @@ idle_verdict_settle() {  # <window-key> <task> <timer|quiet|paused|mate>
     paused)
       # resurface_absorbed wakes once the status is PAUSE_RESURFACE_SECS old
       # and its throttle marker is too, so the later of the two is the due time.
-      status_mtime=$(idle_status_mtime "$task") || return 0
+      idle_status_mtime_to status_mtime "$task" || return 0
       case "$status_mtime" in ''|*[!0-9]*) return 0 ;; esac
       due=$((status_mtime + PAUSE_RESURFACE_SECS))
       throttle="$STATE/.paused-resurfaced-$key"
@@ -3274,10 +3213,10 @@ idle_verdict_settle() {  # <window-key> <task> <timer|quiet|paused|mate>
       *) if [ -z "$due" ] || [ "$until" -lt "$due" ]; then due=$until; fi ;;
     esac
   fi
-  input=$(idle_input_key "$task" "$key")
+  idle_input_key_to input "$task" "$key"
   idle_ladder_snapshot "$key" ladder
   idle_now now
-  slot=$(idle_verdict_slot "$key")
+  idle_verdict_slot_to slot "$key"
   if [ "$slot" -lt 0 ]; then
     IDLE_VERDICT_WIN+=("$key")
     IDLE_VERDICT_INPUT+=("$input")
@@ -3297,11 +3236,11 @@ idle_verdict_settle() {  # <window-key> <task> <timer|quiet|paused|mate>
 # verdict has come due.
 idle_verdict_reuse() {  # <task> <window-key>
   local task=$1 key=$2 slot input ladder
-  slot=$(idle_verdict_slot "$key")
+  idle_verdict_slot_to slot "$key"
   [ "$slot" -ge 0 ] || return 1
   [ -n "${IDLE_VERDICT_INPUT[$slot]}" ] || return 1
   ! idle_inbox_pending "$task" || return 1
-  input=$(idle_input_key "$task" "$key")
+  idle_input_key_to input "$task" "$key"
   [ "${IDLE_VERDICT_INPUT[$slot]}" = "$input" ] || return 1
   idle_ladder_snapshot "$key" ladder
   [ "${IDLE_VERDICT_LADDER[$slot]}" = "$ladder" ] || return 1
@@ -3607,7 +3546,16 @@ worker_park_tick_pending() {
       done) case "$line" in *'PR '*) return 0 ;; esac ;;
     esac
   done
-  policy_dir=$(fm_project_capacity_config_dir "$FM_HOME" "$CONFIG") || return 0
+  # A home with no parent binding is its own local root, and then
+  # fm_project_capacity_config_dir names this home's own config: answered with
+  # file tests, so a main home's idle poll forks nothing here. A bound home asks
+  # the real resolution.
+  if [ ! -e "$FM_HOME/.fm-secondmate-parent" ] && [ ! -L "$FM_HOME/.fm-secondmate-parent" ]; then
+    [ -d "$FM_HOME" ] && [ -x "$FM_HOME" ] || return 0
+    policy_dir=$CONFIG
+  else
+    policy_dir=$(fm_project_capacity_config_dir "$FM_HOME" "$CONFIG") || return 0
+  fi
   [ ! -e "$policy_dir/fleet-load-policy" ] && [ ! -L "$policy_dir/fleet-load-policy" ] || return 0
   return 1
 }
@@ -4512,15 +4460,9 @@ EOF
           #     (it may be done via an interactive menu that wrote no done: status,
           #     waiting on a decision, or wedged) instead of leaving the finish to
           #     wait out the timer.
-          fm_read_file_to stale_seen "$sf" || stale_seen=
-          # A status newer than a day is re-read on every poll even when the pane
-          # hash has not moved: a dead endpoint, an elapsed wait and a merged PR
-          # can all arrive with no write, and the hash marker would otherwise
-          # suppress the read that notices them. A quiet status, and a status this
-          # poll could not age, keeps the once-per-hash read.
           # A window classified on this poll is not settled yet: the next poll
           # of the same hash still arms or checks what this one recorded.
-          if [ "$stale_seen" != "$h" ] || idle_status_news "$task"; then
+          if fm_read_file_to stale_seen "$sf"; [ "$stale_seen" != "$h" ]; then
             case "$(pause_state_class "$w" "$task")" in
               working)
                 clear_pause_tracking "$key"

@@ -386,29 +386,33 @@ test_age_bound_notices_a_dead_endpoint_and_an_elapsed_wait() {
 }
 
 # A status line newer than a day is news the files cannot show has settled, so
-# it is read on every round even when nothing else moved.
-test_a_status_newer_than_a_day_is_read_every_round() {
-  local dir state fakebin out capture window
+# its window is never reused: the pane is captured on every round. The ladder
+# still reads the crew state once per stale hash, as it did before the cache.
+test_a_status_newer_than_a_day_is_never_reused() {
+  local dir state fakebin out capture window clock counted settled
   dir=$(make_case fresh-status); state="$dir/state"; fakebin="$dir/fakebin"
-  out="$dir/watch.out"; capture="$dir/pane.txt"
+  out="$dir/watch.out"; capture="$dir/pane.txt"; clock="$dir/clock"; counted="$dir/captures"
   window="test:fm-fresh"
   printf 'idle pane' > "$capture"
   seed_quiet_task "$state" fresh "$window" >/dev/null
-  key=$(printf '%s' "$window" | tr ':/.' '___')
-  rm -f "$state/.hash-$key" "$state/.count-$key" "$state/.stale-$key" "$state/.stale-since-$key"
   set_mtime $((QUIET_EPOCH + 90000 - 3600)) "$state/fresh.status"
   printf '%s' "$(seen_sig "$state/fresh.status")" > "$state/.seen-fresh_status"
   : > "$state/crew-state.calls"
   mkdir -p "$dir/config"
+  printf '%s\n' "$((QUIET_EPOCH + 90000))" > "$clock"
   export FM_FAKE_CREW_STATE="$WORKING"
 
-  watch_rounds "$state" "$fakebin" "$out" "$capture" "$window" \
-    $((QUIET_EPOCH + 90000)) 3 \
-    || fail "the fresh watcher exited before the stable rounds: $(cat "$out")"
-  [ "$(crew_reads "$state/crew-state.calls" fresh)" -ge 2 ] \
-    || fail "a status newer than a day was read $(crew_reads "$state/crew-state.calls" fresh) times, not on every stable round"
+  clock_watch "$state" "$fakebin" "$out" "$capture" "$window" "$clock" "$counted"
+  clock_cycles "$state" "$CLOCK_PID" 3 \
+    || { reap "$CLOCK_PID"; fail "the fresh watcher exited before three rounds: $(cat "$out")"; }
+  settled=$(captures "$counted")
+  clock_cycles "$state" "$CLOCK_PID" 2 \
+    || { reap "$CLOCK_PID"; fail "the fresh watcher exited on a later round: $(cat "$out")"; }
+  reap "$CLOCK_PID"
+  [ "$(captures "$counted")" -ge $((settled + 2)) ] \
+    || fail "a window with a status newer than a day was reused ($settled, then $(captures "$counted"))"
   unset FM_FAKE_CREW_STATE
-  pass "a status newer than a day is read on every round"
+  pass "a status newer than a day keeps its window from being reused"
 }
 
 if [ -n "${FM_TEST_ONLY:-}" ]; then
@@ -419,7 +423,7 @@ fi
 test_unchanged_quiet_task_is_not_rechecked
 test_a_changed_status_rechecks_only_that_task
 test_age_bound_notices_a_dead_endpoint_and_an_elapsed_wait
-test_a_status_newer_than_a_day_is_read_every_round
+test_a_status_newer_than_a_day_is_never_reused
 test_a_timer_the_watcher_armed_fires_on_time
 test_a_pending_steer_is_never_reused
 test_a_deferred_timer_still_escalates_on_time
