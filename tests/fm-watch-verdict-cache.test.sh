@@ -15,6 +15,9 @@ QUIET_EPOCH=1700000000
 seed_quiet_task() {  # <state> <id> <window>
   local state=$1 id=$2 window=$3 key statusf
   printf 'window=%s\nkind=ship\n' "$window" > "$state/$id.meta"
+  # Older than the pinned clock, as a quiet task's record is: an input in or
+  # after the recording stat's second is never reused.
+  set_mtime "$QUIET_EPOCH" "$state/$id.meta"
   statusf="$state/$id.status"
   printf 'working: still compiling\n' > "$statusf"
   set_mtime "$QUIET_EPOCH" "$statusf"
@@ -415,6 +418,47 @@ test_a_status_newer_than_a_day_is_never_reused() {
   pass "a status newer than a day keeps its window from being reused"
 }
 
+# A record rewritten in place at the same size, inside the second the recording
+# stat was taken, keeps its whole-second key. Its window is read again until a
+# stat taken in a later second records the verdict.
+test_an_input_in_the_recording_second_is_read_again() {
+  local dir state fakebin out capture window clock counted recorded before
+  dir=$(make_case same-second); state="$dir/state"; fakebin="$dir/fakebin"
+  out="$dir/watch.out"; capture="$dir/pane.txt"; clock="$dir/clock"; counted="$dir/captures"
+  window="test:fm-quiet"
+  recorded=$((QUIET_EPOCH + 90000))
+  printf 'idle pane' > "$capture"
+  seed_quiet_task "$state" quiet "$window" >/dev/null
+  set_mtime "$recorded" "$state/quiet.meta"
+  : > "$state/crew-state.calls"
+  mkdir -p "$dir/config"
+  printf '%s\n' "$recorded" > "$clock"
+  export FM_FAKE_CREW_STATE="$WORKING"
+
+  clock_watch "$state" "$fakebin" "$out" "$capture" "$window" "$clock" "$counted"
+  clock_cycles "$state" "$CLOCK_PID" 3 \
+    || { reap "$CLOCK_PID"; fail "the same-second watcher exited before three rounds: $(cat "$out")"; }
+  before=$(captures "$counted")
+  printf 'window=%s\nkind=ship\n' "$window" > "$state/quiet.meta"
+  set_mtime "$recorded" "$state/quiet.meta"
+  clock_cycles "$state" "$CLOCK_PID" 2 \
+    || { reap "$CLOCK_PID"; fail "the same-second watcher exited after the rewrite: $(cat "$out")"; }
+  [ "$(captures "$counted")" -ge $((before + 2)) ] \
+    || { reap "$CLOCK_PID"; fail "a record rewritten in the recording second was reused ($before, then $(captures "$counted"))"; }
+
+  printf '%s\n' "$((recorded + 1))" > "$clock"
+  clock_cycles "$state" "$CLOCK_PID" 3 \
+    || { reap "$CLOCK_PID"; fail "the same-second watcher exited after the clock moved: $(cat "$out")"; }
+  before=$(captures "$counted")
+  clock_cycles "$state" "$CLOCK_PID" 2 \
+    || { reap "$CLOCK_PID"; fail "the same-second watcher exited on a reused round: $(cat "$out")"; }
+  reap "$CLOCK_PID"
+  [ "$(captures "$counted")" -eq "$before" ] \
+    || fail "a verdict recorded a second after the rewrite was not reused ($before, then $(captures "$counted"))"
+  unset FM_FAKE_CREW_STATE
+  pass "an input written in the recording stat's second is read again, then reused once a later stat records it"
+}
+
 if [ -n "${FM_TEST_ONLY:-}" ]; then
   "$FM_TEST_ONLY"
   exit 0
@@ -427,3 +471,4 @@ test_a_status_newer_than_a_day_is_never_reused
 test_a_timer_the_watcher_armed_fires_on_time
 test_a_pending_steer_is_never_reused
 test_a_deferred_timer_still_escalates_on_time
+test_an_input_in_the_recording_second_is_read_again
