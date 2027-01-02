@@ -86,6 +86,20 @@ pid_alive() {
   kill -0 "$pid" 2>/dev/null
 }
 
+# A signal can still be exiting when the next line runs.
+# A process that must be gone gets five seconds.
+# A process that must still be alive is checked at once.
+wait_gone() {  # <pid>
+  local pid=$1 now deadline
+  now=$(date +%s)
+  deadline=$((now + 5))
+  while pid_alive "$pid"; do
+    now=$(date +%s)
+    [ "$now" -ge "$deadline" ] && return 1
+    sleep 0.1
+  done
+}
+
 file_has() {  # <file> <needle>
   [ -f "$1" ] && grep -F -q -- "$2" "$1"
 }
@@ -321,7 +335,8 @@ test_switch_off_dies_with_session() {
   [ ! -e "$dir/state/.detached-home-watcher.pid" ] \
     || fail_home "$dir" "switch off: a detached park pid file appeared"
   kill_session_pid "$SESSION_PID"
-  pid_alive "$watch_pid" && fail_home "$dir" "switch off: watcher $watch_pid survived the session process group"
+  wait_gone "$watch_pid" \
+    || fail_home "$dir" "switch off: watcher $watch_pid survived the session process group"
   pass "switch off keeps the in-process arm inside the session process group"
 }
 
@@ -394,8 +409,8 @@ test_switch_on_survives_and_delivers() {
   [ "$sends" = 1 ] || fail_home "$dir" "the same wake was sent $sends times"
 
   stop_home "$dir"
-  pid_alive "$park_pid" && fail_home "$dir" "home stop left the park alive"
-  pid_alive "$watch_pid" && fail_home "$dir" "home stop left the first watcher alive"
+  wait_gone "$park_pid" || fail_home "$dir" "home stop left the park alive"
+  wait_gone "$watch_pid" || fail_home "$dir" "home stop left the first watcher alive"
   wait_until 10 bash -c "! kill -0 $(park_pid_of "$dir") 2>/dev/null" || true
   pass "switch on survives session TERM, attaches, sends one idle gap wake, and stops with the home"
 }
@@ -738,7 +753,7 @@ test_fake_systemd_run_records_one_launch_per_home() {
   kill_session_pid "$first"
   kill_session_pid "$second"
   stop_home "$dir"
-  pid_alive "$park" && fail_home "$dir" "fake systemd-run: stop left the park alive"
+  wait_gone "$park" || fail_home "$dir" "fake systemd-run: stop left the park alive"
 
   cat > "$binpath/systemctl" <<'SH'
 #!/usr/bin/env bash
@@ -876,7 +891,7 @@ test_scope_launcher_cleanup_isolated() {
   [ "$(pgid_of "$launcher")" = "$launcher" ] \
     || fail_home "$dir" "scope launcher shares its caller's process group"
   kill_session_pid "$launcher"
-  pid_alive "$launcher" && fail_home "$dir" "scope launcher survived cleanup"
+  wait_gone "$launcher" || fail_home "$dir" "scope launcher survived cleanup"
   pass "scope launcher cleanup leaves the calling process group alive"
 }
 
@@ -942,7 +957,7 @@ test_scope_end_leaves_the_park() {
   FM_HOME="$dir" "$dir/bin/fm-watch-arm.sh" --stop >"$dir/state/stop.out" 2>&1 \
     || fail_home "$dir" "scope: public stop failed with no pid record"
   sleep 2
-  pid_alive "$park" && fail_home "$dir" "scope: stop left the park alive"
+  wait_gone "$park" || fail_home "$dir" "scope: stop left the park alive"
   [ ! -e "$dir/state/.detached-home-watcher.pid" ] \
     || fail_home "$dir" "scope: public stop allowed the park to restart"
   if systemctl --user is-active --quiet "$unit"; then
