@@ -1,0 +1,24 @@
+~/.no-mistakes/worktrees/c0c4fcacb05a/01MBAXVPY2E3YY8YEH1V9NYKJ6/.nm-live-home.XS1H0Y
+registered: state/validation.check.sh
+Running as unit: fm-lab-park-scope-464961.scope; invocation ID: 21349781b25744668b2f3702e912b42f
+Running real park pid=465795 and real watcher pid=465964
+0::/user.slice/user-501.slice/user@501.service/app.slice/fm-detached-park-fa861bb27d01e3e4a217dfc3676b05aa46a1766be1e3b0acd5f6f1bcc0fdef4b.service
+firstmate watcher wake - one supervision event needs a handling turn now.
+check: rearm-resurface
+Run bin/fm-wake-drain.sh first, handle the wake, then run its exact WAKE_ACK_REQUIRED --ack-through command. Until that post-handling acknowledgement, interruption leaves the wake durable for idempotent re-handling. This Stop hook owns watcher continuity: when the handling turn ends, the next needed cycle arms automatically - do NOT run bin/fm-watch-arm.sh after an ordinary wake.
+Relative-home hook received an actionable event without arm failure.
+1798886508	1	signal	live-validation	scope survival validation
+WAKE_ACK_REQUIRED: after handling completes run bin/fm-wake-drain.sh --ack-through 1 --recovery-generation 466406.1798886508.8Xhs1b
+WARNING: queued wakes pending - drain them with bin/fm-wake-drain.sh before anything else.
+firstmate watcher wake - one supervision event needs a handling turn now.
+check: ~/.no-mistakes/worktrees/c0c4fcacb05a/01MBAXVPY2E3YY8YEH1V9NYKJ6/.nm-live-home.XS1H0Y/state/validation.check.sh: released validation event
+Run bin/fm-wake-drain.sh first, handle the wake, then run its exact WAKE_ACK_REQUIRED --ack-through command. Until that post-handling acknowledgement, interruption leaves the wake durable for idempotent re-handling. This Stop hook owns watcher continuity: when the handling turn ends, the next needed cycle arms automatically - do NOT run bin/fm-watch-arm.sh after an ordinary wake.
+Second relative-home hook completed without an arm failure and retained the original park.
+After scope shutdown the original park and its current watcher remain alive.
+watcher: attached pid=475109 (beacon 1s)
+Relative-home direct arm attached to the existing real watcher without replacing it; disposable-copy guard used the standard test-harness allowance.
+Relative-home turn-end guard accepted the same real watcher without a failure alarm.
+SubState=auto-restart
+MainPID=0
+watcher: none running
+Public stop with missing pid record cancelled pending restart; no park returned.

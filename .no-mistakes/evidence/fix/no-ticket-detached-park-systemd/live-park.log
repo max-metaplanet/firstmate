@@ -1,0 +1,12 @@
+~/.no-mistakes/worktrees/c0c4fcacb05a/01MBAXVPY2E3YY8YEH1V9NYKJ6/.nm-live-home.RI8Tri
+Running as unit: fm-lab-park-scope-116067.scope; invocation ID: 4ff0662b1b484fcdb958589ecb960a99
+Running as unit: fm-detached-park-3ce794788ebbe4dcd5af5da590a8a0fdff4659b3a6e4007bddece0269034894e.service; invocation ID: 5dea0e9eb8b14a70bc0ea3072edc2f41
+Running real park pid=116220 and real watcher pid=116383
+0::/user.slice/user-501.slice/user@501.service/app.slice/fm-detached-park-3ce794788ebbe4dcd5af5da590a8a0fdff4659b3a6e4007bddece0269034894e.service
+After scope shutdown both original processes remain alive.
+watcher: attached pid=116383 (beacon 1s)
+Direct arm attached to the existing real watcher without replacing it.
+SubState=stop-sigterm
+MainPID=0
+watcher: none running
+Public stop with missing pid record cancelled pending restart; no park returned.
