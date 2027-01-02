@@ -564,7 +564,7 @@ home_watcher_snapshot() {
 
 test_fake_systemd_run_records_one_launch_per_home() {
   local dir other record binpath saved_path unit_a unit_b launches park
-  local saved_record saved_mode first second other_session
+  local saved_record saved_mode first second other_session watch
   saved_path=$PATH
   saved_record=${FM_FAKE_SYSTEMD_RUN_RECORD:-}
   saved_mode=${FM_FAKE_SYSTEMD_RUN_MODE:-}
@@ -636,11 +636,27 @@ SH
       mismatched) printf '%s\nstale-identity\n' "$$" > "$dir/state/.detached-home-watcher.pid" ;;
     esac
     : > "$dir/state/systemctl.calls"
-    FM_HOME="$dir" "$dir/bin/fm-claude-stop-autoarm.sh" --stop-detached \
-      || fail_home "$dir" "stop failed for $record_state pid record"
+    FM_HOME="$dir" "$dir/bin/fm-watch-arm.sh" --stop >"$dir/state/stop.out" 2>&1 \
+      || fail_home "$dir" "public stop failed for $record_state pid record"
     [ "$(cat "$dir/state/systemctl.calls")" = "--user stop $unit_a" ] \
       || fail_home "$dir" "stop did not cancel the owned unit for $record_state pid record"
   done
+
+  rm -f "$dir/config/detached-home-watcher" "$dir/state/.watch.lock/pid"
+  start_session "$dir" "$dir/state/hook-in-process.out"
+  first=$SESSION_PID
+  wait_until 25 bash -c "test -s '$dir/state/.watch.lock/pid'" \
+    || fail_home "$dir" "in-process watcher did not publish a lock"
+  watch=$(watcher_pid_of "$dir")
+  wait_until 5 pid_alive "$watch" || fail_home "$dir" "in-process watcher is not alive"
+  : > "$dir/state/.afk"
+  : > "$dir/state/systemctl.calls"
+  start_session "$dir" "$dir/state/hook-afk.out"
+  wait "$SESSION_PID" || fail_home "$dir" "AFK stand-down failed with no pid record"
+  [ "$(cat "$dir/state/systemctl.calls")" = "--user stop $unit_a" ] \
+    || fail_home "$dir" "AFK stand-down did not cancel the owned unit with no pid record"
+  pid_alive "$watch" || fail_home "$dir" "AFK stand-down stopped the in-process watcher"
+  kill_session_pid "$first"
 
   record=$other/state/systemd-run.args
   : > "$record"
@@ -787,14 +803,25 @@ test_scope_end_leaves_the_park() {
   systemctl --user stop "${scope}-again.scope" >/dev/null 2>&1 || true
   wait "$SESSION_PID" 2>/dev/null || true
   pid_alive "$park" || fail_home "$dir" "scope: the later session's end killed the park"
-  stop_home "$dir"
+  systemctl --user kill --kill-whom=main --signal=KILL "$unit" \
+    || fail_home "$dir" "scope: could not crash the isolated park"
+  wait_until 5 bash -c '[ "$(systemctl --user show -p SubState --value "$1")" = auto-restart ]' _ "$unit" \
+    || fail_home "$dir" "scope: crashed park did not schedule a restart"
+  main=$(systemctl --user show -p MainPID --value "$unit")
+  [ "$main" = 0 ] || fail_home "$dir" "scope: pending restart still has MainPID=$main"
+  rm -f "$dir/state/.detached-home-watcher.pid"
+  FM_HOME="$dir" "$dir/bin/fm-watch-arm.sh" --stop >"$dir/state/stop.out" 2>&1 \
+    || fail_home "$dir" "scope: public stop failed with no pid record"
+  sleep 2
   pid_alive "$park" && fail_home "$dir" "scope: stop left the park alive"
+  [ ! -e "$dir/state/.detached-home-watcher.pid" ] \
+    || fail_home "$dir" "scope: public stop allowed the park to restart"
   if systemctl --user is-active --quiet "$unit"; then
     fail_home "$dir" "scope: stop left $unit active"
   fi
   after=$(home_watcher_snapshot)
   [ "$before" = "$after" ] || fail_home "$dir" "scope: the hand-started home watcher unit changed"
-  pass "a park launched inside a transient scope outlives that scope"
+  pass "a park outlives its scope and public stop cancels a pending restart without a pid record"
 }
 
 test_switch_off_dies_with_session

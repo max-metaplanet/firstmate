@@ -90,7 +90,7 @@
 # the recorded path is never executed. It prints "watcher: stopped pid=<N>" or
 # "watcher: none running" and exits 0, or exits 1 when the watcher outlived
 # the stop.
-# When state/.detached-home-watcher.pid is present, --stop first runs
+# --stop first runs
 # bin/fm-claude-stop-autoarm.sh --stop-detached so that park cannot restart
 # the watcher, then stops the watcher the same way. That script's header owns
 # the pid file.
@@ -630,9 +630,7 @@ if [ "$mode" = restart ]; then
 fi
 
 if [ "$mode" = stop ]; then
-  if [ -e "$STATE/.detached-home-watcher.pid" ] || [ -L "$STATE/.detached-home-watcher.pid" ]; then
-    "$SCRIPT_DIR/fm-claude-stop-autoarm.sh" --stop-detached || exit 1
-  fi
+  "$SCRIPT_DIR/fm-claude-stop-autoarm.sh" --stop-detached || exit 1
   stop_home_watcher || exit 1
   if [ -n "$STOPPED_PID" ] && fm_pid_alive "$STOPPED_PID"; then
     echo "watcher: FAILED - pid=$STOPPED_PID did not stop"

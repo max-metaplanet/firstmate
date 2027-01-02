@@ -346,8 +346,11 @@ detached_stop_recorded_park() {
 }
 
 stand_down_detached_park() {
-  [ -e "$STATE/.detached-home-watcher.pid" ] || [ -L "$STATE/.detached-home-watcher.pid" ] || return 0
-  "$SCRIPT_DIR/fm-watch-arm.sh" --stop >/dev/null 2>&1 || true
+  if [ -e "$STATE/.detached-home-watcher.pid" ] || [ -L "$STATE/.detached-home-watcher.pid" ]; then
+    "$SCRIPT_DIR/fm-watch-arm.sh" --stop >/dev/null 2>&1 || true
+  else
+    detached_stop_recorded_park >/dev/null 2>&1 || true
+  fi
 }
 
 detached_gap_record() {  # <id> <outcome>
@@ -1082,7 +1085,7 @@ if fm_supervision_host_enabled "$CONFIG" claude; then
   ACTIONABLE_RE='^(signal:|stale:|check:|heartbeat($|:)|supervision-host:)'
 fi
 # A leftover park must not keep running once this home is back on the
-# in-process arm or the supervision host. Absent pid file is a no-op.
+# in-process arm or the supervision host.
 if [ "$HOST_MODE" -eq 1 ] || ! detached_home_watcher_enabled; then
   stand_down_detached_park
 fi
