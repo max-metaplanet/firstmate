@@ -177,6 +177,15 @@ SCRIPT_DIR="$(cd "$_SRC_DIR" && pwd)"
 unset _SRC_DIR
 FM_ROOT="${FM_ROOT_OVERRIDE:-$(cd "$SCRIPT_DIR/.." && pwd)}"
 FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
+for _FM_DIRECTORY in FM_HOME FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE; do
+  _FM_DIRECTORY_VALUE=${!_FM_DIRECTORY:-}
+  [ -n "$_FM_DIRECTORY_VALUE" ] || continue
+  _FM_DIRECTORY_VALUE=$(CDPATH='' cd -- "$_FM_DIRECTORY_VALUE" && pwd -P) || exit 1
+  printf -v "$_FM_DIRECTORY" '%s' "$_FM_DIRECTORY_VALUE"
+  export "${_FM_DIRECTORY?}"
+done
+unset _FM_DIRECTORY _FM_DIRECTORY_VALUE
+FM_ROOT=${FM_ROOT_OVERRIDE:-$FM_ROOT}
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 # shellcheck source=bin/fm-secondmate-park-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-park-lib.sh"
@@ -525,7 +534,7 @@ detached_park_prepare_log() {
 # saw from the previous detached launch.
 detached_park_env_flags() {  # <array-name>
   local -n _env=$1
-  local name value seen_home=0 seen_path=0 seen_user_home=0
+  local name value seen_path=0 seen_user_home=0
   while IFS= read -r name; do
     case "$name" in
       FM_*|HOME|PATH|XDG_RUNTIME_DIR) ;;
@@ -534,13 +543,11 @@ detached_park_env_flags() {  # <array-name>
     value=${!name-}
     [ -n "$value" ] || continue
     case "$name" in
-      FM_HOME) seen_home=1 ;;
       PATH) seen_path=1 ;;
       HOME) seen_user_home=1 ;;
     esac
     _env+=("--setenv=${name}=${value}")
   done < <(compgen -e)
-  [ "$seen_home" -eq 1 ] || _env+=("--setenv=FM_HOME=$FM_HOME")
   [ "$seen_path" -eq 1 ] || _env+=("--setenv=PATH=$PATH")
   if [ "$seen_user_home" -eq 0 ] && [ -n "${HOME:-}" ]; then
     _env+=("--setenv=HOME=$HOME")
@@ -565,20 +572,9 @@ detached_park_launch_nohup() {
 }
 
 detached_park_launch_systemd() {
-  local unit log claim working_directory name value
-  local FM_HOME=$FM_HOME FM_ROOT_OVERRIDE=${FM_ROOT_OVERRIDE:-}
-  local FM_STATE_OVERRIDE=${FM_STATE_OVERRIDE:-} FM_CONFIG_OVERRIDE=${FM_CONFIG_OVERRIDE:-}
+  local unit log claim working_directory
   local -a cmd
   working_directory=$(pwd -P) || return 1
-  for name in FM_HOME FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE; do
-    value=${!name}
-    [ -n "$value" ] || continue
-    case "$value" in
-      /*) ;;
-      *) printf -v "$name" '%s/%s' "$working_directory" "$value" ;;
-    esac
-    export "${name?}"
-  done
   claim=$STATE/.detached-home-watcher.claim
   unit=$(detached_park_unit) || return 1
   log=$(CDPATH='' cd -- "$STATE" && pwd -P) || return 1

@@ -575,7 +575,7 @@ home_watcher_snapshot() {
 }
 
 test_relative_home_systemd_launch() {
-  local dir record binpath park watch name working_directory
+  local dir record binpath park watch expected working_directory out rc launches
   dir=$(make_home)
   HOMES+=("$dir")
   fm_test_track_watcher_state "$dir/state"
@@ -597,16 +597,37 @@ test_relative_home_systemd_launch() {
   watch=$(watcher_pid_of "$dir")
   pid_alive "$park" || fail_home "$dir" "relative home: park is not alive"
   pid_alive "$watch" || fail_home "$dir" "relative home: watcher is not alive"
-  for name in FM_HOME FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE; do
-    grep -F -q -- "arg --setenv=$name=/" "$record" \
-      || fail_home "$dir" "relative home: $name was not made absolute"
+  for expected in "FM_HOME=$dir" "FM_ROOT_OVERRIDE=$dir" "FM_STATE_OVERRIDE=$dir/state" "FM_CONFIG_OVERRIDE=$dir/config"; do
+    grep -F -x -q -- "arg --setenv=$expected" "$record" \
+      || fail_home "$dir" "relative home: service did not receive canonical $expected"
   done
   grep -F -q -- "arg WorkingDirectory=$dir" "$record" \
     || fail_home "$dir" "relative home: service did not preserve the hook working directory"
-  kill_session_pid "$SESSION_PID"
+  for out in "$dir/state/hook.out" "$dir/state/hook-next.out"; do
+    if [ "$out" = "$dir/state/hook-next.out" ]; then
+      FM_ROOT_OVERRIDE=. FM_STATE_OVERRIDE=./state FM_CONFIG_OVERRIDE=./config \
+        FM_FAKE_SYSTEMD_RUN_RECORD=$record FM_FAKE_SYSTEMD_RUN_MODE=ok \
+        PATH="$binpath:$PATH" start_session . "$out"
+    fi
+    sleep 1
+    : > "$dir/state/release-wake"
+    wait_until 20 grep -Eq '^(signal:|stale:|check:|heartbeat($|:))' "$out" \
+      || fail_home "$dir" "relative home: $out did not receive an actionable wake"
+    rc=0
+    wait "$SESSION_PID" || rc=$?
+    [ "$rc" -eq 0 ] || [ "$rc" -eq 2 ] \
+      || fail_home "$dir" "relative home: wake returned unexpected hook status $rc"
+    if grep -Eq 'auto-arm FAILED|did not confirm|watcher: FAILED' "$out"; then
+      fail_home "$dir" "relative home: $out reported an arm failure"
+    fi
+    [ "$(park_pid_of "$dir")" = "$park" ] && pid_alive "$park" \
+      || fail_home "$dir" "relative home: session replaced or stopped the park"
+  done
+  launches=$(grep -c -- '--detached-park' "$record" || true)
+  [ "$launches" = 1 ] || fail_home "$dir" "relative home: attaching session launched another park"
   cd "$working_directory" || fail "relative home: could not restore working directory"
   stop_home "$dir"
-  pass "a relative home and directory overrides launch a live park and watcher"
+  pass "relative home sessions receive actionable wakes and attach to the same healthy park"
 }
 
 test_fake_systemd_run_records_one_launch_per_home() {
