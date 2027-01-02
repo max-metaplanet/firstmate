@@ -565,11 +565,24 @@ detached_park_launch_nohup() {
 }
 
 detached_park_launch_systemd() {
-  local unit log claim
+  local unit log claim working_directory name value
+  local FM_HOME=$FM_HOME FM_ROOT_OVERRIDE=${FM_ROOT_OVERRIDE:-}
+  local FM_STATE_OVERRIDE=${FM_STATE_OVERRIDE:-} FM_CONFIG_OVERRIDE=${FM_CONFIG_OVERRIDE:-}
   local -a cmd
+  working_directory=$(pwd -P) || return 1
+  for name in FM_HOME FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE; do
+    value=${!name}
+    [ -n "$value" ] || continue
+    case "$value" in
+      /*) ;;
+      *) printf -v "$name" '%s/%s' "$working_directory" "$value" ;;
+    esac
+    export "${name?}"
+  done
   claim=$STATE/.detached-home-watcher.claim
   unit=$(detached_park_unit) || return 1
-  log=$STATE/.detached-home-watcher.log
+  log=$(CDPATH='' cd -- "$STATE" && pwd -P) || return 1
+  log=${log%/}/.detached-home-watcher.log
   detached_park_prepare_log
   : >>"$log" || return 1
   if systemctl --user is-active --quiet "$unit"; then
@@ -585,6 +598,7 @@ detached_park_launch_systemd() {
     -p Restart=on-failure
     -p RestartSec=1
     -p TimeoutStopSec=5
+    -p "WorkingDirectory=$working_directory"
     -p "StandardOutput=append:$log"
     -p "StandardError=append:$log")
   detached_park_env_flags cmd

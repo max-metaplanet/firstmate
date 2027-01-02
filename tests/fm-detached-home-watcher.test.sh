@@ -533,6 +533,7 @@ if [ "$last" = true ]; then
 fi
 cmd=()
 take=0
+working_directory=${HOME:-/}
 for arg in "$@"; do
   if [ "$take" -eq 1 ]; then
     cmd+=("$arg")
@@ -540,12 +541,23 @@ for arg in "$@"; do
     take=1
   elif [ "${arg#--setenv=}" != "$arg" ]; then
     export "${arg#--setenv=}"
+  elif [ "${arg#WorkingDirectory=}" != "$arg" ]; then
+    working_directory=${arg#WorkingDirectory=}
+  elif [ "${arg#StandardOutput=append:}" != "$arg" ] || [ "${arg#StandardError=append:}" != "$arg" ]; then
+    case "${arg#*=append:}" in
+      */./*|*/../*|*//*) exit 1 ;;
+      /*) ;;
+      *) exit 1 ;;
+    esac
   fi
 done
 if [ "${#cmd[@]}" -eq 0 ]; then
   exit 0
 fi
-"${cmd[@]}" </dev/null >/dev/null 2>&1 &
+(
+  cd "$working_directory" || exit 1
+  "${cmd[@]}"
+) </dev/null >/dev/null 2>&1 &
 exit 0
 SH
   chmod +x "$1/systemd-run"
@@ -560,6 +572,41 @@ unit_arg_of() {  # <record>
 home_watcher_snapshot() {
   systemctl --user show fm-home-watcher.service \
     -p ActiveState -p MainPID -p NRestarts --no-page 2>/dev/null || true
+}
+
+test_relative_home_systemd_launch() {
+  local dir record binpath park watch name working_directory
+  dir=$(make_home)
+  HOMES+=("$dir")
+  fm_test_track_watcher_state "$dir/state"
+  enable_switch "$dir"
+  export_t3 "$dir"
+  record=$dir/state/systemd-run.args
+  binpath=$dir/state/fake-systemd-bin
+  write_fake_systemd_run "$binpath"
+  working_directory=$(pwd -P)
+  cd "$dir" || fail "relative home: could not enter fixture"
+  FM_ROOT_OVERRIDE=. FM_STATE_OVERRIDE=./state FM_CONFIG_OVERRIDE=./config \
+    FM_FAKE_SYSTEMD_RUN_RECORD=$record FM_FAKE_SYSTEMD_RUN_MODE=ok \
+    PATH="$binpath:$PATH" start_session . "$dir/state/hook.out"
+  wait_until 25 bash -c "test -s '$dir/state/.detached-home-watcher.pid'" \
+    || fail_home "$dir" "relative home: park did not publish a pid"
+  wait_until 25 bash -c "test -s '$dir/state/.watch.lock/pid'" \
+    || fail_home "$dir" "relative home: watcher did not publish a lock"
+  park=$(park_pid_of "$dir")
+  watch=$(watcher_pid_of "$dir")
+  pid_alive "$park" || fail_home "$dir" "relative home: park is not alive"
+  pid_alive "$watch" || fail_home "$dir" "relative home: watcher is not alive"
+  for name in FM_HOME FM_ROOT_OVERRIDE FM_STATE_OVERRIDE FM_CONFIG_OVERRIDE; do
+    grep -F -q -- "arg --setenv=$name=/" "$record" \
+      || fail_home "$dir" "relative home: $name was not made absolute"
+  done
+  grep -F -q -- "arg WorkingDirectory=$dir" "$record" \
+    || fail_home "$dir" "relative home: service did not preserve the hook working directory"
+  kill_session_pid "$SESSION_PID"
+  cd "$working_directory" || fail "relative home: could not restore working directory"
+  stop_home "$dir"
+  pass "a relative home and directory overrides launch a live park and watcher"
 }
 
 test_fake_systemd_run_records_one_launch_per_home() {
@@ -707,6 +754,8 @@ start_scope_session() {  # <home> <scope-unit>
   cat > "$dir/state/scope-session.sh" <<'SH'
 #!/usr/bin/env bash
 set -u
+cd "$FM_HOME" || exit 1
+export FM_HOME=. FM_ROOT_OVERRIDE=. FM_STATE_OVERRIDE=./state FM_CONFIG_OVERRIDE=./config
 printf '%s\n' '{"session_id":"sess-scope","stop_hook_active":false}' \
   | "$FAKE_CLAUDE" -c '
       printf "%s\n" "$$" > "$FM_HOME/state/.lock"
@@ -833,5 +882,6 @@ gap_case thread-unknown thread-unknown 0 "an unknown thread leaves the wake queu
 test_two_sessions
 test_model
 test_fake_systemd_run_records_one_launch_per_home
+test_relative_home_systemd_launch
 test_scope_launcher_cleanup_isolated
 test_scope_end_leaves_the_park
