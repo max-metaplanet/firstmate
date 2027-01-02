@@ -60,9 +60,9 @@
 #     unchanged either way.
 #     The park writes state/.detached-home-watcher.pid as two lines, its pid
 #     and fm_pid_identity, after taking state/.detached-home-watcher.claim so
-#     two sessions cannot start two parks. --stop-detached stops the unit when
-#     its main pid is that recorded pid, and otherwise signals the pid, only
-#     when the identity still matches. While state/.lock is not a live
+#     two sessions cannot start two parks. --stop-detached stops the per-home
+#     unit and signals the recorded pid only when its identity still matches.
+#     While state/.lock is not a live
 #     harness, an actionable wake is posted once with `t3 thread send` into
 #     the confirmed thread in state/.t3-leader-handover.json, after
 #     `t3 thread show` proves that thread idle, and never with --wait. A
@@ -306,7 +306,10 @@ detached_park_on_signal() {
 }
 
 detached_stop_recorded_park() {
-  local pid identity current i
+  local pid identity current i unit
+  if command -v systemctl >/dev/null 2>&1 && unit=$(detached_park_unit); then
+    systemctl --user stop "$unit" >/dev/null 2>&1 || true
+  fi
   if [ -L "$STATE/.detached-home-watcher.pid" ]; then
     rm -f "$STATE/.detached-home-watcher.pid"
     return 0
@@ -326,7 +329,6 @@ detached_stop_recorded_park() {
     rm -f "$STATE/.detached-home-watcher.pid"
     return 0
   fi
-  detached_park_stop_unit "$pid" || true
   kill -TERM "$pid" 2>/dev/null || true
   i=0
   while [ "$i" -lt 50 ] && fm_pid_alive "$pid"; do
@@ -540,17 +542,6 @@ detached_park_env_flags() {  # <array-name>
   if [ "$seen_user_home" -eq 0 ] && [ -n "${HOME:-}" ]; then
     _env+=("--setenv=HOME=$HOME")
   fi
-}
-
-# Stop only the unit whose main process is this pid. A park recorded under
-# some other unit, including a hand-started one, is left for the pid signal.
-detached_park_stop_unit() {  # <pid>
-  local unit main
-  command -v systemctl >/dev/null 2>&1 || return 1
-  unit=$(detached_park_unit) || return 1
-  main=$(systemctl --user show -p MainPID --value "$unit" 2>/dev/null) || return 1
-  [ "$main" = "$1" ] || return 1
-  systemctl --user stop "$unit" >/dev/null 2>&1
 }
 
 detached_park_launch_nohup() {

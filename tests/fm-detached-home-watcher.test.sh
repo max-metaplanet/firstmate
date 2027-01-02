@@ -613,6 +613,35 @@ test_fake_systemd_run_records_one_launch_per_home() {
   stop_home "$dir"
   pid_alive "$park" && fail_home "$dir" "fake systemd-run: stop left the park alive"
 
+  cat > "$binpath/systemctl" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >> "$FM_HOME/state/systemctl.calls"
+case "$2" in
+  show) printf '0\n' ;;
+  stop) exit 0 ;;
+  *) exit 1 ;;
+esac
+SH
+  chmod +x "$binpath/systemctl"
+  local record_state dead
+  sleep 0 &
+  dead=$!
+  wait "$dead"
+  for record_state in missing dead malformed symlink mismatched; do
+    rm -f "$dir/state/.detached-home-watcher.pid"
+    case "$record_state" in
+      dead) printf '%s\nstale-identity\n' "$dead" > "$dir/state/.detached-home-watcher.pid" ;;
+      malformed) printf 'invalid\n' > "$dir/state/.detached-home-watcher.pid" ;;
+      symlink) ln -s "$dir/state/absent" "$dir/state/.detached-home-watcher.pid" ;;
+      mismatched) printf '%s\nstale-identity\n' "$$" > "$dir/state/.detached-home-watcher.pid" ;;
+    esac
+    : > "$dir/state/systemctl.calls"
+    FM_HOME="$dir" "$dir/bin/fm-claude-stop-autoarm.sh" --stop-detached \
+      || fail_home "$dir" "stop failed for $record_state pid record"
+    [ "$(cat "$dir/state/systemctl.calls")" = "--user stop $unit_a" ] \
+      || fail_home "$dir" "stop did not cancel the owned unit for $record_state pid record"
+  done
+
   record=$other/state/systemd-run.args
   : > "$record"
   export FM_FAKE_SYSTEMD_RUN_RECORD=$record
@@ -658,7 +687,7 @@ test_fake_systemd_run_records_one_launch_per_home() {
 }
 
 start_scope_session() {  # <home> <scope-unit>
-  local dir=$1 scope=$2
+  local dir=$1 scope=$2 monitor=0
   cat > "$dir/state/scope-session.sh" <<'SH'
 #!/usr/bin/env bash
 set -u
@@ -669,6 +698,8 @@ printf '%s\n' '{"session_id":"sess-scope","stop_hook_active":false}' \
     '
 SH
   chmod +x "$dir/state/scope-session.sh"
+  case $- in *m*) monitor=1 ;; esac
+  set -m
   systemd-run --user --scope --collect --unit="$scope" \
     --setenv="FM_HOME=$dir" \
     --setenv="T3_LOG=$dir/state/t3.log" \
@@ -680,7 +711,28 @@ SH
     --setenv="FAKE_CLAUDE=$FAKE_CLAUDE" \
     -- "$dir/state/scope-session.sh" >"$dir/state/scope.out" 2>&1 &
   SESSION_PID=$!
+  if [ "$monitor" -eq 0 ]; then
+    set +m
+  fi
   SESSION_PIDS+=("$SESSION_PID")
+}
+
+test_scope_launcher_cleanup_isolated() {
+  local dir binpath launcher
+  dir=$(make_home)
+  HOMES+=("$dir")
+  binpath=$dir/state/fake-scope-bin
+  mkdir -p "$binpath"
+  printf '#!/usr/bin/env bash\nexec sleep 30\n' > "$binpath/systemd-run"
+  chmod +x "$binpath/systemd-run"
+  PATH="$binpath:$PATH" start_scope_session "$dir" fm-test-scope
+  launcher=$SESSION_PID
+  wait_until 5 pid_alive "$launcher" || fail_home "$dir" "scope launcher did not start"
+  [ "$(pgid_of "$launcher")" = "$launcher" ] \
+    || fail_home "$dir" "scope launcher shares its caller's process group"
+  kill_session_pid "$launcher"
+  pid_alive "$launcher" && fail_home "$dir" "scope launcher survived cleanup"
+  pass "scope launcher cleanup leaves the calling process group alive"
 }
 
 test_scope_end_leaves_the_park() {
@@ -754,4 +806,5 @@ gap_case thread-unknown thread-unknown 0 "an unknown thread leaves the wake queu
 test_two_sessions
 test_model
 test_fake_systemd_run_records_one_launch_per_home
+test_scope_launcher_cleanup_isolated
 test_scope_end_leaves_the_park
