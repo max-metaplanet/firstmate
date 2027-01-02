@@ -872,10 +872,36 @@ fm_busy_cursor_turn_state() {  # <transcript>
 }
 
 # fm_busy_grok_tail_busy: the Grok-only temporary rendered-tail fallback.
-# Consumes the tail on stdin; 0 when Grok's verified busy signature matches.
-# FM_BUSY_REGEX still globally overrides the signature, mirroring the
-# historical operator escape hatch.
+# Consumes the tail on stdin, or from FM_BUSY_TAIL when that is set (even to
+# empty, so an empty capture never reads the caller's stdin); 0 when Grok's
+# verified busy signature matches one of the last 12 non-blank lines (the
+# footer contract: busy-looking text in displayed content must not hide
+# staleness). FM_BUSY_REGEX still globally overrides the signature, mirroring
+# the historical operator escape hatch.
+# The FM_BUSY_TAIL path is the pipeline below in builtins: the same blank-line
+# rule, the same last 12 lines, and the same extended regex matched line by
+# line and case-insensitively, so an anchor binds to one line as grep's does.
 fm_busy_grok_tail_busy() {
+  if [ -n "${FM_BUSY_TAIL+set}" ]; then
+    local line pattern matched=1 restore_case=0 first
+    local -a kept=()
+    pattern=${FM_BUSY_REGEX:-${FM_DELIVERY_GROK_BUSY_REGEX_DEFAULT:-Ctrl\\+c:cancel}}
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in *[![:space:]]*) kept+=("$line") ;; esac
+    done <<< "$FM_BUSY_TAIL"
+    first=$(( ${#kept[@]} - 12 ))
+    [ "$first" -ge 0 ] || first=0
+    [ "${#kept[@]}" -gt 0 ] || return 1
+    shopt -q nocasematch || { shopt -s nocasematch; restore_case=1; }
+    for line in "${kept[@]:$first}"; do
+      if [[ "$line" =~ $pattern ]]; then
+        matched=0
+        break
+      fi
+    done
+    [ "$restore_case" -eq 0 ] || shopt -u nocasematch
+    return "$matched"
+  fi
   grep -v '^[[:space:]]*$' | tail -12 \
     | grep -qiE "${FM_BUSY_REGEX:-${FM_DELIVERY_GROK_BUSY_REGEX_DEFAULT:-Ctrl\\+c:cancel}}"
 }
@@ -1131,7 +1157,7 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
           return 0
         fi
       fi
-      if printf '%s' "$tail40" | fm_busy_grok_tail_busy; then
+      if FM_BUSY_TAIL=$tail40 fm_busy_grok_tail_busy; then
         printf 'busy grok-regex'
       else
         printf 'idle grok-regex'

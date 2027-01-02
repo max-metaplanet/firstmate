@@ -80,9 +80,19 @@ watch_delivery_publish() {
 
 # Append one bounded best-effort line for an absorbed supervision event.
 triage_log() {
-  local sz
-  printf '[%s] %s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z')" "$1" >> "$TRIAGE_LOG" 2>/dev/null || return 0
-  sz=$(wc -c < "$TRIAGE_LOG" 2>/dev/null | tr -d '[:space:]')
+  local sz line
+  printf '[%(%Y-%m-%dT%H:%M:%S%z)T] %s\n' -1 "$1" >> "$TRIAGE_LOG" 2>/dev/null || return 0
+  # The cap is thousands of lines, so a short log cannot be over it and the
+  # byte count is owed only once a read has seen enough lines to reach it.
+  sz=0
+  while IFS= read -r line || [ -n "$line" ]; do
+    sz=$((sz + 1))
+    [ "$sz" -le 2000 ] || break
+  done < "$TRIAGE_LOG" || return 0
+  [ "$sz" -gt 2000 ] || return 0
+  sz=$(wc -c < "$TRIAGE_LOG" 2>/dev/null)
+  sz=${sz#"${sz%%[![:space:]]*}"}
+  sz=${sz%"${sz##*[![:space:]]}"}
   case "$sz" in ''|*[!0-9]*) return 0 ;; esac
   if [ "$sz" -ge "$TRIAGE_LOG_MAX_BYTES" ]; then
     tail -n 2000 "$TRIAGE_LOG" > "$TRIAGE_LOG.tmp" 2>/dev/null && mv -f "$TRIAGE_LOG.tmp" "$TRIAGE_LOG" 2>/dev/null

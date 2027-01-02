@@ -184,6 +184,53 @@ fixture
 printf 'paused: external service until 2099-01-01T00:00Z\n' > "$FM_HOME/state/task.status"
 bash "$PARK" auto task >/dev/null
 assert_grep 'phase=parked' "$FM_HOME/state/task.park" 'long declared deadline parks'
+# The watcher's tick gate asks fm_worker_park_auto_plan instead of auto. Both
+# must give the answer of auto's old rule: the line lowered by tr, then matched.
+# Plan 0 must mean that rule parks, 1 that it does not; 2 leaves it to auto.
+cat > "$TMP_ROOT/plan-vs-old.sh" <<'SH'
+set -u
+CONFIG=$FM_CONFIG_OVERRIDE
+. "$1/bin/fm-wake-lib.sh"
+. "$1/bin/fm-backend.sh"
+. "$1/bin/fm-worker-park-lib.sh"
+. "$1/bin/fm-classify-lib.sh"
+meta=$FM_STATE_OVERRIDE/task.meta
+line=$(status_current_line "$FM_STATE_OVERRIDE/task.status" '')
+fm_worker_park_auto_plan "$meta" "$line" "$CONFIG"
+plan=$?
+old=stay
+fm_epoch_seconds_to now
+until=$(status_paused_until "$line") || until=0
+lowered=$(printf '%s' "$line" | tr '[:upper:]' '[:lower:]')
+case "$lowered" in
+  *upstream*maintainer*|*awaiting*maintainer*|*waiting*maintainer*|*merge*bot*|*merge*queue*|*captain*merge*|*captain*review*|*ci-only*|*waiting*' ci'*|*waiting*' checks'*) old=park ;;
+  *) [ "$until" -le "$((now + 600))" ] || old=park ;;
+esac
+printf '%s %s\n' "$plan" "$old"
+SH
+for case_line in \
+  'ascii|paused: Awaiting the MERGE Queue' \
+  'ascii|paused: waiting on the Build queue' \
+  'ascii|paused: External service UNTIL 2099-01-01T00:00Z' \
+  "other|paused: $(printf '\304\260')nternal wait on upstream Maintainer" \
+  "other|paused: W$(printf '\303\244')hrend CI waiting on the Merge Bot" \
+  "other|paused: external service$(printf '\302\240')until 2099-01-01T00:00Z"; do
+  expect_plan=${case_line%%|*}
+  wait_line=${case_line#*|}
+  fixture
+  printf '%s\n' "$wait_line" > "$FM_HOME/state/task.status"
+  read -r plan old < <(bash "$TMP_ROOT/plan-vs-old.sh" "$ROOT")
+  bash "$PARK" auto task >/dev/null
+  auto=stay
+  grep -q 'phase=parked' "$FM_HOME/state/task.park" 2>/dev/null && auto=park
+  assert_equals "$auto" "$old" "auto keeps the tr-lowered answer for: $wait_line"
+  case "$plan" in
+    0) assert_equals "$old" park "plan 0 is a line the old rule parks: $wait_line" ;;
+    1) assert_equals "$old" stay "plan 1 is a line the old rule leaves: $wait_line" ;;
+    2) [ "$expect_plan" = other ] || fail "plan left an ASCII line to auto: $wait_line" ;;
+    *) fail "plan answered $plan for: $wait_line" ;;
+  esac
+done
 for reason in 'merge word answered' 'red CI' 'new upstream review' 'decision answered'; do
   fixture
   bash "$PARK" auto task >/dev/null

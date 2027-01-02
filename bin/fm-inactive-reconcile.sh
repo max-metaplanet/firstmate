@@ -513,19 +513,34 @@ report_child_ledger_locked() { # <id> <meta>
   return 1
 }
 
+# The verb of the event child_terminal_ledger_line would select, through the
+# same guards and the same shared latest-event reader, so continuation prose
+# after a terminal line is skipped exactly as it is there. Empty when that
+# function would refuse the file. The reader stays in this shell for a log
+# inside its event window; a longer one pays the tail the locked path would.
+ledger_quick_verb() {  # <status>
+  local status=$1
+  [ -f "$status" ] && [ ! -L "$status" ] && [ -s "$status" ] || return 0
+  status_line_verb "$(last_status_line "$status")"
+}
+
 # Every direct child's ledger, under its meta lock. File reads, plus a local
 # git reachability check for a ship done: with no delivery record yet, so it
 # runs on every poll in a secondmate home; a delivery failure is already queued as a
-# notice and never fails the scan.
+# notice and never fails the scan. A child whose latest event is not done or
+# failed owes nothing, and saying so takes a builtin read: the lock, and the
+# program starts it takes to claim one, are paid only for a child that might.
 ledger_pass() {
-  local meta id lock kind
+  local meta id lock kind verb
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] || continue
-    fm_basename_to id "$meta"
+    id=${meta##*/}
     id=${id%.meta}
     valid_id "$id" || continue
     meta_field_to kind "$meta" kind
     [ "$kind" != secondmate ] || continue
+    verb=$(ledger_quick_verb "$STATE/$id.status")
+    case "$verb" in done|failed) ;; *) continue ;; esac
     lock=$(fm_meta_lock_path "$meta") || continue
     fm_lock_try_acquire "$lock" || continue
     meta_field_to kind "$meta" kind

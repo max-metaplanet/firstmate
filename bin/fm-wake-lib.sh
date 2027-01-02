@@ -194,6 +194,20 @@ fm_path_mtimes() {  # <file>...
   fi
 }
 
+# Size, mtime and identity of every file in one program start, one
+# "size:mtime:identity" line each, in argument order, the identity being device,
+# inode, birth time, and type and permission bits. A rewrite inside the same
+# second changes the size while the mtime stays put, a file replaced by a rename
+# inside the same second at the same size keeps both but not its inode, and a
+# chmod moves neither; the watcher's idle-verdict input key sees all three.
+fm_path_stat_keys() {  # <file>...
+  if [ "$_FM_UNAME" = Darwin ]; then
+    /usr/bin/stat -f '%z:%m:%d,%i,%B,%p' "$@" 2>/dev/null
+  else
+    stat -c '%s:%Y:%d,%i,%W,%f' "$@" 2>/dev/null
+  fi
+}
+
 fm_path_age() {
   local path=$1 m now
   m=$(fm_path_mtime "$path") || { echo 999999; return; }
