@@ -49,9 +49,50 @@ IDLE_LIMIT=${FM_IDLE_LIMIT:-350}
 READER_WAIT=120
 SYSTEM_PATH=/usr/bin:/bin:/usr/sbin:/sbin
 
+# The worker leads its own process group (set -m below), which its heartbeat,
+# lanes and their output readers inherit; each job runs in the group its lane
+# recorded in .claim/group. Stopping is by those recorded IDs only, and every
+# wait is bounded: TERM, up to STOP_SECONDS for the worker to exit, then KILL.
+STOP_SECONDS=10
+WORKER_STOP_DIAG=
+job_groups() {
+  local group_file group
+  for group_file in "$STATE_ROOT"/jobs/job-*/.claim/group; do
+    [ -f "$group_file" ] || continue
+    IFS= read -r group < "$group_file" 2>/dev/null || continue
+    case "$group" in ''|*[!0-9]*) continue ;; esac
+    printf '%s\n' "$group"
+  done
+}
+process_tree() {  # <pgid>...: the processes left in these groups
+  ps -A -o pid= -o ppid= -o pgid= -o stat= -o args= 2>/dev/null \
+    | awk -v groups=" $* " 'index(groups, " " $3 " ")'
+}
+# Stop the worker and everything it started. Sets WORKER_STOP_DIAG when TERM
+# did not end the worker within STOP_SECONDS (it is then killed).
+stop_worker_tree() {
+  local pid=$WORKER_PID groups group i=0
+  [ -n "$pid" ] || return 0
+  groups=$(job_groups)
+  kill -TERM "$pid" 2>/dev/null || true
+  while kill -0 "$pid" 2>/dev/null && [ "$i" -lt "$((STOP_SECONDS * 10))" ]; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if kill -0 "$pid" 2>/dev/null; then
+    # shellcheck disable=SC2086 # one pgid per word
+    WORKER_STOP_DIAG="the worker outlived TERM by ${STOP_SECONDS}s"$'\n'"$(process_tree "$pid" $groups)"$'\n'"worker stderr:"$'\n'"$(tail -40 "$TMP_ROOT/worker.err" 2>/dev/null)"
+  fi
+  kill -KILL -- "-$pid" 2>/dev/null || kill -KILL "$pid" 2>/dev/null || true
+  for group in $groups $(job_groups); do
+    kill -KILL -- "-$group" 2>/dev/null || true
+  done
+  # The worker is dead by now (KILL cannot be ignored), so this wait returns.
+  wait "$pid" 2>/dev/null || true
+  WORKER_PID=
+}
 cleanup() {
-  [ -z "$WORKER_PID" ] || kill -TERM "$WORKER_PID" 2>/dev/null || true
-  [ -z "$WORKER_PID" ] || wait "$WORKER_PID" 2>/dev/null || true
+  stop_worker_tree
 }
 trap cleanup EXIT
 
@@ -151,6 +192,7 @@ trap 'budget_debug "$BASH_COMMAND" "$@"' DEBUG
 SH
 
 : > "$EVENTS"
+set -m
 HOME="$ACCOUNT_HOME" PATH="$SHIM:$SYSTEM_PATH" EVENTS="$EVENTS" BASH_ENV="$INSTRUMENT" \
   FM_ROOT_OVERRIDE="$REMOTE_ROOT" \
   FM_REMOTE_JOB_STATE_ROOT="$STATE_ROOT" FM_REMOTE_JOB_PLATFORM_OVERRIDE=Linux \
@@ -158,6 +200,7 @@ HOME="$ACCOUNT_HOME" PATH="$SHIM:$SYSTEM_PATH" EVENTS="$EVENTS" BASH_ENV="$INSTR
   "$WORKER_BASH" "$REMOTE_ROOT/bin/fm-remote-job-worker.sh" --serve \
   > "$TMP_ROOT/worker.out" 2> "$TMP_ROOT/worker.err" &
 WORKER_PID=$!
+set +m
 
 deadline=$((SECONDS + 20))
 until [ -f "$STATE_ROOT/worker.ready" ] || [ "$SECONDS" -ge "$deadline" ]; do
@@ -241,6 +284,6 @@ grep -q 'working: a new parent reply' "$FM_REMOTE_JOB_JOBS/$first/stdout" \
   || fail "the reader payload lost the appended line"
 pass "a new parent-replies.status line reached the lane's caller in ${elapsed}s"
 
-kill -TERM "$WORKER_PID" 2>/dev/null || true
-wait "$WORKER_PID" 2>/dev/null || true
-WORKER_PID=
+stop_worker_tree
+[ -z "$WORKER_STOP_DIAG" ] || fail "$WORKER_STOP_DIAG"
+pass "the worker stopped on TERM within ${STOP_SECONDS}s"

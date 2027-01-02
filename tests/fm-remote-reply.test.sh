@@ -148,6 +148,17 @@ delta_cadence_case() {
   done
   [ -s "$dir/waits" ] || fail "$label delta reader never waited"
   printf 'cadence-delivered\n' >> "$log"
+  # The reader's own window is 30 seconds; give it 40 before killing it, so a
+  # reader that never returns fails this case instead of holding the file.
+  for _ in $(seq 1 400); do
+    kill -0 "$reader" 2>/dev/null || break
+    sleep 0.1
+  done
+  if kill -0 "$reader" 2>/dev/null; then
+    kill -KILL "$reader" 2>/dev/null || true
+    wait "$reader" 2>/dev/null || true
+    fail "$label delta reader did not return within 40 seconds"
+  fi
   wait "$reader" || fail "$label delta reader failed"
   [ "$(sort -u "$dir/waits")" = "$expected" ] || fail "$label delta reader did not wait $expected seconds"
   assert_grep 'status=delta' "$dir/result" "$label delta reader did not publish a delta"

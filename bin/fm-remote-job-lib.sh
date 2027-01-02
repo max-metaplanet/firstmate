@@ -154,10 +154,16 @@ _fm_remote_job_hold_signals() {
   trap '_FM_REMOTE_JOB_WAIT_SIGNAL=${_FM_REMOTE_JOB_WAIT_SIGNAL:-TERM}' TERM
 }
 
+# The caller's traps replace the recording ones in a single step each; only a
+# signal the caller left at its default is reset, so no moment passes with a
+# trapped signal at its default action, which for TERM would end a worker
+# without its shutdown handler or EXIT cleanup.
 _fm_remote_job_release_signals() { # <saved trap -p output>
-  local signal
-  trap - HUP INT TERM
+  local signal saved=$'\n'"$1"$'\n'
   eval "$1"
+  for signal in HUP INT TERM; do
+    case "$saved" in *" SIG$signal"$'\n'*) ;; *) trap - "$signal" ;; esac
+  done
   signal=$_FM_REMOTE_JOB_WAIT_SIGNAL
   _FM_REMOTE_JOB_WAIT_SIGNAL=
   [ -z "$signal" ] || kill -s "$signal" "${BASHPID:-$$}"
