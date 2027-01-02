@@ -311,6 +311,10 @@ WAITING_STALE_SECONDS = 60
 HELD_MAX_MS = 20 * 60000
 LOCK_STALE_SECONDS = 30
 LOCK_WAIT_SECONDS = 45
+LOCK_TRIES = 2
+POLL_NEAR_PLACES = 5
+POLL_NEAR_SECONDS = 1
+POLL_FAR_SECONDS = 5
 REPORT_SECONDS = 30
 ARCHIVE_MARKER = re.compile(r'archive-([0-9]+)-[0-9a-f]{8}')
 CAPPED_MARKER = re.compile(r'capped-[012]-[0-9]{15}-([0-9]+)-[0-9a-f]{8}')
@@ -416,6 +420,7 @@ class UploadSlot:
         self.held = False
         self.held_line = None
         self.waited = 0.0
+        self.place = None
         self.beat = None
         self.stop = threading.Event()
         self.yielder = None
@@ -442,6 +447,7 @@ class UploadSlot:
         lock_dir = self.directory / 'lock'
         token = f'{os.getpid()} {os.urandom(8).hex()}'
         deadline = time.monotonic() + LOCK_WAIT_SECONDS
+        tries, touched = 1, time.monotonic()
         while True:
             try:
                 lock_dir.mkdir()
@@ -453,8 +459,19 @@ class UploadSlot:
                         if not self.lock_dead(aside):
                             aside.rename(lock_dir)
                     continue
+                if time.monotonic() - touched >= 5:
+                    self.keep_place()
+                    touched = time.monotonic()
                 if time.monotonic() > deadline:
-                    self.refuse(f'lock stayed taken for {LOCK_WAIT_SECONDS} s')
+                    if tries >= LOCK_TRIES:
+                        self.refuse(f'lock stayed taken for {LOCK_WAIT_SECONDS} s, {tries} times')
+                    tries += 1
+                    deadline = time.monotonic() + LOCK_WAIT_SECONDS
+                    self.keep_place()
+                    touched = time.monotonic()
+                    print(f'boat-offload: upload gate lock stayed taken for {LOCK_WAIT_SECONDS} s; '
+                          'trying once more and keeping this run\'s place in line',
+                          file=sys.stderr, flush=True)
                 time.sleep(0.01)
                 continue
             try:
@@ -469,6 +486,13 @@ class UploadSlot:
             with contextlib.suppress(OSError):
                 if (lock_dir / 'owner').read_text() == token:
                     shutil.rmtree(lock_dir, ignore_errors=True)
+
+    def keep_place(self):
+        """Keep a waiting ticket or capped marker fresh while the lock is busy."""
+        for path in (self.path, self.capped):
+            with contextlib.suppress(OSError):
+                if path != self.path or (self.created and not self.held):
+                    os.utime(path)
 
     @staticmethod
     def lock_dead(lock_dir):
@@ -485,9 +509,46 @@ class UploadSlot:
         except ValueError:
             return True
 
-    def scan(self):
+    def entries(self):
+        """Read the gate folder without changing it."""
+        found = []
+        for name in os.listdir(self.directory):
+            path = self.directory / name
+            ticket = UPLOAD_TICKET.fullmatch(name)
+            marker = ARCHIVE_MARKER.fullmatch(name) or CAPPED_MARKER.fullmatch(name)
+            if not (ticket or marker):
+                found.append((name, path, None, None, None))
+                continue
+            try:
+                text, modified = path.read_text(), path.stat().st_mtime
+            except FileNotFoundError:
+                continue
+            found.append((name, path, ticket, marker, (text, modified)))
+        return found
+
+    def starts(self):
+        """Start times of the other live gate owners, read before taking the lock, since ps
+        can take seconds on a loaded Mac and every waiter polls."""
+        mine = (self.name, self.archive.name, self.capped.name)
+        pids = set()
+        for name, _path, ticket, marker, read in self.entries():
+            if read is None or name in mine:
+                continue
+            tokens = read[0].split(' ')
+            kind = 'ticket' if ticket else name.split('-')[0]
+            held = bool(ticket) and read[0].endswith('held')
+            ours = (len(tokens) == 4 and tokens[3] == kind if marker else
+                    len(tokens) == 5 if held else len(tokens) == 4 and tokens[3] == 'waiting')
+            pid = int(ticket[3] if ticket else marker[1])
+            if ours and process_alive(pid):
+                pids.add(pid)
+        return process_info(pids) if pids else {}
+
+    def scan(self, info=None):
         """Delete dead entries; return the live tickets in line order, the archive count,
-        the pids that own an archive and the ticket names of runs waiting out of line for the cap."""
+        the pids that own an archive and the ticket names of runs waiting out of line for the cap.
+        info holds start times read before the lock; an owner missing from it arrived since
+        and is checked on the next round."""
         now = time.time()
         found = []
         for name in os.listdir(self.directory):
@@ -517,9 +578,10 @@ class UploadSlot:
             pid = int(ticket[3] if ticket else marker[1])
             found.append((name, path, pid, held, kind, ours, start, label, tokens, modified))
         mine = (self.name, self.archive.name, self.capped.name)
-        checked = [entry[2] for entry in found
-                   if entry[5] and entry[0] not in mine and process_alive(entry[2])]
-        info = process_info(checked) if checked else {}
+        if info is None:
+            checked = [entry[2] for entry in found
+                       if entry[5] and entry[0] not in mine and process_alive(entry[2])]
+            info = process_info(checked) if checked else {}
         live, archives, owners, capped = [], 0, set(), []
         for name, path, pid, held, kind, ours, start, label, tokens, modified in found:
             if name not in mine:
@@ -575,14 +637,17 @@ class UploadSlot:
                 self.refuse('cannot read process start times')
             told = None
             while True:
+                self.place = None
+                info = self.starts()
                 with self.locked():
-                    report = step()
+                    report = step(info)
                 if report is True:
                     return
                 if told is None or time.monotonic() - told >= REPORT_SECONDS:
                     print('boat-offload: ' + report, file=sys.stderr, flush=True)
                     told = time.monotonic()
-                time.sleep(1)
+                far = self.place is not None and self.place >= POLL_NEAR_PLACES
+                time.sleep(POLL_FAR_SECONDS if far else POLL_NEAR_SECONDS)
         except OSError as exc:
             self.release()
             self.refuse('is not readable and writable', exc)
@@ -603,7 +668,7 @@ class UploadSlot:
         """Take a slot; build is the wait before the archive is built and any sandbox starts."""
         self.keep()
         if self.held:
-            def refresh():
+            def refresh(_info):
                 # The upload starts now, so heavy-run's 20-minute holder limit starts now too.
                 self.held_line = self.held_text()
                 self.write(self.held_line)
@@ -617,8 +682,8 @@ class UploadSlot:
         stage = ' before starting the sandbox' if build else ''
         began, queued = time.monotonic(), []
 
-        def step():
-            live, archives, owners, capped = self.scan()
+        def step(info):
+            live, archives, owners, capped = self.scan(info)
             if build and self.priority != 'live-fix':
                 ahead = sum(name < self.name for name in capped) + sum(
                     ticket.direct and not ticket.held and ticket.pid not in owners and
@@ -632,6 +697,7 @@ class UploadSlot:
                     if not self.capped.exists():
                         self.write(f'{os.getpid()} {self.start} {self.label} capped', self.capped)
                     queued.append(True)
+                    self.place = ahead
                     return (f'{archives} archives waiting to upload' +
                             (f' and {ahead} earlier runs waiting to build' if ahead else '') +
                             '; waiting before building')
@@ -653,6 +719,7 @@ class UploadSlot:
                     'budget; refusing to upload without the upload limit')
             os.utime(self.path)
             queued.append(True)
+            self.place = place
             return (f'waiting for an upload slot{stage} ({self.priority}): place {place + 1} in line; '
                     f'{len(holders)}/{self.slots} slots held' +
                     ''.join((': ' if i == 0 else ', ') + ticket.describe()
