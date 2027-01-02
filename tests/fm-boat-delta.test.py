@@ -218,49 +218,72 @@ class DeltaTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no recent'):
             self.build()
 
-    def test_default_and_ineligible_runs_never_read_registry(self):
-        probe = Mock(side_effect=AssertionError('registry path was probed'))
-        with patch.dict(runner['delta_home'].__globals__, git=probe):
-            for value in ('', '0', 'yes'):
-                with patch.dict(os.environ, FM_BOAT_DELTA=value):
-                    self.assertIsNone(runner['delta_home'](self.root, True, False))
-            with patch.dict(os.environ, FM_BOAT_DELTA='1'):
-                self.assertIsNone(runner['delta_home'](self.root, False, False))
-                self.assertIsNone(runner['delta_home'](self.root, True, True))
-        self.assertEqual(runner['select_delta'](self.boat, None), [])
+    def test_rollout_modes(self):
+        with patch.object(runner['pwd'], 'getpwuid', return_value=SimpleNamespace(pw_dir=str(self.home))):
+            for mode in ('', '0', 'yes', 'other', '1'):
+                for priority in ('other', 'preflight', 'push', 'live-fix'):
+                    with self.subTest(mode=mode, priority=priority), patch.dict(os.environ, FM_BOAT_DELTA=mode):
+                        enabled = mode == '1' or mode == priority == 'other'
+                        probe = Mock(wraps=git)
+                        with patch.dict(runner['delta_home'].__globals__, git=probe):
+                            home = runner['delta_home'](self.root, True, False, priority, {})
+                        self.assertEqual(home, self.home if enabled else None)
+                        self.assertEqual(probe.called, enabled)
 
-    def test_eligible_and_wrong_repository(self):
-        with patch.dict(os.environ, FM_BOAT_DELTA='1'), patch.object(
-                runner['pwd'], 'getpwuid', return_value=SimpleNamespace(pw_dir=str(self.home))):
-            self.assertEqual(runner['delta_home'](self.root, True, False), self.home)
-            self.assertIsNone(runner['delta_home'](self.remote, True, False))
+    def test_ineligible_runs(self):
+        with patch.dict(os.environ, FM_BOAT_DELTA='1'):
+            for root, prebuild, reuse_only in ((self.root, False, False), (self.root, True, True),
+                                               (self.remote, True, False)):
+                result = {}
+                self.assertIsNone(runner['delta_home'](root, prebuild, reuse_only, 'other', result))
+                self.assertEqual(result['upload_mode'], 'full')
+                self.assertTrue(result['upload_fallback_reason'])
+        self.assertEqual(runner['select_delta'](self.boat, None, {}), [])
 
-    def test_stricter_paths(self):
-        names = ('sample.asc', 'sample.p8', 'x.tfstate', 'id_ecdsa.pub', '.pgpass')
-        for name in names:
-            (self.root / name).write_text('placeholder')
-        git(self.root, 'add', '--', *names)
-        runner['source'](self.root, [], self.archive, set(), strict=True)
-        with tarfile.open(self.archive) as packed:
-            self.assertFalse(set(names).intersection(packed.getnames()))
-        with self.assertRaises(Failure):
-            runner['source'](self.root, ['sample.asc'], self.archive, set(), strict=True)
+    def test_screen_refusals_preserve_full_archive(self):
+        name = 'pgdg-ACCC4CF8.asc'
+        (self.root / name).write_text('public fixture')
+        git(self.root, 'add', name)
+        for code, reason in [(4, 'names'), (3, 'content')]:
+            with self.subTest(code=code), patch.dict(os.environ, FM_BOAT_DELTA='1'):
+                runner['source'](self.root, [name], self.archive, set())
+                original = self.archive.read_bytes()
+                result = {}
+                with patch('runpy.run_path', return_value=delta), patch.dict(
+                        Delta.__init__.__globals__, records=Mock(side_effect=[
+                            [self.row], subprocess.CalledProcessError(code, 'screen')])):
+                    self.assertIsNone(runner['build_delta'](self.home, self.root, self.archive, self.short, result))
+                self.assertEqual(result['upload_mode'], 'full')
+                self.assertIn(reason, result['upload_fallback_reason'])
+                self.assertEqual(self.archive.read_bytes(), original)
+                with tarfile.open(self.archive) as packed:
+                    self.assertEqual(packed.extractfile(name).read(), b'public fixture')
 
-    def test_unreadable_registry_and_screen_failure(self):
+    def test_unreadable_registry(self):
         for exc in (OSError(), ValueError(), subprocess.TimeoutExpired('listing', 1)):
             with patch('runpy.run_path', side_effect=exc):
-                self.assertIsNone(runner['build_delta'](self.home, self.root, self.archive, self.short))
-        with patch('runpy.run_path', side_effect=subprocess.CalledProcessError(3, 'screen')):
-            with self.assertRaisesRegex(Failure, 'refused'):
-                runner['build_delta'](self.home, self.root, self.archive, self.short)
+                self.assertIsNone(runner['build_delta'](self.home, self.root, self.archive, self.short, {}))
 
     def test_base_environment_and_recheck_failure(self):
         self.build()
+        registry = self.home / '.local/state/heavy-run/bases.json'
+        registry.parent.mkdir(parents=True)
+        registry.write_text('[]')
         self.boat.account.environment = 'base'
-        self.assertEqual(runner['select_delta'](self.boat, self.delta), ['--from', self.row['name']])
-        self.boat.call = Mock(side_effect=Failure('listing unavailable'))
-        self.assertEqual(runner['select_delta'](self.boat, self.delta), [])
+        checks = runner['check_snapshots']([self.boat], self.delta)
         self.assertFalse(self.delta.selected)
+        self.assertEqual(runner['select_delta'](self.boat, self.delta, checks), ['--from', self.row['name']])
+        self.assertEqual(self.delta.result['upload_mode'], 'delta')
+        checks = runner['check_snapshots']([self.boat], self.delta)
+        registry.unlink()
+        self.assertEqual(runner['select_delta'](self.boat, self.delta, checks), [])
+        self.assertIn('registry changed', self.delta.result['upload_fallback_reason'])
+        registry.write_text('[]')
+        self.boat.call = Mock(side_effect=Failure('listing unavailable'))
+        checks = runner['check_snapshots']([self.boat], self.delta)
+        self.assertEqual(runner['select_delta'](self.boat, self.delta, checks), [])
+        self.assertFalse(self.delta.selected)
+        self.assertEqual(self.delta.result['upload_fallback_reason'], 'snapshot recheck failed')
         self.send()
         self.assertEqual(self.boat.sends, [self.upload])
 
@@ -330,7 +353,7 @@ exports.SCAN_LIMIT = 100;
         for names, changes in [(['refused'], []), (['new'], ['Zml4dHVyZQ=='])]:
             with self.assertRaises(subprocess.CalledProcessError) as failure:
                 read(self.home, repo, names=names, changes=changes)
-            self.assertEqual(failure.exception.returncode, 3)
+            self.assertEqual(failure.exception.returncode, 4 if names == ['refused'] else 3)
         registry.chmod(0o666)
         with self.assertRaisesRegex(ValueError, 'untrusted'):
             read(self.home, repo)

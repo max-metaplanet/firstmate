@@ -21,10 +21,11 @@ const {readRecord, savedBases} = require(lib + '/backends');
 const {nameReason, contentReason, SCAN_LIMIT} = require(lib + '/screen');
 const {repo, listing, names, changes} = JSON.parse(fs.readFileSync(0, 'utf8'));
 const rows = readRecord({}).filter(row => row.repo === repo);
-if (names && (names.some(n => nameReason(n)) || changes.some(encoded => {
+if (names && names.some(n => nameReason(n))) process.exit(4);
+if (changes && changes.some(encoded => {
   const data = Buffer.from(encoded, 'base64').subarray(0, SCAN_LIMIT);
   return !data.subarray(0,8192).includes(0) && contentReason(data.toString('utf8'));
-}))) process.exit(3);
+})) process.exit(3);
 const valid = listing ? savedBases(JSON.stringify(listing), rows) : rows.filter(r => !r.retiredAt)
   .sort((a,b) => Date.parse(b.recordedAt) - Date.parse(a.recordedAt));
 process.stdout.write(JSON.stringify(valid.flatMap(b => {
@@ -141,6 +142,14 @@ class Delta:
             raise Unavailable('delta is no smaller')
         self.digest = hashlib.sha256(path.read_bytes()).hexdigest()
         self.selected = False
+        self.result = {}
+
+    def registry_stamp(self):
+        info = (self.home / '.local/state/heavy-run/bases.json').lstat()
+        return info.st_dev, info.st_ino, info.st_ctime_ns
+
+    def still_current(self, stamp):
+        return stamp == self.registry_stamp() and fresh(self.row, time.time())
 
     def select(self, boat):
         self.selected = False

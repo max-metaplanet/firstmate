@@ -420,6 +420,7 @@ class UploadSlot:
         self.beat = None
         self.stop = threading.Event()
         self.yielder = None
+        self.gave_way = False
 
     def refuse(self, what, cause=None):
         raise UploadGateError(f'upload gate {self.directory} {what}; refusing to upload without '
@@ -692,6 +693,7 @@ class UploadSlot:
             self.yielder = None
 
     def give_way(self, seconds):
+        self.gave_way = True
         # Runs on the timer thread while the main thread waits in admission; it
         # leaves os.environ alone because the main thread may be starting processes.
         self.stop.set()
@@ -733,15 +735,18 @@ class UploadSlot:
         self.drop_archive()
 
 
-def full_upload(reason):
+def full_upload(reason, result=None):
+    if result is not None:
+        result.update(upload_mode='full', upload_fallback_reason=reason)
     print(f'boat-offload: delta unavailable ({reason}); using full upload', file=sys.stderr, flush=True)
 
 
-def delta_home(root, prebuild, reuse_only):
-    if os.environ.get('FM_BOAT_DELTA') != '1':
+def delta_home(root, prebuild, reuse_only, priority, result):
+    mode = os.environ.get('FM_BOAT_DELTA')
+    if mode != '1' and not (mode == 'other' and priority == 'other'):
         return None
     if not prebuild or reuse_only:
-        full_upload('requires an ordinary fresh run')
+        full_upload('requires an ordinary fresh run', result)
         return None
     try:
         home = Path(pwd.getpwuid(os.getuid()).pw_dir)
@@ -750,32 +755,59 @@ def delta_home(root, prebuild, reuse_only):
             return home
     except (KeyError, OSError, subprocess.SubprocessError):
         pass
-    full_upload('not a core worktree')
+    full_upload('not a core worktree', result)
     return None
 
 
-def build_delta(home, root, archive, directory):
+def build_delta(home, root, archive, directory, result):
     import runpy
     module = {}
     try:
         module = runpy.run_path(str(Path(__file__).with_name('fm-boat-delta.py')))
-        return module['Delta'](home, root, git, archive, directory)
+        delta = module['Delta'](home, root, git, archive, directory)
+        delta.result = result
+        return delta
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, tarfile.TarError) as exc:
         if isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 3:
-            raise Failure('heavy-run refused a screened input', 2) from exc
-        full_upload(str(exc) if type(exc) is module.get('Unavailable') else 'cannot prepare screened snapshot')
+            reason = 'heavy-run refused archive content'
+        elif isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 4:
+            reason = 'archive has names heavy-run refuses'
+        else:
+            reason = str(exc) if type(exc) is module.get('Unavailable') else 'cannot prepare screened snapshot'
+        full_upload(reason, result)
         return None
 
 
-def select_delta(boat, delta):
+def check_snapshots(boats, delta):
+    checks = {}
+    if delta is not None:
+        for boat in boats:
+            try:
+                stamp = delta.registry_stamp()
+                if delta.select(boat):
+                    checks[boat] = (stamp, time.monotonic(), None)
+                else:
+                    checks[boat] = (None, None, 'snapshot absent, changed, expired or on another account')
+            except (Failure, OSError, ValueError, subprocess.SubprocessError, TypeError, KeyError):
+                checks[boat] = (None, None, 'snapshot recheck failed')
+        delta.selected = False
+    return checks
+
+
+def select_delta(boat, delta, checks):
     if delta is None:
         return []
-    try:
-        if delta.select(boat):
-            return ['--from', delta.row['name']]
-        full_upload('snapshot absent, changed, expired or on another account')
-    except (Failure, OSError, ValueError, subprocess.SubprocessError, TypeError, KeyError):
-        full_upload('snapshot recheck failed')
+    stamp, checked, reason = checks[boat]
+    if reason is None:
+        try:
+            if time.monotonic() - checked < 30 and delta.still_current(stamp):
+                delta.selected = True
+                delta.result.update(upload_mode='delta', delta_bytes=delta.size)
+                return ['--from', delta.row['name']]
+        except OSError:
+            pass
+        reason = 'snapshot check expired or registry changed'
+    full_upload(reason, delta.result)
     return []
 
 
@@ -787,7 +819,7 @@ def try_delta(boat, vm, delta, slot, push_timeout):
             slot.release()
         delta.restore(boat, vm, REMOTE_ROOT)
     except Failure:
-        full_upload('transfer or tree verification failed')
+        full_upload('transfer or tree verification failed', delta.result)
         delta.clean(boat, vm, REMOTE_ROOT, True)
         return False
     delta.clean(boat, vm, REMOTE_ROOT, False)
@@ -2528,15 +2560,8 @@ def history(root, head, depth, destination, key_files, uploaded, handled_links, 
     return exported / '.git'
 
 
-def delta_excluded(name):
-    leaf = PurePosixPath(name).name.lower()
-    return (leaf.endswith(('.p8', '.jks', '.keystore', '.ppk', '.kdbx', '.asc', '.gpg', '.tfstate',
-                           '.tfstate.backup')) or leaf in {'.git-credentials', '.pgpass', '.htpasswd', '.doppler.yaml'}
-            or re.fullmatch(r'id_(rsa|dsa|ecdsa|ed25519)(\.pub)?', leaf) is not None)
-
-
 def source(root, inputs, archive, key_files, history_depth=None, history_manifest=None, *,
-           tree=None, verify=False, strict=False):
+           tree=None, verify=False):
     head = git(root, 'rev-parse', 'HEAD').decode().strip()
     context = history_input(history_manifest, root, head) if history_manifest else None
     templates = REVIEWED_TEMPLATES.keys() | (context.templates if context else frozenset())
@@ -2556,8 +2581,6 @@ def source(root, inputs, archive, key_files, history_depth=None, history_manifes
     for entry in filter(None, entries):
         meta, name = entry.split(b'\t', 1)
         name = os.fsdecode(name)
-        if strict and delta_excluded(name):
-            continue
         mode, kind, oid = meta.split()
         if mode == b'120000' and kind == b'blob':
             relative(name)
@@ -2583,8 +2606,6 @@ def source(root, inputs, archive, key_files, history_depth=None, history_manifes
         names.append(name)
     for name in inputs:
         relative(name)
-        if strict and delta_excluded(name):
-            raise Failure('extra input is a credential/cache path: ' + name, 2)
         if (excluded(name) and name not in SOURCE_ALLOWLIST and name not in templates) or (root / name).resolve() in key_files:
             raise Failure('extra input is a credential/cache path: ' + name, 2)
         if not (root / name).exists():
@@ -3395,6 +3416,7 @@ def start_charge(boat, limits, require_ledger=False, require_price=False):
 
 def admit(boats, job, record, delta=None):
     state = boats[0].state
+    checks = check_snapshots(boats, delta)
     with lock(state / 'admission.lock'):
         if (state / 'STOP').exists():
             raise Failure('Boat stop marker present', 75)
@@ -3428,7 +3450,7 @@ def admit(boats, job, record, delta=None):
                                '--no-env', '--no-snapshots', '--name', job['name'], '--json']
                 if account.environment:
                     create_args.extend(['--environment', account.environment])
-                create_args.extend(select_delta(boat, delta))
+                create_args.extend(select_delta(boat, delta, checks))
                 created = boat.call(*create_args, timeout=180)
                 vm = created.get('sandbox', created)
                 vm_id = vm.get('id') or created.get('sandboxId')
@@ -3697,7 +3719,7 @@ def run(args, boats):
     result = {'kind': 'invalid', 'remote_exit': None, 'cleanup': 'not-created',
               'swap_gib': args.swap_gib, 'provider': 'boat',
               'requested_type': args.type, 'actual_size': args.type,
-              'upload_priority': args.upload_priority}
+              'upload_priority': args.upload_priority, 'upload_mode': 'full'}
     if secret:
         result.update(secret_file=True, secret_scope='/'.join(SECRET_SCOPE),
                       secret_path=str(Path(args.secret_file)))
@@ -3737,21 +3759,22 @@ def run(args, boats):
         slot.acquire(build=True, archive_only=prebuild)
         archive = upload / 'source.tar.gz'
         tree = hashlib.sha256() if prebuild else None
-        home = delta_home(root, prebuild, args.reuse_only)
-        strict = home is not None
+        home = delta_home(root, prebuild, args.reuse_only, args.upload_priority, result)
         head, digest, history_result = source(
-            root, args.input, archive, key_files, args.history_depth, args.history_input, tree=tree, strict=strict)
-        if strict:
+            root, args.input, archive, key_files, args.history_depth, args.history_input, tree=tree)
+        if home is not None:
             delta_dir = tempfile.TemporaryDirectory(dir=output, prefix='delta-')
-            delta = build_delta(home, root, archive, Path(delta_dir.name))
+            delta = build_delta(home, root, archive, Path(delta_dir.name), result)
         if prebuild:
             slot.acquire(prepared=True)
             current = hashlib.sha256()
-            current_head, _, _ = source(root, args.input, archive, key_files, tree=current, verify=True, strict=strict)
+            current_head, _, _ = source(root, args.input, archive, key_files, tree=current, verify=True)
             if current_head != head or current.digest() != tree.digest():
-                delta = None
+                if delta is not None:
+                    result['upload_fallback_reason'] = 'source changed while waiting'
+                    delta = None
                 print('boat-offload: source changed while waiting; rebuilding full upload', file=sys.stderr)
-                head, digest, history_result = source(root, args.input, archive, key_files, strict=strict)
+                head, digest, history_result = source(root, args.input, archive, key_files)
         result['upload_wait_before_sandbox_seconds'] = round(slot.waited, 1)
         archived = True
         if secret and (any(secret in arg for arg in sys.argv) or secret_in_source(upload / 'source.tar.gz', secret)):
@@ -3797,7 +3820,7 @@ def run(args, boats):
                     if args.boat_account or job['create_started'] or exc.code not in (69, 75):
                         raise
                     if delta is not None:
-                        full_upload('non-Boat provider')
+                        full_upload('non-Boat provider', result)
                     result['boat_unavailable'] = str(exc)
                     key_file = upstash_key_file()
                     if not key_file.exists():
@@ -3822,7 +3845,7 @@ def run(args, boats):
             try:
                 result['kind'] = 'unavailable'
                 if delta is not None and (reused or job.get('owner')):
-                    full_upload('lease or reuse')
+                    full_upload('lease or reuse', result)
                     delta = None
                 if not reused:
                     admit_available()
@@ -3969,6 +3992,7 @@ def run(args, boats):
             write_start(boats[0].state, dict(event='create-uncertain' if uncertain else 'no-start',
                                              run_id=start['id'], vm_id=(job or {}).get('vm_id')))
         result['upload_wait_seconds'] = round(slot.waited, 1)
+        result['upload_gave_way'] = slot.gave_way
         if args.boat_account and result['kind'] == 'unavailable':
             result['kind'] = 'refused'
         result['adapter_exit'] = code
