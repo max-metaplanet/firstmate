@@ -472,8 +472,8 @@
 # HEAVY_RUN_UPLOAD_GATE_DIR, else ~/.local/state/heavy-run/upload-gate in the
 # home of the account's passwd entry (inside Lima, the VM's own home, so the
 # VM has its own gate and limit). HEAVY_RUN_UPLOAD_SLOTS sets the limit,
-# default 3 here (heavy-run's own default is 2; the telos64 heavy-run wrapper
-# exports 3 so both count the same). Any value other than 1..999, including 0,
+# default 3 here, also inside Lima (heavy-run's own default is 2, so set
+# the same value for both). Any value other than 1..999, including 0,
 # means 3 here, although 0 turns heavy-run's own gate off. Reap, reserve, cleanup-task,
 # caller-origin and check-result never take a slot.
 # At most 6 archives may be built or waiting to upload at once in one gate.
