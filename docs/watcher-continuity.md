@@ -182,7 +182,13 @@ So that successor is the one deliberate detached launch in the continuity path:
 
 This is the shape `bin/fm-startup-network.sh` uses, and [`verification/supervision.md`](verification/supervision.md#detached-session-open-workers-survive-the-hook) verified that it survives the hook.
 
-The next Stop's foreground arm attaches to that live cycle.
+When `config/detached-home-watcher` is the single line `1`, that same detached launch is the home's parked watcher.
+The session starts it once, and a later session attaches to that live watcher instead of starting another.
+An idle end of the session process group does not stop it.
+The park's next cycle is the handling successor, so the hook does not launch a second detached arm.
+`bin/fm-watch-arm.sh --stop` stops the park and the watcher together.
+[docs/configuration.md](configuration.md#detached-home-watcher) owns the switch.
+With the file absent, the foreground arm and the handling successor above are unchanged, and the next Stop's foreground arm attaches to that live cycle.
 A successor that confirms no live watcher adds one line to the rewake banner and never withholds the wake.
 The next Stop then re-arms as before.
 

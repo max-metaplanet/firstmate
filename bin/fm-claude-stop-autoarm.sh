@@ -48,6 +48,24 @@
 #     records the failure durably without waking an idle primary; nothing here
 #     shortens a quiet park, because no-change heartbeats are absorbed without
 #     closing the arm.
+#     config/detached-home-watcher (docs/configuration.md) changes only this
+#     paragraph when its single line is 1: the parked watcher is started once
+#     per home in the handling successor's detached way, and this hook waits
+#     for that park's wake instead of parenting the watcher. A session
+#     process-group TERM then kills this hook and leaves the park. The file
+#     absent, or any other contents, keeps the in-process arm above. The
+#     supervision host's path is unchanged either way.
+#     The park writes state/.detached-home-watcher.pid as two lines, its pid
+#     and fm_pid_identity, after taking state/.detached-home-watcher.claim so
+#     two sessions cannot start two parks. --stop-detached signals that pid
+#     only when the identity still matches. While state/.lock is not a live
+#     harness, an actionable wake is posted once with `t3 thread send` into
+#     the confirmed thread in state/.t3-leader-handover.json, after
+#     `t3 thread show` proves that thread idle, and never with --wait. A
+#     running turn, a failed show or send, or a thread id that read cannot
+#     prove is left queued. One outcome line in
+#     state/.detached-home-watcher.delivery names which, and that wake id is
+#     not posted again. The queue itself is not drained.
 #   - Handling successor: Pi, omp, and OpenCode start the next arm before they
 #     deliver an actionable wake, so the fleet stays covered while the model
 #     handles it. After an actionable close, including an attached peer cycle
@@ -61,8 +79,11 @@
 #     docs/verification/supervision.md records the survival check). The hook
 #     waits for the successor's one status line, adds one banner line when no
 #     live watcher was confirmed, and never withholds the wake for it; the
-#     next Stop's foreground arm attaches to that live cycle. The supervision
-#     host owns its own successors, so its path is unchanged.
+#     next Stop's foreground arm attaches to that live cycle. When the detached
+#     home watcher is on and its park is alive, the park's next cycle is this
+#     successor: the hook waits for a new live watcher pid and does not launch
+#     a second detached arm. A dead park still uses the launch above. The
+#     supervision host owns its own successors, so its path is unchanged.
 #   - Supervision host: a home that runs it (by default on this Claude
 #     primary; docs/configuration.md "Supervision host" owns the gate and its
 #     opt-out) runs bin/fm-supervision-host.sh in the arm's place, bound
@@ -109,11 +130,15 @@
 # lock contention, it exits 0 and leaves continuity to the synchronous guard and
 # the model.
 #
-# The Stop hook passes no arguments, so any argument means a manual run: -h or
-# --help prints usage and an unknown argument is refused, both before anything
-# is sourced, read, or armed. A park started from a model's tool call would be
-# owned by that short-lived process and leave supervision down once it exits.
+# The Stop hook passes no arguments. -h or --help prints usage and an unknown
+# argument is refused, both before anything is sourced, read, or armed.
+# --detached-park and --stop-detached are internal: the hook launches the
+# first, and bin/fm-watch-arm.sh --stop launches the second. Neither is a
+# manual arm. A park started from a model's tool call would be owned by that
+# short-lived process and leave supervision down once it exits.
 set -u
+DETACHED_PARK=0
+STOP_DETACHED=0
 
 usage() {
   cat <<'EOF'
@@ -129,6 +154,8 @@ EOF
 if [ "$#" -gt 0 ]; then
   case "$1" in
     -h|--help) usage; exit 0 ;;
+    --detached-park) [ "$#" -eq 1 ] || { echo "error: --detached-park takes no arguments" >&2; exit 2; }; DETACHED_PARK=1 ;;
+    --stop-detached) [ "$#" -eq 1 ] || { echo "error: --stop-detached takes no arguments" >&2; exit 2; }; STOP_DETACHED=1 ;;
     *) echo "error: unknown argument: $1" >&2; usage >&2; exit 2 ;;
   esac
 fi
@@ -149,7 +176,9 @@ FM_HOME="${FM_HOME:-${FM_ROOT_OVERRIDE:-$FM_ROOT}}"
 STATE="${FM_STATE_OVERRIDE:-$FM_HOME/state}"
 # shellcheck source=bin/fm-secondmate-park-lib.sh
 . "$SCRIPT_DIR/fm-secondmate-park-lib.sh"
-if fm_secondmate_home_parked "$FM_HOME"; then exit 0; fi
+# --stop-detached must still reach a parked secondmate, or its watcher outlives
+# the home. Every other entry, including --detached-park, stays inert there.
+if [ "$STOP_DETACHED" -eq 0 ] && fm_secondmate_home_parked "$FM_HOME"; then exit 0; fi
 CONFIG="${FM_CONFIG_OVERRIDE:-$FM_HOME/config}"
 OWNER_LOCK="$STATE/.claude-autoarm.lock"
 FAILURE_NOTICE="$STATE/.claude-autoarm-failure-notified"
@@ -179,6 +208,486 @@ esac
 # poll cadence"). fm_poll_derived_grace (bin/fm-wake-lib.sh) is the single
 # owner of that max(300, poll+60) derivation.
 GRACE=${FM_GUARD_GRACE:-$(fm_poll_derived_grace)}
+
+# --- detached home watcher ----------------------------------------------------
+# The switch, the pid file, and gap delivery are owned here. docs/configuration.md
+# owns the file schema. bin/fm-watch-arm.sh --stop is the home shutdown path:
+# it calls --stop-detached before the watcher stop so the park cannot restart it.
+# The park polls with sleep rather than fm_poll_wait. That wait defers signals
+# for the hook's traps, and this loop has its own TERM trap.
+
+detached_home_watcher_enabled() {
+  local file=$CONFIG/detached-home-watcher line n=0
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  while IFS= read -r line || [ -n "$line" ]; do
+    n=$((n + 1))
+    if [ "$n" -eq 1 ]; then
+      [ "$line" = 1 ] || return 1
+    else
+      case "$line" in
+        *[![:space:]]*) return 1 ;;
+      esac
+    fi
+  done < "$file"
+  [ "$n" -ge 1 ]
+}
+
+detached_park_read() {
+  local file=$STATE/.detached-home-watcher.pid
+  DETACHED_PARK_PID=
+  DETACHED_PARK_IDENTITY=
+  [ -f "$file" ] && [ ! -L "$file" ] || return 1
+  {
+    IFS= read -r DETACHED_PARK_PID || return 1
+    IFS= read -r DETACHED_PARK_IDENTITY || return 1
+  } < "$file"
+  case "$DETACHED_PARK_PID" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ -n "$DETACHED_PARK_IDENTITY" ]
+}
+
+detached_park_process_alive() {
+  local current
+  detached_park_read || return 1
+  fm_pid_alive "$DETACHED_PARK_PID" || return 1
+  current=$(fm_pid_identity "$DETACHED_PARK_PID" 2>/dev/null) || return 1
+  [ "$current" = "$DETACHED_PARK_IDENTITY" ]
+}
+
+detached_park_still_self() {
+  detached_park_process_alive || return 1
+  [ "$DETACHED_PARK_PID" = "$$" ]
+}
+
+detached_stop_live_watcher() {
+  local lock_pid i
+  fm_read_file_to lock_pid "$STATE/.watch.lock/pid" || return 0
+  fm_watcher_lock_matches_pid "$STATE" "$SCRIPT_DIR/fm-watch.sh" "$lock_pid" "$FM_HOME" || return 0
+  kill -TERM "$lock_pid" 2>/dev/null || true
+  i=0
+  while [ "$i" -lt 50 ] && fm_pid_alive "$lock_pid"; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+}
+
+detached_park_clear_self_record() {
+  if [ -L "$STATE/.detached-home-watcher.pid" ]; then
+    rm -f "$STATE/.detached-home-watcher.pid"
+    return 0
+  fi
+  detached_park_read || { rm -f "$STATE/.detached-home-watcher.pid"; return 0; }
+  if [ "$DETACHED_PARK_PID" = "$$" ]; then
+    rm -f "$STATE/.detached-home-watcher.pid"
+  fi
+}
+
+detached_park_finish() {
+  if [ -n "${DETACHED_PARK_ARM_PID:-}" ] && fm_pid_alive "$DETACHED_PARK_ARM_PID"; then
+    kill -TERM "$DETACHED_PARK_ARM_PID" 2>/dev/null || true
+    wait "$DETACHED_PARK_ARM_PID" 2>/dev/null || true
+  fi
+  DETACHED_PARK_ARM_PID=
+  detached_stop_live_watcher
+  detached_park_clear_self_record
+}
+
+# shellcheck disable=SC2329 # Invoked indirectly by the park's signal trap.
+detached_park_on_signal() {
+  DETACHED_PARK_STOP=1
+  if [ -n "${DETACHED_PARK_ARM_PID:-}" ] && fm_pid_alive "$DETACHED_PARK_ARM_PID"; then
+    kill -TERM "$DETACHED_PARK_ARM_PID" 2>/dev/null || true
+  fi
+}
+
+detached_stop_recorded_park() {
+  local pid identity current i
+  if [ -L "$STATE/.detached-home-watcher.pid" ]; then
+    rm -f "$STATE/.detached-home-watcher.pid"
+    return 0
+  fi
+  if ! detached_park_read; then
+    rm -f "$STATE/.detached-home-watcher.pid"
+    return 0
+  fi
+  pid=$DETACHED_PARK_PID
+  identity=$DETACHED_PARK_IDENTITY
+  if ! fm_pid_alive "$pid"; then
+    rm -f "$STATE/.detached-home-watcher.pid"
+    return 0
+  fi
+  current=$(fm_pid_identity "$pid" 2>/dev/null || true)
+  if [ "$current" != "$identity" ]; then
+    rm -f "$STATE/.detached-home-watcher.pid"
+    return 0
+  fi
+  kill -TERM "$pid" 2>/dev/null || true
+  i=0
+  while [ "$i" -lt 50 ] && fm_pid_alive "$pid"; do
+    sleep 0.1
+    i=$((i + 1))
+  done
+  if fm_pid_alive "$pid"; then
+    current=$(fm_pid_identity "$pid" 2>/dev/null || true)
+    if [ "$current" = "$identity" ]; then
+      return 1
+    fi
+  fi
+  rm -f "$STATE/.detached-home-watcher.pid"
+  return 0
+}
+
+stand_down_detached_park() {
+  [ -e "$STATE/.detached-home-watcher.pid" ] || [ -L "$STATE/.detached-home-watcher.pid" ] || return 0
+  "$SCRIPT_DIR/fm-watch-arm.sh" --stop >/dev/null 2>&1 || true
+}
+
+detached_gap_record() {  # <id> <outcome>
+  printf 'id=%s outcome=%s\n' "$1" "$2" >> "$STATE/.detached-home-watcher.delivery"
+}
+
+detached_gap_mark_posted() {  # <id>
+  printf '%s\n' "$1" >> "$STATE/.detached-home-watcher.posted"
+}
+
+detached_gap_already_posted() {  # <id>
+  local line
+  [ -f "$STATE/.detached-home-watcher.posted" ] || return 1
+  while IFS= read -r line; do
+    [ "$line" = "$1" ] && return 0
+  done < "$STATE/.detached-home-watcher.posted"
+  return 1
+}
+
+detached_gap_claude_alive() {
+  local lock_pid
+  fm_read_file_to lock_pid "$STATE/.lock" || return 1
+  fm_harness_pid_alive "$lock_pid"
+}
+
+detached_gap_thread() {
+  local record=$STATE/.t3-leader-handover.json home
+  GAP_BINARY=
+  GAP_BASE=
+  GAP_THREAD=
+  [ -f "$record" ] && [ ! -L "$record" ] || return 1
+  command -v jq >/dev/null 2>&1 || return 1
+  home=$(cd "$FM_HOME" && pwd -P) || return 1
+  GAP_THREAD=$(jq -er --arg home "$home" '
+    select(.version == 1 and .phase == "confirmed" and .destination == "t3" and .home == $home
+      and (.threadId | type == "string" and length > 0)
+      and (.binary | type == "string" and length > 0)
+      and (.base | type == "string" and length > 0))
+    | .threadId' "$record" 2>/dev/null) || return 1
+  [ -n "$GAP_THREAD" ] && [ "$GAP_THREAD" != null ] || return 1
+  GAP_BINARY=$(jq -er '.binary' "$record" 2>/dev/null) || return 1
+  GAP_BASE=$(jq -er '.base' "$record" 2>/dev/null) || return 1
+  [ -x "$GAP_BINARY" ] && [ ! -L "$GAP_BINARY" ] && [ -d "$GAP_BASE" ] && [ ! -L "$GAP_BASE" ]
+}
+
+detached_gap_show_state() {  # <json>
+  printf '%s' "$1" | jq -er '
+    if (.thread.activeRunId | type) == "string" or (.thread.pendingRequestCount // 0) > 0 then "busy"
+    elif .thread.activeRunId == null and ((.thread.pendingRequestCount // 0) == 0)
+      and (.thread.status as $s | ["completed","idle","interrupted","failed","cancelled","rolled_back"] | index($s)) != null then "idle"
+    else "unknown" end' 2>/dev/null
+}
+
+detached_gap_deliver() {  # <id> <reason-file>
+  local id=$1 reason=$2 show state msg
+  if detached_gap_claude_alive; then
+    detached_gap_record "$id" claude-alive
+    return 0
+  fi
+  if detached_gap_already_posted "$id"; then
+    detached_gap_record "$id" already-posted
+    return 0
+  fi
+  if ! detached_gap_thread; then
+    detached_gap_record "$id" thread-unknown
+    detached_gap_mark_posted "$id"
+    return 0
+  fi
+  if ! show=$("$GAP_BINARY" thread show "$GAP_THREAD" --base-dir "$GAP_BASE" --json 2>/dev/null); then
+    detached_gap_record "$id" show-failed
+    detached_gap_mark_posted "$id"
+    return 0
+  fi
+  state=$(detached_gap_show_state "$show" || true)
+  case "$state" in
+    busy)
+      detached_gap_record "$id" turn-running
+      detached_gap_mark_posted "$id"
+      return 0
+      ;;
+    idle) ;;
+    *)
+      detached_gap_record "$id" show-failed
+      detached_gap_mark_posted "$id"
+      return 0
+      ;;
+  esac
+  msg=$(
+    printf '%s\n' 'firstmate watcher wake - one supervision event needs a handling turn now.'
+    cat "$reason"
+    printf '%s\n' 'Run bin/fm-wake-drain.sh first, handle the wake, then run its exact WAKE_ACK_REQUIRED --ack-through command.'
+  )
+  if ! printf '%s\n' "$msg" | "$GAP_BINARY" thread send "$GAP_THREAD" - --base-dir "$GAP_BASE" >/dev/null 2>&1; then
+    detached_gap_record "$id" send-failed
+    detached_gap_mark_posted "$id"
+    return 0
+  fi
+  detached_gap_record "$id" sent
+  detached_gap_mark_posted "$id"
+}
+
+detached_output_actionable() {  # <file>
+  grep -Eq '^(signal:|stale:|check:|heartbeat($|:))' "$1" 2>/dev/null
+}
+
+detached_publish_wake() {  # <arm-output>
+  local out=$1 reason_tmp hook_seq queue_seq id
+  reason_tmp=$(mktemp "$STATE/.detached-home-watcher.reason.XXXXXX") || return 1
+  grep -E '^(signal:|stale:|check:|heartbeat($|:))' "$out" 2>/dev/null | head -8 > "$reason_tmp" || true
+  mv -f "$reason_tmp" "$STATE/.detached-home-watcher.wake-reason"
+  hook_seq=0
+  fm_read_file_to hook_seq "$STATE/.detached-home-watcher.wake-seq" || hook_seq=0
+  case "$hook_seq" in ''|*[!0-9]*) hook_seq=0 ;; esac
+  hook_seq=$((hook_seq + 1))
+  printf '%s\n' "$hook_seq" > "$STATE/.detached-home-watcher.wake-seq"
+  queue_seq=
+  fm_read_file_to queue_seq "$STATE/.wake-queue.seq" || queue_seq=
+  case "$queue_seq" in
+    ''|*[!0-9]*) id=park-$hook_seq ;;
+    *) id=queue-$queue_seq ;;
+  esac
+  detached_gap_deliver "$id" "$STATE/.detached-home-watcher.wake-reason"
+}
+
+wait_detached_park_alive() {  # <seconds>
+  local seconds=$1 now deadline
+  fm_epoch_seconds_to now
+  deadline=$((now + seconds))
+  while :; do
+    detached_park_process_alive && return 0
+    fm_epoch_seconds_to now
+    [ "$now" -ge "$deadline" ] && return 1
+    sleep 0.2
+  done
+}
+
+ensure_detached_park() {
+  local claim starter launched now deadline monitor_was_on=0
+  if detached_park_process_alive; then
+    return 0
+  fi
+  if [ -e "$STATE/.detached-home-watcher.pid" ] || [ -L "$STATE/.detached-home-watcher.pid" ]; then
+    if ! detached_park_process_alive; then
+      rm -f "$STATE/.detached-home-watcher.pid"
+    fi
+  fi
+  claim=$STATE/.detached-home-watcher.claim
+  if [ -d "$claim" ] || [ -L "$claim" ]; then
+    starter=
+    fm_read_file_to starter "$claim/starter" || starter=
+    fm_epoch_seconds_to now
+    deadline=$((now + 5))
+    while :; do
+      detached_park_process_alive && return 0
+      if [ -n "$starter" ] && ! fm_pid_alive "$starter"; then
+        break
+      fi
+      fm_epoch_seconds_to now
+      [ "$now" -ge "$deadline" ] && return 1
+      sleep 0.2
+    done
+    detached_park_process_alive && return 0
+    rm -rf "$claim"
+  fi
+  if ! mkdir "$claim" 2>/dev/null; then
+    wait_detached_park_alive 5
+    return $?
+  fi
+  if detached_park_process_alive; then
+    rm -rf "$claim"
+    return 0
+  fi
+  printf '%s\n' "$$" > "$claim/starter"
+  case $- in *m*) monitor_was_on=1 ;; esac
+  set -m 2>/dev/null || true
+  if [ -L "$STATE/.detached-home-watcher.log" ]; then
+    rm -f "$STATE/.detached-home-watcher.log"
+  fi
+  nohup "$SCRIPT_DIR/fm-claude-stop-autoarm.sh" --detached-park >>"$STATE/.detached-home-watcher.log" 2>&1 </dev/null &
+  launched=$!
+  [ "$monitor_was_on" -eq 1 ] || set +m 2>/dev/null || true
+  printf '%s\n' "$launched" > "$claim/starter" 2>/dev/null || true
+  if wait_detached_park_alive 5; then
+    return 0
+  fi
+  kill -TERM "$launched" 2>/dev/null || true
+  rm -rf "$claim"
+  return 1
+}
+
+wait_detached_watcher() {  # <deadline-epoch>
+  local deadline=$1 now
+  while :; do
+    if [ -e "$STATE/.afk" ]; then
+      return 1
+    fi
+    if fm_watcher_healthy "$STATE" "$SCRIPT_DIR/fm-watch.sh" "$GRACE" "$FM_HOME"; then
+      return 0
+    fi
+    detached_park_process_alive || return 1
+    fm_epoch_seconds_to now
+    [ "$now" -ge "$deadline" ] && return 1
+    fm_poll_wait 0.2
+  done
+}
+
+run_detached_park_wait() {  # <output file, or empty>
+  local out=$1 budget now deadline snap cur
+  if ! ensure_detached_park; then
+    [ -z "$out" ] || printf 'watcher: FAILED - detached home watcher exited\n' > "$out"
+    return 1
+  fi
+  budget=$(fm_arm_confirm_budget "${FM_ARM_CONFIRM_TIMEOUT:-30}")
+  case "$budget" in ''|*[!0-9]*) budget=30 ;; esac
+  fm_epoch_seconds_to now
+  deadline=$((now + budget + 2))
+  DETACHED_WATCHER_PID=
+  if ! wait_detached_watcher "$deadline"; then
+    if [ -e "$STATE/.afk" ]; then
+      return 0
+    fi
+    [ -z "$out" ] || printf 'watcher: FAILED - detached home watcher exited\n' > "$out"
+    return 1
+  fi
+  DETACHED_WATCHER_PID=$FM_WATCHER_HEALTHY_PID
+  snap=0
+  fm_read_file_to snap "$STATE/.detached-home-watcher.wake-seq" || snap=0
+  case "$snap" in ''|*[!0-9]*) snap=0 ;; esac
+  while :; do
+    if [ -e "$STATE/.afk" ]; then
+      return 0
+    fi
+    if ! detached_park_process_alive; then
+      [ -z "$out" ] || printf 'watcher: FAILED - detached home watcher exited\n' > "$out"
+      return 1
+    fi
+    cur=0
+    fm_read_file_to cur "$STATE/.detached-home-watcher.wake-seq" || cur=0
+    case "$cur" in ''|*[!0-9]*) cur=0 ;; esac
+    if [ "$cur" != "$snap" ] && [ -s "$STATE/.detached-home-watcher.wake-reason" ]; then
+      if [ -n "$out" ]; then
+        cp "$STATE/.detached-home-watcher.wake-reason" "$out"
+      fi
+      return 0
+    fi
+    fm_poll_wait 0.2
+  done
+}
+
+wait_detached_park_successor() {
+  local budget now deadline pid
+  budget=$(fm_arm_confirm_budget "${FM_ARM_CONFIRM_TIMEOUT:-30}")
+  case "$budget" in ''|*[!0-9]*) budget=30 ;; esac
+  fm_epoch_seconds_to now
+  deadline=$((now + budget + 2))
+  while :; do
+    if fm_watcher_healthy "$STATE" "$SCRIPT_DIR/fm-watch.sh" "$GRACE" "$FM_HOME"; then
+      pid=$FM_WATCHER_HEALTHY_PID
+      if [ -n "$pid" ] && [ "$pid" != "${DETACHED_WATCHER_PID:-}" ]; then
+        return 0
+      fi
+    fi
+    detached_park_process_alive || break
+    fm_epoch_seconds_to now
+    [ "$now" -ge "$deadline" ] && break
+    fm_poll_wait 0.2
+  done
+  SUCCESSOR_FAILURE='The detached home watcher did not confirm the next cycle; this handling turn runs uncovered until the next turn end re-arms.'
+  return 1
+}
+
+detached_park_external_stop() {
+  [ "${DETACHED_PARK_STOP:-0}" -eq 1 ] && return 0
+  [ -e "$STATE/.afk" ] && return 0
+  detached_home_watcher_enabled || return 0
+  fm_supervision_host_enabled "$CONFIG" claude && return 0
+  fm_supervision_needed "$STATE" "$GRACE" || return 0
+  return 1
+}
+
+detached_park_main() {
+  local out closed predecessor='' identity tmp
+  DETACHED_PARK_STOP=0
+  DETACHED_PARK_ARM_PID=
+  trap detached_park_on_signal TERM INT HUP
+  fm_primary_scope_matches "$FM_ROOT" "$STATE" || exit 0
+  fm_secondmate_home_parked "$FM_HOME" && exit 0
+  detached_home_watcher_enabled || exit 0
+  fm_supervision_host_enabled "$CONFIG" claude && exit 0
+  identity=$(fm_pid_identity "$$") || exit 1
+  tmp=$(mktemp "$STATE/.detached-home-watcher.pid.XXXXXX") || exit 1
+  printf '%s\n%s\n' "$$" "$identity" > "$tmp" || { rm -f "$tmp"; exit 1; }
+  mv -f "$tmp" "$STATE/.detached-home-watcher.pid"
+  rm -rf "$STATE/.detached-home-watcher.claim"
+  while :; do
+    if detached_park_external_stop || ! detached_park_still_self; then
+      if detached_park_external_stop; then
+        detached_park_finish
+      fi
+      exit 0
+    fi
+    out=$(mktemp "$STATE/.detached-home-watcher.arm.XXXXXX") || { sleep 1; continue; }
+    if [ -n "$predecessor" ]; then
+      FM_WATCH_PREDECESSOR_ARM_PID=$predecessor FM_GUARD_GRACE="$GRACE" \
+        "$SCRIPT_DIR/fm-watch-arm.sh" >"$out" 2>&1 &
+    else
+      FM_GUARD_GRACE="$GRACE" \
+        "$SCRIPT_DIR/fm-watch-arm.sh" >"$out" 2>&1 &
+    fi
+    DETACHED_PARK_ARM_PID=$!
+    while fm_pid_alive "$DETACHED_PARK_ARM_PID"; do
+      if detached_park_external_stop || ! detached_park_still_self; then
+        if detached_park_external_stop; then
+          kill -TERM "$DETACHED_PARK_ARM_PID" 2>/dev/null || true
+          wait "$DETACHED_PARK_ARM_PID" 2>/dev/null || true
+          DETACHED_PARK_ARM_PID=
+          rm -f "$out"
+          detached_park_finish
+        else
+          rm -f "$out"
+        fi
+        exit 0
+      fi
+      sleep 0.2
+    done
+    closed=$DETACHED_PARK_ARM_PID
+    wait "$closed" 2>/dev/null || true
+    DETACHED_PARK_ARM_PID=
+    if detached_output_actionable "$out"; then
+      detached_publish_wake "$out" || true
+      predecessor=$closed
+      rm -f "$out"
+      continue
+    fi
+    rm -f "$out"
+    sleep 1
+  done
+}
+
+if [ "$STOP_DETACHED" -eq 1 ]; then
+  detached_stop_recorded_park
+  exit $?
+fi
+if [ "$DETACHED_PARK" -eq 1 ]; then
+  detached_park_main
+  exit $?
+fi
 
 # Consume the Stop payload once. The decisions below are state-based; the
 # payload is read so a slow writer can never wedge on a full pipe, and its host
@@ -232,13 +741,19 @@ if ! fm_session_lock_owned_by_self "$STATE"; then
 fi
 
 # --- AFK: the away daemon owns the watcher and triage; never rewake ----------
-[ -e "$STATE/.afk" ] && exit 0
+if [ -e "$STATE/.afk" ]; then
+  stand_down_detached_park
+  exit 0
+fi
 
 # --- need: whatever bin/fm-supervision-lib.sh counts as supervision need ------
 need_supervision() {
   fm_supervision_needed "$STATE" "$GRACE"
 }
-need_supervision || exit 0
+if ! need_supervision; then
+  stand_down_detached_park
+  exit 0
+fi
 
 # --- stale session-lock recovery ---------------------------------------------
 # Delegate the claim to fm-lock.sh so its live-owner refusal and write semantics
@@ -361,6 +876,15 @@ trap 'fm_poll_wait_signal handle_autoarm_signal INT' INT
 ARM_PID=
 CLOSED_ARM_PID=
 run_arm() {  # <output file, or empty for none>
+  # Switch on: do not parent an arm. A follower arm would die with the session
+  # and could swallow the wake, and an in-process owner would put the watcher
+  # back in the session process group.
+  if [ "$HOST_MODE" -eq 0 ] && detached_home_watcher_enabled; then
+    ARM_PID=
+    CLOSED_ARM_PID=
+    run_detached_park_wait "$1" || true
+    return
+  fi
   if [ -n "$1" ]; then
     FM_GUARD_GRACE="$GRACE" "$SCRIPT_DIR/fm-watch-arm.sh" >"$1" 2>&1 &
   else
@@ -436,6 +960,11 @@ if fm_supervision_host_enabled "$CONFIG" claude; then
   HOST_MODE=1
   ACTIONABLE_RE='^(signal:|stale:|check:|heartbeat($|:)|supervision-host:)'
 fi
+# A leftover park must not keep running once this home is back on the
+# in-process arm or the supervision host. Absent pid file is a no-op.
+if [ "$HOST_MODE" -eq 1 ] || ! detached_home_watcher_enabled; then
+  stand_down_detached_park
+fi
 attempt=0
 while [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ]; do
   # A superseded owner must not start or attach another watcher or mutate any
@@ -459,6 +988,7 @@ while [ "$attempt" -lt "$AUTOARM_ATTEMPTS" ]; do
   # AFK may have appeared mid-cycle: the daemon owns triage now, so suppress
   # every subsequent classification and handoff.
   if [ -e "$STATE/.afk" ]; then
+    stand_down_detached_park
     autoarm_record afk
     [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
     exit 0
@@ -505,6 +1035,7 @@ done
 # The need may have vanished mid-cycle (fleet torn down, X opted out): nothing
 # left to supervise, so close quietly instead of waking the model.
 if ! need_supervision; then
+  stand_down_detached_park
   autoarm_record clean
   [ -z "$OUT" ] || rm -f "$OUT" 2>/dev/null || true
   exit 0
@@ -548,7 +1079,11 @@ if [ "$ACTIONABLE" -eq 1 ]; then
   fi
   # The host owns its own successors and stops its cycle before handing back.
   if [ "$HOST_MODE" -eq 0 ]; then
-    start_handling_successor "$CLOSED_ARM_PID" || true
+    if detached_home_watcher_enabled && detached_park_process_alive; then
+      wait_detached_park_successor || true
+    else
+      start_handling_successor "$CLOSED_ARM_PID" || true
+    fi
   fi
   {
     printf 'firstmate watcher wake - one supervision event needs a handling turn now.\n'
