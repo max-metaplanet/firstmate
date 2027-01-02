@@ -345,8 +345,8 @@ def upload_gate_dir():
 
 
 def upload_slots():
-    value = os.environ.get('HEAVY_RUN_UPLOAD_SLOTS', '3')
-    return int(value) if re.fullmatch(r'[1-9][0-9]{0,2}', value) else 3
+    value = os.environ.get('HEAVY_RUN_UPLOAD_SLOTS', '4')
+    return int(value) if re.fullmatch(r'[1-9][0-9]{0,2}', value) else 4
 
 
 def process_alive(pid):
