@@ -454,10 +454,12 @@
 # exits 70 with kind=invalid and is not a reason to fall back to a local run.
 # Local fallback is safe ONLY when result.json kind is unavailable; remote
 # commands can also exit 69/75.
-# Upload slots: building source.tar.gz and each upload attempt hold one slot
-# of the upload gate heavy-run uses (mp-ai tools/heavy-run/lib/gate.js), so
-# direct runs and heavy-run jobs together never exceed the limit. A run waits
-# for its slot before it builds the archive, so before any sandbox exists, its
+# Upload slots: direct runs share heavy-run's gate (mp-ai tools/heavy-run/lib/gate.js).
+# Ordinary runs reserve archive space, build outside the transfer line, then
+# take a slot with the original priority and timestamp. They hash the screened
+# tar stream again and rebuild on a changed tree or HEAD before admission.
+# FM_BOAT_EARLY_SLOT=1, --secret-file and history options take the slot before
+# building instead. Both paths wait before any sandbox exists, its
 # TTL starts or Boat time is spent; that wait has no deadline of its own (the
 # caller's timeout or a signal ends it) and prints "waiting for an upload slot
 # before starting the sandbox", then "took an upload slot before starting the
@@ -485,7 +487,7 @@
 # in the order builds before it, and it rejoins under the same ticket name.
 # Nobody waits on this cap while holding a slot. Live fixes never wait for it.
 # Each archive is an "archive-PID-RANDOM" marker in the gate folder, written
-# when the run takes its first slot and removed once its upload slot is taken
+# before building and removed once the run is ready to transfer
 # or its run ends.
 # --upload-priority (or FM_BOAT_UPLOAD_PRIORITY) orders the line: live-fix,
 # then push, then preflight, then other. Unset, a command naming

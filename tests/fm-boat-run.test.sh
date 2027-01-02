@@ -101,6 +101,7 @@ def case(name, settings=None, clean_history=False):
     env = dict(os.environ, HOME=str(user), FM_HOME=str(p / 'home'),
                FM_BOAT_BIN=str(wrapper), DEV_SECRET='host-only',
                NODE_OPTIONS='--require=/should/not/travel.js')
+    env.pop('FM_BOAT_EARLY_SLOT', None)
     env.pop('FM_BOAT_REUSE_ONLY', None)
     env.pop('FM_BOAT_UPLOAD_PRIORITY', None)
     # Older retention cases test the seven-day sweep of a kept archive; the shed cases turn this off.
@@ -464,6 +465,7 @@ def upload_slot_cases():
         os.kill(int(fake.split('-')[1]), signal.SIGKILL)
         (marks / fake).unlink()
         assert finished(b) == 0, (p_b / 'stderr.log').read_text()
+        assert 'rebuilding full upload' not in (p_b / 'stderr.log').read_text()
         assert tickets(gate) == []
         print('ok - upload gate: a SIGKILLed holder frees its slot for the next run')
 
@@ -538,6 +540,10 @@ def upload_slot_cases():
         time.sleep(2)
         report = (p / 'stderr.log').read_text()
         assert child.poll() is None and provider_calls(state) == [], provider_calls(state)
+        assert len(archives(gate)) == 1 and held(gate) == 1
+        with tarfile.open(p / 'output/upload/source.tar.gz') as packed:
+            assert packed.extractfile('tracked.txt').read() == b'working edit\n'
+        (p / 'work/tracked.txt').write_text('changed in queue\n')
         assert 'place 1 in line; 1/1 slots held: ' + f'pid {blocker.pid} (blocker, other)' in report, report
         blocker.kill()
         blocker.wait()
@@ -551,6 +557,10 @@ def upload_slot_cases():
         log = (p / 'stderr.log').read_text()
         assert re.search(r'took an upload slot before starting the sandbox after waiting [0-9]+ s', log), log
         assert 'waiting for an upload slot (other)' not in log and 'gave up' not in log, log
+        assert log.count('source changed while waiting; rebuilding full upload') == 1
+        with tarfile.open(state / 'pushed.tar.gz') as packed:
+            assert packed.extractfile('tracked.txt').read() == b'changed in queue\n'
+            assert '.env' not in packed.getnames() and 'deleted.txt' not in packed.getnames()
         evidence = result(p)
         assert evidence['kind'] == 'completed' and creates(state) == 1, evidence
         assert 2 <= evidence['upload_wait_before_sandbox_seconds'] <= evidence['upload_wait_seconds'], evidence
@@ -600,11 +610,13 @@ def upload_slot_cases():
 
         # At the archive cap a push run still builds before other runs that queued first.
         world, gate, marks, gate_env = gate_world('cap-order', 1)
+        gate_env['FM_BOAT_EARLY_SLOT'] = '1'
         owner = built(gate, 5)
         blocker, start = sleeper()
         ticket(gate, blocker.pid, start, 'blocker', '2')
         p_first, first = direct(world, 'other-1', gate_env)
         until(lambda: len(tickets(gate)) == 2, what='first other run in line')
+        assert not (p_first / 'output/upload/source.tar.gz').exists()
         p_second, second = direct(world, 'other-2', gate_env)
         until(lambda: b'5 archives waiting to upload and 1 earlier runs waiting to build' in
               (p_second / 'stderr.log').read_bytes(), what='second other run held at the cap')

@@ -8,6 +8,7 @@ import base64
 import contextlib
 import datetime
 import fcntl
+import gzip
 import hashlib
 import io
 import json
@@ -599,7 +600,7 @@ class UploadSlot:
     def held_text(self):
         return f'{os.getpid()} {int(time.time() * 1000)} {self.start} {self.label} held'
 
-    def acquire(self, deadline=None, build=False):
+    def acquire(self, deadline=None, build=False, archive_only=False, prepared=False):
         """Take a slot; build is the wait before the archive is built and any sandbox starts."""
         self.keep()
         if self.held:
@@ -614,7 +615,7 @@ class UploadSlot:
             print('boat-offload: using the upload slot held by parent pid ' +
                   Path(os.environ[UPLOAD_MARKER]).name.split('-')[2], file=sys.stderr, flush=True)
             return
-        stage = ' before starting the sandbox' if build else ''
+        stage = ' before starting the sandbox' if build or prepared else ''
         began, queued = time.monotonic(), []
 
         def step():
@@ -635,6 +636,10 @@ class UploadSlot:
                     return (f'{archives} archives waiting to upload' +
                             (f' and {ahead} earlier runs waiting to build' if ahead else '') +
                             '; waiting before building')
+            if archive_only:
+                self.write(f'{os.getpid()} {self.start} {self.label} archive', self.archive)
+                self.capped.unlink(missing_ok=True)
+                return True
             if not self.path.exists():
                 self.write(self.waiting_text())
             holders = [ticket for ticket in live if ticket.held]
@@ -658,6 +663,8 @@ class UploadSlot:
                     ''.join((': ' if i == 0 else ', ') + ticket.describe()
                             for i, ticket in enumerate(holders)))
         self.gated(step)
+        if archive_only:
+            return
         if queued:
             print(f'boat-offload: took an upload slot{stage} after waiting '
                   f'{time.monotonic() - began:.0f} s', file=sys.stderr, flush=True)
@@ -2453,7 +2460,7 @@ def history(root, head, depth, destination, key_files, uploaded, handled_links, 
     return exported / '.git'
 
 
-def source(root, inputs, archive, key_files, history_depth=None, history_manifest=None):
+def source(root, inputs, archive, key_files, history_depth=None, history_manifest=None, *, tree=None, verify=False):
     head = git(root, 'rev-parse', 'HEAD').decode().strip()
     context = history_input(history_manifest, root, head) if history_manifest else None
     templates = REVIEWED_TEMPLATES.keys() | (context.templates if context else frozenset())
@@ -2507,11 +2514,12 @@ def source(root, inputs, archive, key_files, history_depth=None, history_manifes
                      git(root, 'rev-parse', '--show-object-format').decode().strip())
     try:
         history_result = archive_source(
-            root, names, links, archive, history_depth, key_files, head, object_format, handled_links, context)
+            root, names, links, archive, history_depth, key_files, head, object_format, handled_links, context,
+            tree, verify)
     except BaseException:
         archive.unlink(missing_ok=True)
         raise
-    return head, hashlib.sha256(archive.read_bytes()).hexdigest(), history_result
+    return head, None if verify else hashlib.sha256(archive.read_bytes()).hexdigest(), history_result
 
 
 class _Hashing:
@@ -2525,7 +2533,25 @@ class _Hashing:
         return chunk
 
 
-def archive_source(root, names, links, archive, history_depth, key_files, head, object_format, handled_links, context):
+class TreeWriter:
+    def __init__(self, digest, destination):
+        self.digest = digest
+        self.destination = destination
+        self.position = 0
+
+    def write(self, data):
+        self.digest.update(data)
+        self.position += len(data)
+        if self.destination is not None:
+            self.destination.write(data)
+        return len(data)
+
+    def tell(self):
+        return self.position
+
+
+def archive_source(root, names, links, archive, history_depth, key_files, head, object_format, handled_links,
+                   context, tree, verify):
     uploaded = set()
     refused = []
     history_result = {'history': 'synthetic'}
@@ -2536,7 +2562,12 @@ def archive_source(root, names, links, archive, history_depth, key_files, head, 
                                                refs=context.refs, objects=context.objects,
                                                templates=sorted(templates), depth=context.depth)
     with contextlib.ExitStack() as stack:
-        output = stack.enter_context(tarfile.open(archive, 'w:gz', dereference=True))
+        if tree is None:
+            output = stack.enter_context(tarfile.open(archive, 'w:gz', dereference=True))
+        else:
+            compressed = None if verify else stack.enter_context(gzip.open(archive, 'wb', compresslevel=9))
+            output = stack.enter_context(tarfile.open(mode='w', fileobj=TreeWriter(tree, compressed),
+                                                      dereference=True))
         for name in sorted(set(names)):
             relative(name)
             path = root / name
@@ -3619,10 +3650,21 @@ def run(args, boats):
         upload.mkdir()
         claim = claim_upload(boat.state, upload)
         key_files = {upstash_key_file(), *(b.account.key_file for b in boats)}
-        slot.acquire(build=True)
-        result['upload_wait_before_sandbox_seconds'] = round(slot.waited, 1)
+        prebuild = (not secret and args.history_depth is None and not args.history_input
+                    and os.environ.get('FM_BOAT_EARLY_SLOT') != '1' and not slot.parent_holds())
+        slot.acquire(build=True, archive_only=prebuild)
+        archive = upload / 'source.tar.gz'
+        tree = hashlib.sha256() if prebuild else None
         head, digest, history_result = source(
-            root, args.input, upload / 'source.tar.gz', key_files, args.history_depth, args.history_input)
+            root, args.input, archive, key_files, args.history_depth, args.history_input, tree=tree)
+        if prebuild:
+            slot.acquire(prepared=True)
+            current = hashlib.sha256()
+            current_head, _, _ = source(root, args.input, archive, key_files, tree=current, verify=True)
+            if current_head != head or current.digest() != tree.digest():
+                print('boat-offload: source changed while waiting; rebuilding full upload', file=sys.stderr)
+                head, digest, history_result = source(root, args.input, archive, key_files)
+        result['upload_wait_before_sandbox_seconds'] = round(slot.waited, 1)
         archived = True
         if secret and (any(secret in arg for arg in sys.argv) or secret_in_source(upload / 'source.tar.gz', secret)):
             result['upload_archive'] = drop_secret_archive(output, claim)
