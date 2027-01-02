@@ -90,7 +90,7 @@
 # the recorded path is never executed. It prints "watcher: stopped pid=<N>" or
 # "watcher: none running" and exits 0, or exits 1 when the watcher outlived
 # the stop.
-# When state/.detached-home-watcher.pid is present, --stop first runs
+# --stop first runs
 # bin/fm-claude-stop-autoarm.sh --stop-detached so that park cannot restart
 # the watcher, then stops the watcher the same way. That script's header owns
 # the pid file.
@@ -361,7 +361,7 @@ clear_stale_recorded_watcher_lock() {
   lock_home=$(cat "$WATCH_LOCK/fm-home" 2>/dev/null || true)
   lock_path=$(cat "$WATCH_LOCK/watcher-path" 2>/dev/null || true)
   lock_identity=$(cat "$WATCH_LOCK/pid-identity" 2>/dev/null || true)
-  [ "$lock_home" = "$FM_HOME" ] || return 0
+  fm_watcher_home_matches "$lock_home" "$FM_HOME" || return 0
   [ "$lock_path" = "$WATCH" ] || return 0
   [ -n "$lock_identity" ] || return 0
   fm_recovery_transition "$STATE/.watcher-down" clear-stale-lock "$WATCH_LOCK" downtime
@@ -630,9 +630,7 @@ if [ "$mode" = restart ]; then
 fi
 
 if [ "$mode" = stop ]; then
-  if [ -e "$STATE/.detached-home-watcher.pid" ] || [ -L "$STATE/.detached-home-watcher.pid" ]; then
-    "$SCRIPT_DIR/fm-claude-stop-autoarm.sh" --stop-detached || exit 1
-  fi
+  "$SCRIPT_DIR/fm-claude-stop-autoarm.sh" --stop-detached || exit 1
   stop_home_watcher || exit 1
   if [ -n "$STOPPED_PID" ] && fm_pid_alive "$STOPPED_PID"; then
     echo "watcher: FAILED - pid=$STOPPED_PID did not stop"

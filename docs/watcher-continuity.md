@@ -184,7 +184,8 @@ This is the shape `bin/fm-startup-network.sh` uses, and [`verification/supervisi
 
 When `config/detached-home-watcher` is the single line `1`, that same detached launch is the home's parked watcher.
 The session starts it once, and a later session attaches to that live watcher instead of starting another.
-An idle end of the session process group does not stop it.
+Ending the session scope kills a park that is still inside that scope.
+The per-home systemd user unit is what survives that end.
 The park's next cycle is the handling successor, so the hook does not launch a second detached arm.
 `bin/fm-watch-arm.sh --stop` stops the park and the watcher together.
 [docs/configuration.md](configuration.md#detached-home-watcher) owns the switch.
