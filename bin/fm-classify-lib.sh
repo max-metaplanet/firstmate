@@ -166,12 +166,20 @@ FM_CLASSIFY_EVENT_WINDOW_LINES=200
 # always reads the whole file, since a bounded window cannot bound two events.
 # This is an event read; status_current_line below reconciles open decisions.
 last_status_line() {  # <status-file> [<previous-event-var>]
-  local f=$1 scan=''
+  local f=$1 scan='' lines=0 line
   [ -f "$f" ] && [ -r "$f" ] || return 0
   if [ "$#" -gt 1 ]; then
     scan=$(_fm_status_event_scan < "$f") || :
-  elif ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | _fm_status_event_scan); then
-    scan=$(_fm_status_event_scan < "$f") || :
+  else
+    while IFS= read -r line || [ -n "$line" ]; do
+      lines=$((lines + 1))
+      [ "$lines" -le "$FM_CLASSIFY_EVENT_WINDOW_LINES" ] || break
+    done < "$f"
+    if [ "$lines" -le "$FM_CLASSIFY_EVENT_WINDOW_LINES" ]; then
+      scan=$(_fm_status_event_scan < "$f") || :
+    elif ! scan=$(tail -n "$FM_CLASSIFY_EVENT_WINDOW_LINES" "$f" 2>/dev/null | _fm_status_event_scan); then
+      scan=$(_fm_status_event_scan < "$f") || :
+    fi
   fi
   [ "$#" -lt 2 ] || printf -v "$2" '%s' "${scan%%$'\n'*}"
   printf '%s\n' "${scan##*$'\n'}"

@@ -875,7 +875,30 @@ fm_busy_cursor_turn_state() {  # <transcript>
 # Consumes the tail on stdin; 0 when Grok's verified busy signature matches.
 # FM_BUSY_REGEX still globally overrides the signature, mirroring the
 # historical operator escape hatch.
+fm_busy_grok_tail_lines() {  # -> the last 12 non-blank lines, from FM_BUSY_TAIL
+  local line count=0
+  local -a kept=()
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in *[![:space:]]*) ;; *) continue ;; esac
+    kept+=("$line")
+    count=$((count + 1))
+    [ "$count" -le 12 ] || kept=( "${kept[@]:1}" )
+  done <<< "$FM_BUSY_TAIL"
+  printf '%s\n' "${kept[@]}"
+}
+
 fm_busy_grok_tail_busy() {
+  # A capture this short holds at most the last 12 non-blank lines, so the
+  # reduction and the match stay in this shell. A longer capture keeps the
+  # pipeline, which finds those lines wherever they sit.
+  if [ -n "${FM_BUSY_TAIL:-}" ] && [ "${#FM_BUSY_TAIL}" -le 240 ]; then
+    local kept matched=1 restore_case=0
+    kept=$(fm_busy_grok_tail_lines)
+    shopt -q nocasematch || { shopt -s nocasematch; restore_case=1; }
+    [[ "$kept" =~ ${FM_BUSY_REGEX:-${FM_DELIVERY_GROK_BUSY_REGEX_DEFAULT:-Ctrl\+c:cancel}} ]] && matched=0
+    [ "$restore_case" -eq 0 ] || shopt -u nocasematch
+    return "$matched"
+  fi
   grep -v '^[[:space:]]*$' | tail -12 \
     | grep -qiE "${FM_BUSY_REGEX:-${FM_DELIVERY_GROK_BUSY_REGEX_DEFAULT:-Ctrl\\+c:cancel}}"
 }
@@ -1131,7 +1154,7 @@ fm_busy_classify() {  # <backend> <target> <harness> <id> <state-dir> [tail40]
           return 0
         fi
       fi
-      if printf '%s' "$tail40" | fm_busy_grok_tail_busy; then
+      if FM_BUSY_TAIL=$tail40 fm_busy_grok_tail_busy; then
         printf 'busy grok-regex'
       else
         printf 'idle grok-regex'

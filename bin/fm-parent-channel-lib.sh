@@ -82,16 +82,21 @@ _fm_parent_channel_id_valid() {  # <id>
 }
 
 # The secondmate identity of <home>, printed, or non-zero for a main home (1)
-# or an unusable identity marker (2).
+# or an unusable identity marker (2). A NUL in the marker is unusable. The
+# builtin read stops at the first one, so its byte length is shorter than the
+# file's whenever one is present; that is the refusal `wc` and `tr` made.
 fm_parent_channel_home_id() {  # <home>
-  local home=$1 marker id
+  local home=$1 marker id raw='' byte
   marker="$home/.fm-secondmate-home"
   if [ ! -e "$marker" ] && [ ! -L "$marker" ]; then
     return 1
   fi
   [ -f "$marker" ] && [ ! -L "$marker" ] || return 2
-  [ "$(wc -c < "$marker")" -eq "$(LC_ALL=C tr -d '\0' < "$marker" | wc -c)" ] || return 2
-  id=$(cat "$marker" 2>/dev/null) || return 2
+  IFS= read -r -d '' id < "$marker" || true
+  while IFS= read -r -d '' -n 1 byte || [ -n "$byte" ]; do
+    raw=$raw$byte
+  done < "$marker"
+  [ "${#raw}" -eq "${#id}" ] || return 2
   _fm_parent_channel_id_valid "$id" || return 2
   printf '%s\n' "$id"
 }

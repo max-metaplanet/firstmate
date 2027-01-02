@@ -513,19 +513,40 @@ report_child_ledger_locked() { # <id> <meta>
   return 1
 }
 
+# The verb the shared latest-event reader would return for a short status log,
+# read with builtins. Empty when the file is missing, unreadable, a symlink, or
+# longer than the event window: a long log's last event can sit behind trailing
+# prose, and only the shared reader is allowed to find it. A recognized verb is
+# enough to decide that a ledger pass owes nothing; anything else, including a
+# verb this reader could not see, is left for the locked path.
+ledger_quick_verb() {  # <status>
+  local status=$1 line verb='' lines=0
+  [ -f "$status" ] && [ ! -L "$status" ] && [ -r "$status" ] && [ -s "$status" ] || return 0
+  while IFS= read -r line || [ -n "$line" ]; do
+    lines=$((lines + 1))
+    [ "$lines" -le "$FM_CLASSIFY_EVENT_WINDOW_LINES" ] || { printf '%s' ''; return 0; }
+    case "$line" in *:*) status_line_verb "$line" verb ;; esac
+  done < "$status"
+  printf '%s' "$verb"
+}
+
 # Every direct child's ledger, under its meta lock. File reads, plus a local
 # git reachability check for a ship done: with no delivery record yet, so it
 # runs on every poll in a secondmate home; a delivery failure is already queued as a
-# notice and never fails the scan.
+# notice and never fails the scan. A child whose latest event is not done or
+# failed owes nothing, and saying so takes a builtin read: the lock, and the
+# program starts it takes to claim one, are paid only for a child that might.
 ledger_pass() {
-  local meta id lock kind
+  local meta id lock kind verb
   for meta in "$STATE"/*.meta; do
     [ -f "$meta" ] || continue
-    fm_basename_to id "$meta"
+    id=${meta##*/}
     id=${id%.meta}
     valid_id "$id" || continue
     meta_field_to kind "$meta" kind
     [ "$kind" != secondmate ] || continue
+    verb=$(ledger_quick_verb "$STATE/$id.status")
+    case "$verb" in done|failed) ;; *) continue ;; esac
     lock=$(fm_meta_lock_path "$meta") || continue
     fm_lock_try_acquire "$lock" || continue
     meta_field_to kind "$meta" kind
