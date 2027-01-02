@@ -454,10 +454,28 @@
 # exits 70 with kind=invalid and is not a reason to fall back to a local run.
 # Local fallback is safe ONLY when result.json kind is unavailable; remote
 # commands can also exit 69/75.
-# Upload slots: building source.tar.gz and each upload attempt hold one slot
-# of the upload gate heavy-run uses (mp-ai tools/heavy-run/lib/gate.js), so
-# direct runs and heavy-run jobs together never exceed the limit. A run waits
-# for its slot before it builds the archive, so before any sandbox exists, its
+# FM_BOAT_DELTA=1 opts ordinary fresh core runs into heavy-run snapshot
+# transfers. FM_BOAT_DELTA=other limits this to priority other. When unset,
+# the runner reads one line from FM_HOME/config/boat-delta (1 or other).
+# Remove that file to disable the home default. An explicit variable always
+# wins, including empty or 0 for off. Missing, unreadable or invalid settings
+# leave delta off. result.json records delta_setting (1, other or 0) and
+# delta_setting_source (environment, file or default). The selected Boat
+# account must still list the same ready snapshot under 48 hours old at
+# creation. A delta is a compressed copy of the screened tar with matching
+# Git blobs omitted. The adapter checks the restored tar SHA-256 and every
+# extracted entry before removing the base and dependency caches. On a miss
+# it reports why and uses the full upload under the same gate. Unsafe cleanup
+# or insufficient TTL stops the run. upload_bytes and source_sha256 describe
+# the full local archive as before. result.json records upload_mode (full or
+# delta), upload_gave_way, delta_bytes when selected and upload_fallback_reason
+# on fallback. A heavy-run screen refusal leaves the full archive untouched.
+# Upload slots: direct runs share heavy-run's gate (mp-ai tools/heavy-run/lib/gate.js).
+# Ordinary runs reserve archive space, build outside the transfer line, then
+# take a slot with the original priority and timestamp. They hash the screened
+# tar stream again and rebuild on a changed tree or HEAD before admission.
+# FM_BOAT_EARLY_SLOT=1, --secret-file and history options take the slot before
+# building instead. Both paths wait before any sandbox exists, its
 # TTL starts or Boat time is spent; that wait has no deadline of its own (the
 # caller's timeout or a signal ends it) and prints "waiting for an upload slot
 # before starting the sandbox", then "took an upload slot before starting the
@@ -485,7 +503,7 @@
 # in the order builds before it, and it rejoins under the same ticket name.
 # Nobody waits on this cap while holding a slot. Live fixes never wait for it.
 # Each archive is an "archive-PID-RANDOM" marker in the gate folder, written
-# when the run takes its first slot and removed once its upload slot is taken
+# before building and removed once the run is ready to transfer
 # or its run ends.
 # --upload-priority (or FM_BOAT_UPLOAD_PRIORITY) orders the line: live-fix,
 # then push, then preflight, then other. Unset, a command naming

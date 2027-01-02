@@ -1469,6 +1469,12 @@ The adapter help owns the UTC-day cap, the recorded spend, and the `paid daily c
 That help also owns per-run `--type` machine selection and its `FM_BOAT_TYPE` forwarding through the Test wrapper; the default remains `default`.
 Its `--boat-account` option selects one existing Boat account and refuses account, Upstash, and local fallback; the adapter help owns selection and refusal mechanics.
 Without `config/boat-keys`, Boat retains the single trial account and its existing caps.
+
+To enable smaller snapshot uploads for eligible fresh core runs, write one line containing `other` to `$FM_HOME/config/boat-delta` for priority `other` only, or `1` for every priority.
+Remove the file to turn the home setting off. Missing, unreadable, empty, multiline or unrecognized settings leave it off.
+A set `FM_BOAT_DELTA` always overrides the file. Use `FM_BOAT_DELTA=0` or an empty value to disable it for one run, and unset the variable to use the file again.
+In `result.json`, `delta_setting` is the effective value (`0`, `other` or `1`). `delta_setting_source` is `environment`, `file` or `default` (no readable regular file). Check `upload_mode` and `upload_fallback_reason` for what happened.
+
 The optional local `config/boat-start-gate` names a command every run asks before it starts, which may refuse a start or make it wait; without it, runs behave as before. The adapter help owns the protocol, the urgent `FM_BOAT_URGENT` exception, and the start log the command can read.
 A trusted launcher outside Firstmate that starts its own Boat VMs reserves each start against the same per-account daily ledger and cap through [`bin/fm-boat-reserve.sh`](../bin/fm-boat-reserve.sh), whose header owns the account selection, JSON output, refusals, audit log, and the `state/boat-offload/STOP` marker that halts both paths.
 The help also owns the screened source-file exceptions, the synthetic Git repository a run without selected history receives, strict screened shallow-history transfer, and pinned `--history-input` manifests for complete safe Git snapshots and reviewed or explicitly selected screened env templates.
