@@ -650,8 +650,9 @@ test_relative_home_systemd_launch() {
     if grep -Eq 'auto-arm FAILED|did not confirm|watcher: FAILED' "$out"; then
       fail_home "$dir" "relative home: $out reported an arm failure"
     fi
-    [ "$(park_pid_of "$dir")" = "$park" ] && pid_alive "$park" \
-      || fail_home "$dir" "relative home: session replaced or stopped the park"
+    if [ "$(park_pid_of "$dir")" != "$park" ] || ! pid_alive "$park"; then
+      fail_home "$dir" "relative home: session replaced or stopped the park"
+    fi
   done
   launches=$(grep -c -- '--detached-park' "$record" || true)
   [ "$launches" = 1 ] || fail_home "$dir" "relative home: attaching session launched another park"
@@ -677,10 +678,12 @@ test_relative_home_systemd_launch() {
     || fail_home "$dir" "relative home: guard did not recognize healthy supervision"
   [ ! -e "$dir/state/.claude-autoarm-failure-alarmed" ] \
     || fail_home "$dir" "relative home: guard wrote a failure alarm"
-  [ "$(watcher_pid_of "$dir")" = "$watch" ] && pid_alive "$watch" \
-    || fail_home "$dir" "relative home: direct arm or guard replaced or stopped the watcher"
-  [ "$(park_pid_of "$dir")" = "$park" ] && pid_alive "$park" \
-    || fail_home "$dir" "relative home: direct arm or guard replaced or stopped the park"
+  if [ "$(watcher_pid_of "$dir")" != "$watch" ] || ! pid_alive "$watch"; then
+    fail_home "$dir" "relative home: direct arm or guard replaced or stopped the watcher"
+  fi
+  if [ "$(park_pid_of "$dir")" != "$park" ] || ! pid_alive "$park"; then
+    fail_home "$dir" "relative home: direct arm or guard replaced or stopped the park"
+  fi
   cd "$working_directory" || fail "relative home: could not restore working directory"
   stop_home "$dir"
   pass "relative home sessions receive actionable wakes and attach to the same healthy park"
