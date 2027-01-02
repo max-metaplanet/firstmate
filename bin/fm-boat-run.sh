@@ -469,7 +469,9 @@
 # or insufficient TTL stops the run. upload_bytes and source_sha256 describe
 # the full local archive as before. result.json records upload_mode (full or
 # delta), upload_gave_way, delta_bytes when selected and upload_fallback_reason
-# on fallback. A heavy-run screen refusal leaves the full archive untouched.
+# on fallback. delta_inline_name_count counts members sent verbatim because
+# heavy-run excludes their names from the base. Content refusals still use
+# the untouched full archive.
 # Upload slots: direct runs share heavy-run's gate (mp-ai tools/heavy-run/lib/gate.js).
 # Ordinary runs reserve archive space, build outside the transfer line, then
 # take a slot with the original priority and timestamp. They hash the screened

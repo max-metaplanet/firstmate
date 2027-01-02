@@ -862,8 +862,6 @@ def build_delta(home, root, archive, directory, result):
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError, tarfile.TarError) as exc:
         if isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 3:
             reason = 'heavy-run refused archive content'
-        elif isinstance(exc, subprocess.CalledProcessError) and exc.returncode == 4:
-            reason = 'archive has names heavy-run refuses'
         else:
             reason = str(exc) if type(exc) is module.get('Unavailable') else 'cannot prepare screened snapshot'
         full_upload(reason, result)
@@ -894,7 +892,8 @@ def select_delta(boat, delta, checks):
         try:
             if time.monotonic() - checked < 30 and delta.still_current(stamp):
                 delta.selected = True
-                delta.result.update(upload_mode='delta', delta_bytes=delta.size)
+                delta.result.update(upload_mode='delta', delta_bytes=delta.size,
+                                    delta_inline_name_count=delta.inline_count)
                 return ['--from', delta.row['name']]
         except OSError:
             pass
