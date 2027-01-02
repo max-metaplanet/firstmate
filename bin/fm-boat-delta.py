@@ -168,8 +168,12 @@ class Delta:
         return self.selected
 
     def restore(self, boat, vm, remote):
-        boat.command(vm, ['python3', '-c', RESTORE, remote, self.digest, self.row['commit'], self.tree],
-                     remote_timeout=120, timeout=140)
+        status = boat.command(vm, ['python3', '-c', RESTORE, remote, self.digest, self.row['commit'], self.tree],
+                              remote_timeout=120, timeout=140).strip()
+        if status == b'verified':
+            return None
+        return {b'delta-check': 'delta-check', b'base-check': 'base-check',
+                b'tree-check': 'tree-check'}.get(status, 'restore')
 
     def clean(self, boat, vm, remote, failed):
         home = str(Path(remote).parent)
@@ -200,14 +204,19 @@ for name in ('.heavy-run-base.git', 'heavy-run-warm', 'heavy-run', 'push', 'node
 RESTORE = r'''
 import gzip, hashlib, json, os, stat, subprocess, sys, tarfile
 from pathlib import Path
+def reject(kind):
+    print(kind)
+    sys.exit(0)
+
+
 job = Path(sys.argv[1])
 base = job.parent / '.heavy-run-base.git'
 patch = job / 'source.tar.gz'
 if base.is_symlink() or job.is_symlink() or hashlib.sha256(patch.read_bytes()).hexdigest() != sys.argv[2]:
-    raise ValueError('invalid delta')
+    reject('delta-check')
 git = ['git', '--no-replace-objects', '--git-dir=' + str(base)]
 if subprocess.check_output(git + ['rev-parse', 'refs/heads/main']).decode().strip() != sys.argv[3]:
-    raise ValueError('base changed')
+    reject('base-check')
 raw = job / 'source.tar'
 with gzip.open(patch, 'rb') as src, raw.open('xb') as dst:
     spans = json.loads(src.readline())
@@ -224,7 +233,7 @@ with gzip.open(patch, 'rb') as src, raw.open('xb') as dst:
         pos += size + 1
     dst.write(src.read())
 if hashlib.sha256(raw.read_bytes()).hexdigest() != sys.argv[4]:
-    raise ValueError('source tree mismatch')
+    reject('tree-check')
 root = job / 'source'
 root.mkdir()
 subprocess.run(['tar', 'xf', str(raw), '-C', str(root)], check=True)
@@ -237,12 +246,13 @@ with tarfile.open(raw, 'r:') as tar:
         info = p.lstat()
         if m.issym():
             if not stat.S_ISLNK(info.st_mode) or os.readlink(p) != m.linkname:
-                raise ValueError('link mismatch')
+                reject('tree-check')
         elif (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o777 != m.mode & 0o777
               or p.read_bytes() != tar.extractfile(m).read()):
-            raise ValueError('file mismatch')
+            reject('tree-check')
     if set(root.rglob('*')) != expected:
-        raise ValueError('unexpected paths')
+        reject('tree-check')
 raw.unlink()
 patch.unlink()
+print('verified')
 '''

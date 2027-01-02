@@ -48,6 +48,10 @@ class UploadTimedOut(Failure):
     pass
 
 
+class RestartFullUpload(Failure):
+    pass
+
+
 class ResetUnsupported(Failure):
     pass
 
@@ -903,19 +907,45 @@ def select_delta(boat, delta, checks):
 
 
 def try_delta(boat, vm, delta, slot, push_timeout):
+    stage = 'transfer'
     try:
         try:
             boat.upload(vm, delta.directory, push_timeout)
         finally:
             slot.release()
-        delta.restore(boat, vm, REMOTE_ROOT)
-    except Failure:
-        full_upload('transfer or tree verification failed', delta.result)
-        delta.clean(boat, vm, REMOTE_ROOT, True)
+        stage = 'restore'
+        failure = delta.restore(boat, vm, REMOTE_ROOT)
+    except Failure as exc:
+        timed_out = isinstance(exc, UploadTimedOut) or isinstance(exc.__cause__, subprocess.TimeoutExpired)
+        failure = stage + ('-timeout' if timed_out else '')
+    if failure:
+        delta.result['delta_failure_kind'] = failure
+        full_upload(failure, delta.result)
+        if failure in ('transfer-timeout', 'restore-timeout'):
+            raise RestartFullUpload(failure)
+    try:
+        delta.clean(boat, vm, REMOTE_ROOT, bool(failure))
+    except Failure as exc:
+        if not failure:
+            delta.result['delta_failure_kind'] = 'cleanup'
+            full_upload('cleanup', delta.result)
+        raise RestartFullUpload('cleanup') from exc
+    if failure:
         return False
-    delta.clean(boat, vm, REMOTE_ROOT, False)
     print(f'boat-offload: delta verified, {delta.size} bytes sent', file=sys.stderr, flush=True)
     return True
+
+
+def acquire_fallback_slot(slot, deadline):
+    if time.time() >= deadline:
+        raise RestartFullUpload('insufficient-ttl')
+    try:
+        slot.acquire(deadline)
+    except UploadSlotTimeout as exc:
+        raise RestartFullUpload('slot-timeout') from exc
+    if time.time() >= deadline:
+        slot.release()
+        raise RestartFullUpload('insufficient-ttl')
 
 
 def prepare_source(boat, job, args, upload, digest, push_timeout, reused, slot, delta=None):
@@ -931,14 +961,19 @@ def prepare_source(boat, job, args, upload, digest, push_timeout, reused, slot, 
     deadline = expires - push_timeout - args.timeout - UPLOAD_SETUP_SECONDS
     if os.environ.get('FM_TEST_SEAM') == '1' and os.environ.get('FM_BOAT_TEST_UPLOAD_WAIT_SECONDS'):
         deadline = min(deadline, time.time() + float(os.environ['FM_BOAT_TEST_UPLOAD_WAIT_SECONDS']))
-    slot.acquire(deadline)
-    slot.drop_archive()
     selected = delta is not None and delta.selected
+    try:
+        slot.acquire(deadline)
+    except UploadSlotTimeout as exc:
+        if not selected:
+            raise
+        delta.result['delta_failure_kind'] = 'slot-timeout'
+        full_upload('slot-timeout', delta.result)
+        raise RestartFullUpload('slot-timeout') from exc
+    slot.drop_archive()
     if not selected or not try_delta(boat, vm, delta, slot, push_timeout):
         if selected:
-            if time.time() >= deadline:
-                raise UploadSlotTimeout('insufficient sandbox TTL for full upload after delta failure')
-            slot.acquire(deadline)
+            acquire_fallback_slot(slot, deadline)
         try:
             boat.upload(vm, upload, push_timeout)
         except UploadTimedOut as exc:
@@ -3952,19 +3987,29 @@ def run(args, boats):
                         boat, job, args, upload, digest, push_timeout, reused, slot, delta)
                     result['upload_archive'] = shed_archive(boat.state, output, claim)
                 except Failure as exc:
-                    if (args.reuse_only or not reused or not job.get('owner') or job.get('provider') != 'boat'
-                            or isinstance(exc, UploadGateError) or not binding.current()):
-                        raise
-                    boat.cleanup(job, record)
-                    if not binding.current():
-                        raise Failure('task ownership changed before Boat replacement', 70)
-                    replacement_owner = None if isinstance(exc, ResetUnsupported) else owner
+                    if isinstance(exc, RestartFullUpload):
+                        boat.cleanup(job, record)
+                        delta = None
+                        result['delta_restart_reason'] = str(exc)
+                        print('boat-offload: retrying the full upload on one fresh sandbox: ' + str(exc),
+                              file=sys.stderr, flush=True)
+                        slot.acquire(prepared=True)
+                        slot.hold_through_admission()
+                        replacement_owner = None
+                    else:
+                        if (args.reuse_only or not reused or not job.get('owner') or job.get('provider') != 'boat'
+                                or isinstance(exc, UploadGateError) or not binding.current()):
+                            raise
+                        boat.cleanup(job, record)
+                        if not binding.current():
+                            raise Failure('task ownership changed before Boat replacement', 70)
+                        replacement_owner = None if isinstance(exc, ResetUnsupported) else owner
+                        result['reuse_fallback'] = True
                     job = fresh_job(args, replacement_owner)
                     admit_available()
                     vm = job['vm_id']
                     reused = False
-                    result.update(vm_id=vm, kind='adapter-error', reused=False,
-                                  creates=result['creates'] + 1, reuse_fallback=True)
+                    result.update(vm_id=vm, kind='adapter-error', reused=False, creates=result['creates'] + 1)
                     result['upload_recovered'] = prepare_source(
                         boat, job, args, upload, digest, push_timeout, False, slot)
                     result['upload_archive'] = shed_archive(boat.state, output, claim)
