@@ -147,11 +147,14 @@ fm_remote_job_die() {
 FM_REMOTE_JOB_WAIT_FD=
 FM_REMOTE_JOB_WAIT_SLEEP=0
 _FM_REMOTE_JOB_WAIT_SIGNAL=
+# Each distinct held signal is kept, so a HUP followed by a TERM replays both:
+# a shutdown that returns to serving (a transient quarantine failure) still
+# receives the TERM that arrived behind the HUP.
 _fm_remote_job_hold_signals() {
   _FM_REMOTE_JOB_WAIT_SIGNAL=
-  trap '_FM_REMOTE_JOB_WAIT_SIGNAL=${_FM_REMOTE_JOB_WAIT_SIGNAL:-HUP}' HUP
-  trap '_FM_REMOTE_JOB_WAIT_SIGNAL=${_FM_REMOTE_JOB_WAIT_SIGNAL:-INT}' INT
-  trap '_FM_REMOTE_JOB_WAIT_SIGNAL=${_FM_REMOTE_JOB_WAIT_SIGNAL:-TERM}' TERM
+  trap '_FM_REMOTE_JOB_WAIT_SIGNAL="$_FM_REMOTE_JOB_WAIT_SIGNAL HUP "' HUP
+  trap '_FM_REMOTE_JOB_WAIT_SIGNAL="$_FM_REMOTE_JOB_WAIT_SIGNAL INT "' INT
+  trap '_FM_REMOTE_JOB_WAIT_SIGNAL="$_FM_REMOTE_JOB_WAIT_SIGNAL TERM "' TERM
 }
 
 # The caller's traps replace the recording ones in a single step each; only a
@@ -159,14 +162,16 @@ _fm_remote_job_hold_signals() {
 # trapped signal at its default action, which for TERM would end a worker
 # without its shutdown handler or EXIT cleanup.
 _fm_remote_job_release_signals() { # <saved trap -p output>
-  local signal saved=$'\n'"$1"$'\n'
+  local signal pending saved=$'\n'"$1"$'\n'
   eval "$1"
   for signal in HUP INT TERM; do
     case "$saved" in *" SIG$signal"$'\n'*) ;; *) trap - "$signal" ;; esac
   done
-  signal=$_FM_REMOTE_JOB_WAIT_SIGNAL
+  pending=$_FM_REMOTE_JOB_WAIT_SIGNAL
   _FM_REMOTE_JOB_WAIT_SIGNAL=
-  [ -z "$signal" ] || kill -s "$signal" "${BASHPID:-$$}"
+  for signal in HUP INT TERM; do
+    case "$pending" in *" $signal "*) kill -s "$signal" "${BASHPID:-$$}" ;; esac
+  done
 }
 
 fm_remote_job_pause_ready() { # 0 when fm_remote_job_pause waits with a builtin
