@@ -3005,6 +3005,7 @@ IDLE_VERDICT_NEWS_SECS=86400
 IDLE_VERDICT_MAX_AGE=900
 IDLE_INPUT_PATHS=()
 IDLE_INPUT_STATS=()
+IDLE_INPUT_STAT_AT=
 
 # FM_IDLE_VERDICT_NOW pins the clock for a test, and FM_IDLE_VERDICT_NOW_FILE,
 # read on every call, lets a test move that pinned clock inside one watcher.
@@ -3038,10 +3039,15 @@ idle_task_input_paths() {  # <task>
     "$STATE/$task.check.sh" "$STATE/$task.pr-poll" "$STATE/$task.check.sidecar")
 }
 
+# IDLE_INPUT_STAT_AT is the clock (idle_now) read just before the stat. mtimes
+# are whole seconds, so a file rewritten at the same size in that second, after
+# the stat, keeps its key; a verdict is reused only while every input it stands
+# on is older than the stat that recorded it (see idle_inputs_older_than).
 idle_inputs_stat() {
   local line path i=0
   IDLE_INPUT_PATHS=()
   IDLE_INPUT_STATS=()
+  IDLE_INPUT_STAT_AT=
   [ -n "$poll_windows" ] || return 0
   while IFS= read -r line; do
     [ -n "$line" ] || continue
@@ -3056,6 +3062,7 @@ idle_inputs_stat() {
   done <<< "$poll_windows"
   window_fields_forget
   [ "${#IDLE_INPUT_PATHS[@]}" -gt 0 ] || return 0
+  idle_now IDLE_INPUT_STAT_AT
   while IFS= read -r line; do
     IDLE_INPUT_STATS[i]=$line
     i=$((i + 1))
@@ -3101,12 +3108,38 @@ idle_status_mtime_to() {  # <output-variable> <task>
   return 1
 }
 
+# 0 when this poll's stat read every input <task> has and each one's mtime is
+# before <epoch>. A path the stat did not cover, a line that does not parse, or
+# an mtime in or after that second answers 1, so the window is read again.
+idle_inputs_older_than() {  # <task> <epoch>
+  local epoch=$2 path i found mtime
+  case "$epoch" in ''|*[!0-9]*) return 1 ;; esac
+  [ "${#IDLE_INPUT_STATS[@]}" -eq "${#IDLE_INPUT_PATHS[@]}" ] || return 1
+  idle_task_input_paths "$1"
+  for path in "${IDLE_TASK_PATHS[@]}"; do
+    [ -e "$path" ] || continue
+    found=0
+    for ((i = 0; i < ${#IDLE_INPUT_PATHS[@]}; i++)); do
+      [ "${IDLE_INPUT_PATHS[$i]}" = "$path" ] || continue
+      mtime=${IDLE_INPUT_STATS[$i]#*:}
+      mtime=${mtime%%:*}
+      case "$mtime" in ''|*[!0-9]*) return 1 ;; esac
+      [ "$mtime" -lt "$epoch" ] || return 1
+      found=1
+      break
+    done
+    [ "$found" -eq 1 ] || return 1
+  done
+}
+
 # 0 while <task> has a steering record nobody has handled yet, or a retry ring
 # it still owes. The worker's `mv` into handled/ is the acknowledgement, so a
 # record left in the inbox root is unhandled. File tests and a glob only.
 idle_inbox_pending() {  # <task>
   local dir=$STATE/$1.inbox f
   [ -d "$dir" ] || return 1
+  # An inbox this shell cannot list cannot show it is empty.
+  [ -r "$dir" ] && [ -x "$dir" ] || return 0
   [ ! -e "$dir/.retry-ring" ] && [ ! -L "$dir/.retry-ring" ] || return 0
   for f in "$dir"/*.msg; do
     [ -e "$f" ] || [ -L "$f" ] || continue
@@ -3115,11 +3148,19 @@ idle_inbox_pending() {  # <task>
   return 1
 }
 
-# The ladder markers a settled verdict stands on, read with builtins.
+# The ladder markers a settled verdict stands on, read with builtins. A marker
+# that exists but cannot be read as a regular file fails the snapshot, so the
+# window is read again rather than compared against an unread marker.
 idle_ladder_snapshot() {  # <window-key> <output-variable>
   local key=$1 stale since paused=0 away=0
-  fm_read_file_to stale "$STATE/.stale-$key" || stale='<none>'
-  fm_read_file_to since "$STATE/.stale-since-$key" || since='<none>'
+  if ! fm_read_file_to stale "$STATE/.stale-$key"; then
+    [ ! -e "$STATE/.stale-$key" ] && [ ! -L "$STATE/.stale-$key" ] || return 1
+    stale='<none>'
+  fi
+  if ! fm_read_file_to since "$STATE/.stale-since-$key"; then
+    [ ! -e "$STATE/.stale-since-$key" ] && [ ! -L "$STATE/.stale-since-$key" ] || return 1
+    since='<none>'
+  fi
   { [ ! -e "$STATE/.paused-$key" ] && [ ! -L "$STATE/.paused-$key" ]; } || paused=1
   ! afk_present || away=1
   printf -v "$2" '%s|%s|%s|%s' "$stale" "$since" "$paused" "$away"
@@ -3146,11 +3187,12 @@ idle_verdict_fresh() {  # <task> <recorded-epoch> <due-epoch or empty>
 }
 
 # The remembered verdicts: window key, input key, the epoch it was taken, the
-# earliest clock due, and the ladder snapshot. An empty input key is a slot
-# whose verdict was forgotten.
+# clock read before the stat it stands on, the earliest clock due, and the
+# ladder snapshot. An empty input key is a slot whose verdict was forgotten.
 IDLE_VERDICT_WIN=()
 IDLE_VERDICT_INPUT=()
 IDLE_VERDICT_AT=()
+IDLE_VERDICT_STAT_AT=()
 IDLE_VERDICT_DUE=()
 IDLE_VERDICT_LADDER=()
 
@@ -3175,7 +3217,8 @@ idle_verdict_forget() {  # <window-key>
 # remembered, so the window is simply read again.
 idle_verdict_settle() {  # <window-key> <task> <timer|quiet|paused|mate>
   local key=$1 task=$2 settle=$3 due='' since status_mtime throttle throttle_mtime
-  local wait_line until='' now input ladder slot
+  local wait_line until='' now input ladder slot stat_at=$IDLE_INPUT_STAT_AT
+  case "$stat_at" in ''|*[!0-9]*) return 0 ;; esac
   case "$settle" in
     timer)
       fm_read_file_to since "$STATE/.stale-since-$key" || return 0
@@ -3214,26 +3257,28 @@ idle_verdict_settle() {  # <window-key> <task> <timer|quiet|paused|mate>
     esac
   fi
   idle_input_key_to input "$task" "$key"
-  idle_ladder_snapshot "$key" ladder
+  idle_ladder_snapshot "$key" ladder || return 0
   idle_now now
   idle_verdict_slot_to slot "$key"
   if [ "$slot" -lt 0 ]; then
     IDLE_VERDICT_WIN+=("$key")
     IDLE_VERDICT_INPUT+=("$input")
     IDLE_VERDICT_AT+=("$now")
+    IDLE_VERDICT_STAT_AT+=("$stat_at")
     IDLE_VERDICT_DUE+=("$due")
     IDLE_VERDICT_LADDER+=("$ladder")
   else
     IDLE_VERDICT_INPUT[slot]=$input
     IDLE_VERDICT_AT[slot]=$now
+    IDLE_VERDICT_STAT_AT[slot]=$stat_at
     IDLE_VERDICT_DUE[slot]=$due
     IDLE_VERDICT_LADDER[slot]=$ladder
   fi
 }
 
 # 0 when this window's inputs and ladder markers match its remembered verdict,
-# nothing is pending in its steering inbox, and no clock recorded with the
-# verdict has come due.
+# every input is older than the stat that recorded it, nothing is pending in its
+# steering inbox, and no clock recorded with the verdict has come due.
 idle_verdict_reuse() {  # <task> <window-key>
   local task=$1 key=$2 slot input ladder
   idle_verdict_slot_to slot "$key"
@@ -3242,7 +3287,8 @@ idle_verdict_reuse() {  # <task> <window-key>
   ! idle_inbox_pending "$task" || return 1
   idle_input_key_to input "$task" "$key"
   [ "${IDLE_VERDICT_INPUT[$slot]}" = "$input" ] || return 1
-  idle_ladder_snapshot "$key" ladder
+  idle_inputs_older_than "$task" "${IDLE_VERDICT_STAT_AT[$slot]}" || return 1
+  idle_ladder_snapshot "$key" ladder || return 1
   [ "${IDLE_VERDICT_LADDER[$slot]}" = "$ladder" ] || return 1
   idle_verdict_fresh "$task" "${IDLE_VERDICT_AT[$slot]}" "${IDLE_VERDICT_DUE[$slot]}"
 }

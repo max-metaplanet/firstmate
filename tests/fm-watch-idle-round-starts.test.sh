@@ -48,6 +48,7 @@ seed_fleet() {  # <state>
     [ "$i" -gt 4 ] || age=$((NOW - 3600))
     printf 'window=%s\nkind=%s\nharness=grok\nbackend=tmux\nspawn_gen=g%s\n' \
       "$window" "$kind" "$i" > "$state/$id.meta"
+    set_mtime "$QUIET_EPOCH" "$state/$id.meta"
     printf '%s\n' "$status" > "$state/$id.status"
     set_mtime "$age" "$state/$id.status"
     prime_status_seen "$state" "$state/$id.status"
