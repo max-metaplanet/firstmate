@@ -754,94 +754,145 @@ def upload_slot_cases():
                     os.environ[k] = v
         print('ok - upload gate: the default folder is in the passwd home, as heavy-run resolves it')
 
+        @contextlib.contextmanager
+        def gate_env_set(gate_env):
+            saved_env = {k: os.environ.get(k) for k in gate_env}
+            os.environ.update(gate_env)
+            try:
+                yield
+            finally:
+                for k, v in saved_env.items():
+                    os.environ.pop(k, None)
+                    if v is not None:
+                        os.environ[k] = v
+
+        def aged(path, seconds=50):
+            os.utime(path, (time.time() - seconds, time.time() - seconds))
+            return path.stat().st_mtime
+
+        def waiter(gate, owner, start, stamp):
+            path = gate / f'2-{stamp:015d}-{owner.pid}-0badc0de'
+            path.write_text(f'{owner.pid} {start} ahead waiting')
+            return path
+
         # ps runs before the gate lock, never while this run holds it.
         world, gate, marks, gate_env = gate_world('ps-outside', 1)
         gate.mkdir()
         holder, start = sleeper()
-        ticket(gate, holder.pid, start, 'holder')
-        saved_env = {k: os.environ.get(k) for k in gate_env}
-        os.environ.update(gate_env)
+        held_ticket = ticket(gate, holder.pid, start, 'holder')
         real_info, calls = adapter.process_info, []
         def watched(pids):
             calls.append((gate / 'lock').exists())
             return real_info(pids)
         adapter.process_info = watched
         try:
-            slot = adapter.UploadSlot('other', 'ps-outside')
-            rounds = []
-            def step(info):
-                rounds.append(info)
-                live, _archives, _owners, _capped = slot.scan(info)
-                return True if len(rounds) == 2 else 'waiting'
-            slot.gated(step)
+            with gate_env_set(gate_env):
+                slot = adapter.UploadSlot('other', 'ps-outside')
+                slot.nap = lambda seconds: None
+                rounds = []
+                def step(info):
+                    rounds.append(info)
+                    slot.scan(info)
+                    return True if len(rounds) == 2 else 'waiting'
+                with contextlib.redirect_stderr(io.StringIO()):
+                    slot.gated(step)
         finally:
             adapter.process_info = real_info
-            for k, v in saved_env.items():
-                os.environ.pop(k, None)
-                if v is not None:
-                    os.environ[k] = v
         assert calls and not any(calls), calls
-        assert all(holder.pid in info for info in rounds), rounds
-        assert (gate / tickets(gate)[0]).read_text().endswith('holder held')
+        assert all(held_ticket.name in info for info in rounds), rounds
+        assert held_ticket.read_text().endswith('holder held')
         print('ok - upload gate: process start times are read before the lock, not under it')
 
-        # Far back in line polls every 5 s, the first five places every second.
-        world, gate, marks, gate_env = gate_world('poll', 1)
+        # A pid reused while this run waited for the lock is judged by its own entry, not the old one.
+        world, gate, marks, gate_env = gate_world('reuse-by-name', 1)
         gate.mkdir()
-        os.environ.update(gate_env)
-        real_sleep, naps = adapter.time.sleep, []
-        try:
-            slot = adapter.UploadSlot('other', 'poll')
-            places = iter([7, 4, None])
-            def step(_info):
-                slot.place = next(places)
-                return True if slot.place is None else 'waiting'
-            adapter.time.sleep = lambda seconds: naps.append(seconds) if seconds >= 1 else real_sleep(seconds)
-            slot.gated(step)
-        finally:
-            adapter.time.sleep = real_sleep
-            for k in gate_env:
-                os.environ.pop(k, None)
-        assert naps == [adapter.POLL_FAR_SECONDS, adapter.POLL_NEAR_SECONDS], naps
-        print('ok - upload gate: place 6 and later polls every 5 s, the first five every second')
+        owner, start = sleeper()
+        with gate_env_set(gate_env):
+            slot = adapter.UploadSlot('other', 'reuse-by-name')
+            stale = {f'0-{0:015d}-{owner.pid}-deadbeef': (1, 'an-older-start')}
+            fresh = ticket(gate, owner.pid, start, 'fresh')
+            slot.scan(stale)
+        assert fresh.exists(), 'an entry that arrived after the start times were read must survive'
+        print('ok - upload gate: start times are matched by entry name, so a reused pid keeps its new ticket')
 
-        # A lock taken past the wait is tried once more, keeping the waiting ticket fresh.
+        # The real acquire polls every second up to place 5 and every 5 s from place 6.
+        for ahead_count, expected in ((4, adapter.POLL_NEAR_SECONDS), (5, adapter.POLL_FAR_SECONDS)):
+            world, gate, marks, gate_env = gate_world(f'poll-{ahead_count}', 1)
+            gate.mkdir()
+            owner, start = sleeper()
+            ahead = [waiter(gate, owner, start, i + 1) for i in range(ahead_count)]
+            naps = []
+            with gate_env_set(gate_env):
+                slot = adapter.UploadSlot('other', f'poll-{ahead_count}')
+                def nap(seconds, ahead=ahead, naps=naps):
+                    naps.append(seconds)
+                    for path in ahead:
+                        path.unlink(missing_ok=True)
+                slot.nap = nap
+                with contextlib.redirect_stderr(io.StringIO()):
+                    slot.acquire()
+                slot.finish()
+            assert naps == [expected], (ahead_count, naps)
+        print('ok - upload gate: place 5 polls every second and place 6 every 5 s through the real acquire')
+
+        # A busy lock gets a second try; waiting marks stay fresh, a held ticket and released files are left alone.
         world, gate, marks, gate_env = gate_world('lock-retry', 1)
         gate.mkdir()
-        os.environ.update(gate_env)
-        real_wait = adapter.LOCK_WAIT_SECONDS
-        adapter.LOCK_WAIT_SECONDS = 1
+        real_wait, real_touch = adapter.LOCK_WAIT_SECONDS, adapter.LOCK_TOUCH_SECONDS
+        adapter.LOCK_WAIT_SECONDS, adapter.LOCK_TOUCH_SECONDS = 2, 0.5
+        def busy_lock():
+            (gate / 'lock').mkdir()
+            (gate / 'lock' / 'owner').write_text(f'{os.getpid()} other')
         try:
-            slot = adapter.UploadSlot('other', 'lock-retry')
-            slot.start = adapter.process_info([os.getpid()])[os.getpid()][1]
-            slot.write(slot.waiting_text())
-            os.utime(slot.path, (time.time() - 50, time.time() - 50))
-            (gate / 'lock').mkdir()
-            (gate / 'lock' / 'owner').write_text(f'{os.getpid()} other')
-            freed = threading.Timer(1.5, lambda: shutil.rmtree(gate / 'lock'))
-            freed.start()
-            err = io.StringIO()
-            with contextlib.redirect_stderr(err):
-                slot.gated(lambda _info: True)
-            freed.join()
-            assert 'trying once more' in err.getvalue(), err.getvalue()
-            assert time.time() - slot.path.stat().st_mtime < 10
-            slot.release()
-            (gate / 'lock').mkdir()
-            (gate / 'lock' / 'owner').write_text(f'{os.getpid()} other')
-            slot = adapter.UploadSlot('other', 'lock-stuck')
-            with contextlib.redirect_stderr(io.StringIO()):
-                try:
+            with gate_env_set(gate_env):
+                slot = adapter.UploadSlot('other', 'lock-retry')
+                slot.start = adapter.process_info([os.getpid()])[os.getpid()][1]
+                slot.write(slot.waiting_text())
+                slot.write(f'{os.getpid()} {slot.start} lock-retry capped', slot.capped)
+                old_ticket, old_capped = aged(slot.path), aged(slot.capped)
+                busy_lock()
+                freed = threading.Timer(3, lambda: shutil.rmtree(gate / 'lock'))
+                freed.start()
+                err = io.StringIO()
+                with contextlib.redirect_stderr(err):
                     slot.gated(lambda _info: True)
-                    raise AssertionError('a lock taken through both tries must refuse')
-                except adapter.UploadGateError as exc:
-                    assert 'lock stayed taken for 1 s, 2 times' in str(exc), exc
-                    assert exc.code == adapter.UPLOAD_GATE_EXIT, exc.code
-            shutil.rmtree(gate / 'lock')
+                freed.join()
+                assert 'trying once more' in err.getvalue(), err.getvalue()
+                assert slot.path.stat().st_mtime > old_ticket + 30
+                assert slot.capped.stat().st_mtime > old_capped + 30
+
+                slot.held, slot.held_line = True, slot.held_text()
+                slot.write(slot.held_line)
+                old_held = aged(slot.path)
+                busy_lock()
+                freed = threading.Timer(1, lambda: shutil.rmtree(gate / 'lock'))
+                freed.start()
+                with contextlib.redirect_stderr(io.StringIO()):
+                    slot.gated(lambda _info: True)
+                freed.join()
+                assert slot.path.stat().st_mtime == old_held, 'a held ticket is the heartbeat\'s to touch'
+
+                slot.release()
+                busy_lock()
+                freed = threading.Timer(1, lambda: shutil.rmtree(gate / 'lock'))
+                freed.start()
+                with contextlib.redirect_stderr(io.StringIO()):
+                    slot.gated(lambda _info: True)
+                freed.join()
+                assert not slot.path.exists() and not slot.capped.exists(), os.listdir(gate)
+
+                busy_lock()
+                slot = adapter.UploadSlot('other', 'lock-stuck')
+                with contextlib.redirect_stderr(io.StringIO()):
+                    try:
+                        slot.gated(lambda _info: True)
+                        raise AssertionError('a lock taken through both tries must refuse')
+                    except adapter.UploadGateError as exc:
+                        assert 'lock stayed taken for 2 s, 2 times' in str(exc), exc
+                        assert exc.code == adapter.UPLOAD_GATE_EXIT, exc.code
+                shutil.rmtree(gate / 'lock')
         finally:
-            adapter.LOCK_WAIT_SECONDS = real_wait
-            for k in gate_env:
-                os.environ.pop(k, None)
+            adapter.LOCK_WAIT_SECONDS, adapter.LOCK_TOUCH_SECONDS = real_wait, real_touch
         print('ok - upload gate: a busy lock gets a second try that keeps the ticket, then exits 73')
     finally:
         for child in children:

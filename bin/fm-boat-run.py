@@ -315,6 +315,7 @@ LOCK_TRIES = 2
 POLL_NEAR_PLACES = 5
 POLL_NEAR_SECONDS = 1
 POLL_FAR_SECONDS = 5
+LOCK_TOUCH_SECONDS = 5
 REPORT_SECONDS = 30
 ARCHIVE_MARKER = re.compile(r'archive-([0-9]+)-[0-9a-f]{8}')
 CAPPED_MARKER = re.compile(r'capped-[012]-[0-9]{15}-([0-9]+)-[0-9a-f]{8}')
@@ -459,7 +460,7 @@ class UploadSlot:
                         if not self.lock_dead(aside):
                             aside.rename(lock_dir)
                     continue
-                if time.monotonic() - touched >= 5:
+                if time.monotonic() - touched >= LOCK_TOUCH_SECONDS:
                     self.keep_place()
                     touched = time.monotonic()
                 if time.monotonic() > deadline:
@@ -495,6 +496,10 @@ class UploadSlot:
                     os.utime(path)
 
     @staticmethod
+    def nap(seconds):
+        time.sleep(seconds)
+
+    @staticmethod
     def lock_dead(lock_dir):
         try:
             if time.time() - lock_dir.stat().st_mtime > LOCK_STALE_SECONDS:
@@ -527,10 +532,12 @@ class UploadSlot:
         return found
 
     def starts(self):
-        """Start times of the other live gate owners, read before taking the lock, since ps
-        can take seconds on a loaded Mac and every waiter polls."""
+        """Map each other live gate entry's name to its owner's (parent pid, start time),
+        read before taking the lock, since ps can take seconds on a loaded Mac and every
+        waiter polls. Keyed by name, so a pid reused by a new entry during the lock wait
+        is never judged by the old owner's start time."""
         mine = (self.name, self.archive.name, self.capped.name)
-        pids = set()
+        owners = {}
         for name, _path, ticket, marker, read in self.entries():
             if read is None or name in mine:
                 continue
@@ -541,14 +548,15 @@ class UploadSlot:
                     len(tokens) == 5 if held else len(tokens) == 4 and tokens[3] == 'waiting')
             pid = int(ticket[3] if ticket else marker[1])
             if ours and process_alive(pid):
-                pids.add(pid)
-        return process_info(pids) if pids else {}
+                owners[name] = pid
+        found = process_info(owners.values()) if owners else {}
+        return {name: found[pid] for name, pid in owners.items() if pid in found}
 
     def scan(self, info=None):
         """Delete dead entries; return the live tickets in line order, the archive count,
         the pids that own an archive and the ticket names of runs waiting out of line for the cap.
-        info holds start times read before the lock; an owner missing from it arrived since
-        and is checked on the next round."""
+        info maps entry names to start times read before the lock; an entry missing from
+        it arrived since and is checked on the next round."""
         now = time.time()
         found = []
         for name in os.listdir(self.directory):
@@ -579,13 +587,11 @@ class UploadSlot:
             found.append((name, path, pid, held, kind, ours, start, label, tokens, modified))
         mine = (self.name, self.archive.name, self.capped.name)
         if info is None:
-            checked = [entry[2] for entry in found
-                       if entry[5] and entry[0] not in mine and process_alive(entry[2])]
-            info = process_info(checked) if checked else {}
+            info = self.starts()
         live, archives, owners, capped = [], 0, set(), []
         for name, path, pid, held, kind, ours, start, label, tokens, modified in found:
             if name not in mine:
-                reused = start is not None and pid in info and info[pid][1] != start
+                reused = start is not None and name in info and info[name][1] != start
                 if (not process_alive(pid) or reused or (kind != 'ticket' and not ours) or
                         (kind == 'ticket' and not held and now - modified > WAITING_STALE_SECONDS)):
                     path.unlink(missing_ok=True)
@@ -647,7 +653,7 @@ class UploadSlot:
                     print('boat-offload: ' + report, file=sys.stderr, flush=True)
                     told = time.monotonic()
                 far = self.place is not None and self.place >= POLL_NEAR_PLACES
-                time.sleep(POLL_FAR_SECONDS if far else POLL_NEAR_SECONDS)
+                self.nap(POLL_FAR_SECONDS if far else POLL_NEAR_SECONDS)
         except OSError as exc:
             self.release()
             self.refuse('is not readable and writable', exc)

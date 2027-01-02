@@ -505,8 +505,13 @@
 # whose ancestor holds that live ticket uses the parent's slot instead of
 # taking a second one. A waiting run prints its place in line and the holders'
 # PID, label and priority to stderr at once and then every 30 seconds.
-# A gate folder that cannot be created, read or written, a lock held for 45
-# seconds, or unreadable process start times stop the run before any upload
+# Places 1-5 (and capped builds up to five back) poll every second, later
+# places every 5 seconds, so with 6 or more slots a free one can wait up to
+# 5 seconds. Start times are read with ps before the gate lock, not under it.
+# A lock still taken after 45 seconds gets one more 45-second try that keeps
+# the run's ticket fresh. A gate folder that cannot be created, read or
+# written, a lock taken through both tries, or unreadable process start times
+# stop the run before any upload
 # with exit 73 and result.json kind=upload-gate-error. Only a run that gave up
 # its slot during a slow sandbox start waits again after the sandbox exists,
 # and only until its TTL leaves the transfer deadline, the command timeout and
