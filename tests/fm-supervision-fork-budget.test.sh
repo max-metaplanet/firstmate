@@ -314,16 +314,19 @@ pass 'identity cache invalidates on replacement; old and new beacon freshness re
 
 # An unsupported FIFO must retain the existing sleep cadence without retrying
 # allocation on every poll. No real sleep is needed to exercise this fallback.
-if ! FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" bash -s "$ROOT" <<'SH'
+# The fallback sleep runs in the background under wait, so the stand-in records
+# each call in a file its parent can read.
+if ! FM_HOME="$home" FM_STATE_OVERRIDE="$home/state" bash -s "$ROOT" "$home/fallback-sleeps" <<'SH'
 set -eu
 . "$1/bin/fm-wake-lib.sh"
-tries=0 fallback=0
+tries=0 sleeps=$2
+: > "$sleeps"
 mkfifo() { tries=$((tries + 1)); return 1; }
-sleep() { [ "$1" = 0.2 ] || exit 1; fallback=$((fallback + 1)); }
+sleep() { printf '%s\n' "$1" >> "$sleeps"; }
 fm_poll_wait 0.2
 fm_poll_wait 0.2
 fm_poll_wait 0.2
-[ "$tries" -eq 1 ] && [ "$fallback" -eq 3 ]
+[ "$tries" -eq 1 ] && [ "$(cat "$sleeps")" = $'0.2\n0.2\n0.2' ]
 SH
 then
   fail 'unsupported FIFO setup was retried or changed the fallback interval'
